@@ -4,7 +4,7 @@ The stand-in has a small CFLite of its own (strings, 64-bit numbers, arrays, dic
 the session's "displays" property (one display, as the stock receiver), /info (with extendedFeatures) and SETUP (records the call).
 A host program loads pinch.c's library first (as LD_PRELOAD puts it), redirects the switch folder and /dev/shmem to a temporary
 folder, calls the hooks and prints what came back."""
-import subprocess, sys, tempfile, unittest
+import re, subprocess, sys, tempfile, unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -151,6 +151,7 @@ def run(switch):
     r = subprocess.run([str(exe), str(conn), str(pin), str(d)], capture_output=True, text=True, timeout=30,
                        env={'DYLD_LIBRARY_PATH' if mac else 'LD_LIBRARY_PATH': str(d), 'PATH': '/usr/bin:/bin'})
     log = (d / 'cppinch.log').read_text() if (d / 'cppinch.log').exists() else ''
+    log = re.sub(r'altscreen: \+\d+ ', 'altscreen: ', log)  # the milliseconds since the probe started
     tmp.cleanup()
     return r.stdout, r.stdout + r.stderr, log
 
@@ -185,6 +186,14 @@ class AltScreenProbe(unittest.TestCase):
         self.assertIn('display 111 300 200 views 1 safe 300', out, raw)
         self.assertIn('ext audioFormats altScreen viewAreas\n', out, raw)
         self.assertIn('altScreen and viewAreas added to extendedFeatures', log)
+
+    def test_livi_mode_keeps_the_session_working(self):
+        out, raw, log = run('640 480 2 1\n')
+        self.assertIn('displays 2 err 0', out, raw)
+        self.assertRegex(out, r'display 111 640 480 views 1 safe 640 uuid [0-9a-f-]{36}\n')
+        self.assertIn('ext audioFormats\n', out, raw)                                           # extendedFeatures as it was
+        self.assertIn('setup 0 -6735 calls 2', out, raw)
+        self.assertIn('extendedFeatures 2', log)
 
     def test_bad_size_keeps_the_default(self):
         out, raw, log = run('9 9999\n')
