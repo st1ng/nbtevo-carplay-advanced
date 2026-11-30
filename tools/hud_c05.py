@@ -9,6 +9,15 @@ C05, as the cluster firmware takes it (found on the 6WB in emulation; the car's 
               4 bytes a pixel (default order A, B, G, R; alpha 0 = nothing drawn), runs never cross a row, padded to 8 bytes
   format      0x81 on the 6WB (default); the MINI digital cluster answered only 0x83 / 0x03 (--fmt)
 
+--f54: the MINI F54 HUD (and the MINI digital cluster), as seen in the car (2026-11-30) and in emulation:
+  the data    [width u16][height u16] + 16-bit run-length pixels: c = 0x80 | (n - 1), one pixel (a run of n, 1..128), or n - 1, then
+              n pixels; one stream over all rows, no padding but to 4 bytes; every 4 bytes reversed (the decoder reads 32-bit words)
+  a pixel     big-endian, bit 15 set, then 5 bits each with BLUE in the high bits (the HUD swaps red and blue); opaque (no alpha,
+              no colour key: transparent pixels are sent black); each pair of neighbouring pixels pre-swapped (the HUD swaps them)
+  the place   junction view 0x13 (frame 3), format 0x83, width a multiple of 4; x, y are ignored; drawn past the 250 x 116 box.
+              --visible: SetVisibility 1 off, 0x10 and 0x13 on, SwitchVisibility 0x14 -> 0x13 (on buffer 5 nothing showed)
+  calls       --seg 118 by default (128-byte calls: an older plugin's test channel cuts every call there; v2 takes up to 438)
+
   python3 tools/hud_c05.py encode <picture> [options] -o <batch>     the test channel batch (and <batch>.png: what the cluster should show)
   python3 tools/hud_c05.py pattern <solid|checker|bands|gradient|frame> <w>x<h> [options] -o <batch>
   python3 tools/hud_c05.py card --cover <picture> --title T [--artist A] <w>x<h> [options] -o <batch>   "now playing": the cover as
@@ -92,6 +101,73 @@ def unrle(data):
             raise ValueError('row %d: %d pixels, not %d' % (len(rows), len(row), w))
         rows.append(row)
     return w, h, rows
+
+
+# 16-bit coding (--f54)
+def px16(r, g, b, a):
+    return 0x8000 if a == 0 else 0x8000 | (b >> 3) << 10 | (g >> 3) << 5 | r >> 3
+
+
+def rgb16(v):
+    return ((v & 31) << 3, (v >> 5 & 31) << 3, (v >> 10 & 31) << 3, 255)
+
+
+def rev4(d):
+    d = bytes(d) + bytes(-len(d) % 4)
+    return b''.join(d[i:i + 4][::-1] for i in range(0, len(d), 4))
+
+
+def rle16(width, height, px):
+    """px(i, j) -> a 16-bit pixel; the --f54 C05 data: [w][h] + the 4-byte reversed run-length stream"""
+    if width % 4:
+        raise ValueError('--f54: the width must be a multiple of 4 (%d)' % width)
+    d = bytearray()
+    for j in range(height):
+        row = [px(i, j) for i in range(width)]
+        row = [row[i ^ 1] for i in range(width)]
+        i = 0
+        while i < width:
+            n = 1
+            while i + n < width and row[i + n] == row[i] and n < 128:
+                n += 1
+            if n >= 2:
+                d += bytes([0x80 | (n - 1), row[i] >> 8, row[i] & 255])
+                i += n
+                continue
+            n = 1
+            while i + n < width and n < 128 and (i + n + 1 >= width or row[i + n] != row[i + n + 1]):
+                n += 1
+            d.append(n - 1)
+            for v in row[i:i + n]:
+                d += bytes([v >> 8, v & 255])
+            i += n
+    return bytes([width >> 8, width & 255, height >> 8, height & 255]) + rev4(d)
+
+
+def unrle16(data):
+    """the other way, as the HUD shows it: -> (w, h, rows of 16-bit pixels)"""
+    w, h = data[0] << 8 | data[1], data[2] << 8 | data[3]
+    s, rows, p = rev4(data[4:]), [], 0
+    for _ in range(h):
+        row = []
+        while len(row) < w:
+            c = s[p]
+            p += 1
+            n = (c & 0x7F) + 1
+            if c & 0x80:
+                row += [s[p] << 8 | s[p + 1]] * n
+                p += 2
+            else:
+                row += [s[q] << 8 | s[q + 1] for q in range(p, p + 2 * n, 2)]
+                p += 2 * n
+        if len(row) != w:
+            raise ValueError('row %d: %d pixels, not %d' % (len(rows), len(row), w))
+        rows.append([row[i ^ 1] for i in range(w)])
+    return w, h, rows
+
+
+F54_HANDLE, F54_SEG = 0x13, 118
+F54_SHOW = ['204 000100', '204 001001', '204 001301', '20e 00140013']
 
 
 def calls(handle, x, y, data, fmt=0x81, seg=200):
@@ -279,13 +355,23 @@ def pixels(im, order):
 def encode_image(im, a):
     im = posterize(im, a.colours, a.alpha)
     w, h = im.size
+    if a.f54:
+        pv = im.load()
+        data = rle16(w, h, lambda i, j: px16(*pv[i, j]))
+        return im, data
     data = rle(w, h, pixels(im, a.order))
     return im, data
 
 
-def preview(data, order, path):
+def preview(data, order, path, f54=False):
     """what the cluster should show, from the coded data itself"""
     from PIL import Image
+    if f54:
+        w, h, rows = unrle16(data)
+        im = Image.new('RGBA', (w, h))
+        im.putdata([rgb16(v) for row in rows for v in row])
+        im.save(path)
+        return
     w, h, rows = unrle(data)
     idx = ORDERS[order]
     im = Image.new('RGBA', (w, h))
@@ -357,14 +443,15 @@ def wh(s):
 
 
 def opts(p):
-    p.add_argument('--handle', type=lambda v: int(v, 0), default=5)
+    p.add_argument('--handle', type=lambda v: int(v, 0))
+    p.add_argument('--f54', action='store_true')
     p.add_argument('--xy', default='0,0')
     p.add_argument('--size', type=wh)
     p.add_argument('--colours', type=int, default=0)
     p.add_argument('--alpha', type=int, default=110)
-    p.add_argument('--fmt', type=lambda v: int(v, 0), default=0x81)
+    p.add_argument('--fmt', type=lambda v: int(v, 0))
     p.add_argument('--order', choices=sorted(ORDERS), default='abgr')
-    p.add_argument('--seg', type=int, default=200)
+    p.add_argument('--seg', type=int)
     p.add_argument('--tx', type=int, choices=(0, 4))
     p.add_argument('--inst', type=int, choices=(0, 2), default=0)
     p.add_argument('--clear', action='store_true')
@@ -374,21 +461,36 @@ def opts(p):
     p.add_argument('-o', '--out')
 
 
+def defaults(a):
+    if not hasattr(a, 'f54'):
+        return
+    if a.handle is None:
+        a.handle = F54_HANDLE if a.f54 else 5
+    if a.fmt is None:
+        a.fmt = 0x83 if a.f54 else 0x81
+    if a.seg is None:
+        a.seg = F54_SEG if a.f54 else 200
+
+
 def build(im, a):
     im, data = encode_image(im, a)
     x, y = (int(v) for v in a.xy.split(','))
     c = calls(a.handle, x, y, data, a.fmt, a.seg)
-    b = batches(c, a.handle, a.inst, a.tx, a.clear, a.visible, a.gap, after=getattr(a, 'texts', ()))
+    after = list(getattr(a, 'texts', ()))
+    if a.f54 and a.visible:
+        b = batches(c, a.handle, a.inst, a.tx, a.clear, False, a.gap, after=F54_SHOW + after)
+        return im, data, c, b
+    b = batches(c, a.handle, a.inst, a.tx, a.clear, a.visible, a.gap, after=after)
     return im, data, c, b
 
 
-def report(im, data, c, b):
+def report(im, data, c, b, bpp=4):
     w, h = im.size
     print('%dx%d: %d bytes coded (%d raw, %.0f %%), %d call(s), %d test channel batch(es) of %s characters'
-          % (w, h, len(data), w * h * 4, 100.0 * len(data) / max(1, w * h * 4), len(c), len(b), '/'.join(str(len(x)) for x in b)))
+          % (w, h, len(data), w * h * bpp, 100.0 * len(data) / max(1, w * h * bpp), len(c), len(b), '/'.join(str(len(x)) for x in b)))
 
 
-def write(b, out, data, order):
+def write(b, out, data, order, f54=False):
     if len(b) == 1:
         with open(out, 'w') as f:
             f.write(b[0])
@@ -396,7 +498,7 @@ def write(b, out, data, order):
         for k, t in enumerate(b):
             with open('%s.%d' % (out, k + 1), 'w') as f:
                 f.write(t)
-    preview(data, order, out + '.png')
+    preview(data, order, out + '.png', f54)
     print('written: %s%s, preview %s.png' % (out, '' if len(b) == 1 else '.1..%d' % len(b), out))
 
 
@@ -431,6 +533,7 @@ def main(argv=None):
     p.add_argument('--count', type=int, default=0)
     opts(p)
     a = ap.parse_args(argv)
+    defaults(a)
     try:
         run(a)
     except ValueError as e:
@@ -483,7 +586,7 @@ def run(a):
                         for t in b:
                             hu.push(t)
                         last = h
-                        report(im, data, c, b)
+                        report(im, data, c, b, 2 if a.f54 else 4)
                 n += 1
                 if a.count and n >= a.count:
                     break
@@ -494,11 +597,11 @@ def run(a):
     if a.size and a.cmd in ('pattern', 'card'):
         im = im.resize(a.size)
     im, data, c, b = build(im, a)
-    report(im, data, c, b)
+    report(im, data, c, b, 2 if a.f54 else 4)
     if a.cmd == 'stats':
         return
     if a.out:
-        write(b, a.out, data, a.order)
+        write(b, a.out, data, a.order, a.f54)
     if a.cmd == 'show' or getattr(a, 'push', False):
         hu = HeadUnit(a.host)
         try:

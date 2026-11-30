@@ -93,3 +93,38 @@ class Coding(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class F54(unittest.TestCase):
+    """--f54: the 16-bit coding that drew cleanly on the MINI F54 HUD (car, 2026-11-30)"""
+    def test_frame_bytes_as_in_the_car(self):
+        # a white 64 x 2 bar: per row one run of 64 (c = 0x80 | 63), then the 4-byte reversal
+        data = C.rle16(64, 2, lambda i, j: 0xFFFF)
+        self.assertEqual(data[:4], bytes([0, 64, 0, 2]))
+        self.assertEqual(data[4:], bytes([0xbf, 0xff, 0xff, 0xbf, 0, 0, 0xff, 0xff]))
+
+    def test_roundtrip_and_pairs(self):
+        rnd = random.Random(5)
+        px = [[0x8000 | rnd.randrange(0, 0x8000) if rnd.random() < 0.6 else 0x8000 for _ in range(36)] for _ in range(9)]
+        data = C.rle16(36, 9, lambda i, j: px[j][i])
+        w, h, rows = C.unrle16(data)
+        self.assertEqual((w, h, rows), (36, 9, px))
+        # the stream on the wire is pair-swapped: the first literal pixel sent is the image's second one
+        s = C.rev4(data[4:])
+        if not s[0] & 0x80:
+            self.assertEqual(s[1] << 8 | s[2], px[0][1])
+
+    def test_blue_high_and_opaque(self):
+        self.assertEqual(C.px16(255, 0, 0, 255), 0x801F)   # red goes low: the HUD shows the high bits as blue
+        self.assertEqual(C.px16(0, 0, 255, 255), 0xFC00)
+        self.assertEqual(C.px16(255, 255, 255, 0), 0x8000)  # transparent = black
+
+    def test_width_multiple_of_4(self):
+        with self.assertRaises(ValueError):
+            C.rle16(62, 2, lambda i, j: 0x8000)
+
+    def test_calls_fit_128_bytes(self):
+        data = C.rle16(64, 64, lambda i, j: 0x8000 | (i * 997 + j * 31) % 0x8000)
+        for c in C.calls(C.F54_HANDLE, 0, 0, data, 0x83, C.F54_SEG):
+            self.assertLessEqual(len(c) // 2, 128)
+            self.assertEqual(c[:4], '0013')
