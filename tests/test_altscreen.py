@@ -195,6 +195,12 @@ class AltScreenProbe(unittest.TestCase):
         self.assertIn('setup 0 -6735 calls 2', out, raw)
         self.assertIn('extendedFeatures 2', log)
 
+    def test_refuse_111_answers_unsupported_without_the_stock_code(self):
+        out, raw, log = run('640 480 2 1 1\n')
+        self.assertIn('setup 0 -6735 calls 1', out, raw)                                       # the 110 111 SETUP never reaches it
+        self.assertIn('stream 111 1', log)
+        self.assertIn('altscreen: SETUP streams 110 111 (alternate screen) -> refused (-6735)', log)
+
     def test_bad_size_keeps_the_default(self):
         out, raw, log = run('9 9999\n')
         self.assertIn('display 111 640 480', out, raw)

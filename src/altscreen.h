@@ -7,7 +7,14 @@
  * that has the feature announces a second display (type 111, with view areas) and the feature names; this probe does that and logs
  * what the iPhone asks for. It does not take the second stream: a SETUP for type 111 still goes to the stock code, which refuses it.
  *
- * Switch file alt_screen in the plugin's settings folder: "[width] [height] [extendedFeatures 0|1] [main type 0|1]"
+ * Switch file alt_screen in the plugin's settings folder: "[width] [height] [extendedFeatures 0|1|2] [main type 0|1]
+ * [stream 111: 0 to the stock code, 1 refused, 2 taken]"
+ * Stream 111 taken (fifth number 2): the SETUP is answered with our own TCP port ({streams: [{type 111, dataPort}]}); a thread
+ * of ours accepts the iPhone's connection and keeps the first 4 MB it sends in /dev/shmem/altscreen.raw (as it comes, still
+ * encrypted), and the stream's key, derived like the stock code's for 110 (PairingSessionDeriveKey, "DataStream-Salt<id>",
+ * "DataStream-Output-Encryption-Key", 32 bytes), in /dev/shmem/altscreen.key (key, then the id as decimal text), to decrypt
+ * on the computer. PairingSessionDeriveKey is interposed only to learn the pairing session and log each derivation's salt
+ * and info (never a key). Sockets come from libsocket.so.3 by dlsym; nothing runs on Connectivity's own threads but the SETUP.
  * (defaults 640 480 0 1; the guide's basic cluster configuration is 640 x 480). Read once, at the first call. Without it, every hook
  * only calls the original.
  *   AirPlayReceiverSessionPlatformCopyProperty  logs the property names asked for; for "displays", a new array: the main display
@@ -77,7 +84,7 @@ struct as_cf {
 };
 static struct as_cf g_cf;
 static volatile int g_as_state; /* 0 not read, 1 off, 2 on */
-static int g_as_w = 640, g_as_h = 480, g_as_ext, g_as_main_type = 1, g_as_lines;
+static int g_as_w = 640, g_as_h = 480, g_as_ext, g_as_main_type = 1, g_as_refuse, g_as_lines;
 static u32 g_as_t0;
 static int g_as_t0_set;
 
@@ -158,8 +165,8 @@ static int as_on(void) {
     return g_as_state == 2;
   int st = 1;
   if (flag_set("alt_screen")) {
-    int v[4];
-    int k = switch_numsn("alt_screen", v, 4);
+    int v[5];
+    int k = switch_numsn("alt_screen", v, 5);
     if (k >= 2 && v[0] >= 64 && v[0] <= 3840 && v[1] >= 64 && v[1] <= 2160) {
       g_as_w = v[0];
       g_as_h = v[1];
@@ -168,11 +175,13 @@ static int as_on(void) {
       g_as_ext = v[2] >= 0 && v[2] <= 2 ? v[2] : 0;
     if (k >= 4)
       g_as_main_type = v[3] == 1;
+    if (k >= 5)
+      g_as_refuse = v[4] >= 0 && v[4] <= 2 ? v[4] : 0;
     if (as_cf_load())
       st = 2;
     char b[128];
-    snprintf(b, sizeof b, "altscreen: probe %s: alternate display %dx%d, extendedFeatures %d, main type %d", st == 2 ? "on" : "off",
-             g_as_w, g_as_h, g_as_ext, g_as_main_type);
+    snprintf(b, sizeof b, "altscreen: probe %s: alternate display %dx%d, extendedFeatures %d, main type %d, stream 111 %d",
+             st == 2 ? "on" : "off", g_as_w, g_as_h, g_as_ext, g_as_main_type, g_as_refuse);
     log_text(b);
   }
   g_as_state = st;
@@ -604,6 +613,226 @@ void *AirPlayCopyServerInfo(void *a, void *b, void *c, int *err) {
   return info;
 }
 
+/* ---- stream 111 taken (fifth number 2) ---- */
+typedef int (*as_derive_fn)(void *, const void *, unsigned long, const void *, unsigned long, unsigned long, u8 *);
+int PairingSessionDeriveKey(void *, const void *, unsigned long, const void *, unsigned long, unsigned long, u8 *);
+static void *volatile g_as_pair; /* the pairing session the stock code derives its keys with */
+static as_derive_fn as_derive_orig(void) {
+  static as_derive_fn f;
+  if (!f)
+    f = (as_derive_fn)as_original("PairingSessionDeriveKey", (void *)PairingSessionDeriveKey);
+  return f;
+}
+int PairingSessionDeriveKey(void *ps, const void *salt, unsigned long sl, const void *info, unsigned long il, unsigned long kl,
+                            u8 *out) {
+  as_derive_fn f = as_derive_orig();
+  if (!f)
+    return -6735;
+  int r = f(ps, salt, sl, info, il, kl, out);
+  if (as_on() && g_as_refuse == 2) {
+    g_as_pair = ps;
+    char b[200], a[72], c[72];
+    unsigned long i;
+    for (i = 0; i < sl && i < sizeof a - 1; i++)
+      a[i] = ((const char *)salt)[i] >= 32 && ((const char *)salt)[i] < 127 ? ((const char *)salt)[i] : '.';
+    a[i] = 0;
+    for (i = 0; i < il && i < sizeof c - 1; i++)
+      c[i] = ((const char *)info)[i] >= 32 && ((const char *)info)[i] < 127 ? ((const char *)info)[i] : '.';
+    c[i] = 0;
+    snprintf(b, sizeof b, "derive: salt \"%s\" (%d) info \"%s\" key %d bytes -> %d", a, (int)sl, c, (int)kl, r);
+    as_log(b);
+  }
+  return r;
+}
+
+struct as_sin { /* BSD sockaddr_in (QNX io-pkt) */
+  u8 len, family;
+  u16 port; /* network order */
+  u32 addr;
+  u8 zero[8];
+};
+struct as_net {
+  int (*socket)(int, int, int);
+  int (*bind)(int, const void *, int);
+  int (*listen)(int, int);
+  int (*accept)(int, void *, int *);
+  int (*getsockname)(int, void *, int *);
+  int (*setsockopt)(int, int, int, const void *, int);
+  long (*recv)(int, void *, unsigned long, int);
+};
+static struct as_net g_net;
+static int as_net_load(void) {
+  if (g_net.recv)
+    return 1;
+  static const char *const libs[] = { "libsocket.so.3", "libsocket.so.2", "libsocket.so" };
+  void *h = 0;
+  for (u32 i = 0; i < 3 && !h; i++)
+    h = dlopen(libs[i], 2);
+  if (!h)
+    return 0;
+  g_net.socket = (int (*)(int, int, int))dlsym(h, "socket");
+  g_net.bind = (int (*)(int, const void *, int))dlsym(h, "bind");
+  g_net.listen = (int (*)(int, int))dlsym(h, "listen");
+  g_net.accept = (int (*)(int, void *, int *))dlsym(h, "accept");
+  g_net.getsockname = (int (*)(int, void *, int *))dlsym(h, "getsockname");
+  g_net.setsockopt = (int (*)(int, int, int, const void *, int))dlsym(h, "setsockopt");
+  long (*rc)(int, void *, unsigned long, int) = (long (*)(int, void *, unsigned long, int))dlsym(h, "recv");
+  if (!g_net.socket || !g_net.bind || !g_net.listen || !g_net.accept || !g_net.getsockname || !g_net.setsockopt || !rc)
+    return 0;
+  g_net.recv = rc;
+  return 1;
+}
+static volatile int g_as_lfd = -1;
+static void *as_take_thread(void *arg) {
+  int lfd = (int)(long)arg;
+  struct as_sin peer;
+  int pl = sizeof peer;
+  int fd = g_net.accept(lfd, &peer, &pl);
+  char b[160];
+  snprintf(b, sizeof b, "stream 111: accept -> fd %d from %u.%u.%u.%u", fd, peer.addr & 255, peer.addr >> 8 & 255,
+           peer.addr >> 16 & 255, peer.addr >> 24);
+  as_log(b);
+  close(lfd);
+  if (g_as_lfd == lfd)
+    g_as_lfd = -1;
+  if (fd < 0)
+    return 0;
+  int out = open("/dev/shmem/altscreen.raw", 0x309 /* O_WRONLY|O_CREAT|O_APPEND|O_TRUNC */, 0666);
+  static u8 buf[16384];
+  u32 total = 0, kept = 0, reads = 0, last = now_ms();
+  for (;;) {
+    long k = g_net.recv(fd, buf, sizeof buf, 0);
+    if (k <= 0) {
+      snprintf(b, sizeof b, "stream 111: recv -> %d after %u bytes in %u reads (%u kept)", (int)k, total, reads, kept);
+      as_log(b);
+      break;
+    }
+    if (!reads) {
+      int h = snprintf(b, sizeof b, "stream 111: first %d bytes:", (int)k);
+      for (int i = 0; i < k && i < 40 && h < (int)sizeof b - 4; i++)
+        h += snprintf(b + h, sizeof b - h, " %02x", buf[i]);
+      as_log(b);
+    }
+    reads++;
+    total += (u32)k;
+    if (out >= 0 && kept < 4u << 20) {
+      u32 w = (u32)k > (4u << 20) - kept ? (4u << 20) - kept : (u32)k;
+      write(out, buf, w);
+      kept += w;
+    }
+    if ((int)(now_ms() - last) >= 1000) {
+      last = now_ms();
+      snprintf(b, sizeof b, "stream 111: %u bytes in %u reads", total, reads);
+      as_log(b);
+    }
+  }
+  if (out >= 0)
+    close(out);
+  close(fd);
+  return 0;
+}
+/* a listening socket on an ephemeral port, its thread waiting for the iPhone; the port, or 0 */
+static int as_take_listen(void) {
+  if (!as_net_load()) {
+    as_log("stream 111: libsocket functions not found");
+    return 0;
+  }
+  int fd = g_net.socket(2 /* AF_INET */, 1 /* SOCK_STREAM */, 0);
+  if (fd < 0)
+    return 0;
+  int one = 1;
+  g_net.setsockopt(fd, 0xffff /* SOL_SOCKET */, 4 /* SO_REUSEADDR */, &one, sizeof one);
+  struct as_sin a;
+  memset(&a, 0, sizeof a);
+  a.len = sizeof a;
+  a.family = 2;
+  int al = sizeof a;
+  if (g_net.bind(fd, &a, sizeof a) < 0 || g_net.listen(fd, 1) < 0 || g_net.getsockname(fd, &a, &al) < 0) {
+    close(fd);
+    return 0;
+  }
+  int port = (a.port & 255) << 8 | a.port >> 8;
+  int tid;
+  if (pthread_create(&tid, 0, as_take_thread, (void *)(long)fd)) {
+    close(fd);
+    return 0;
+  }
+  g_as_lfd = fd;
+  return port;
+}
+/* the stream's key into /dev/shmem/altscreen.key: 32 bytes, then the id as text */
+static void as_take_key(unsigned long long id) {
+  as_derive_fn f = as_derive_orig();
+  char salt[48], b[96];
+  /* decimal id without a 64-bit division: QNX's libc has no __aeabi_uldivmod; subtract powers of ten */
+  static const unsigned long long p10[] = { 10000000000000000000ULL,
+                                            1000000000000000000ULL,
+                                            100000000000000000ULL,
+                                            10000000000000000ULL,
+                                            1000000000000000ULL,
+                                            100000000000000ULL,
+                                            10000000000000ULL,
+                                            1000000000000ULL,
+                                            100000000000ULL,
+                                            10000000000ULL,
+                                            1000000000ULL,
+                                            100000000ULL,
+                                            10000000ULL,
+                                            1000000ULL,
+                                            100000ULL,
+                                            10000ULL,
+                                            1000ULL,
+                                            100ULL,
+                                            10ULL,
+                                            1ULL };
+  char dec[24];
+  int dn = 0;
+  for (u32 i = 0; i < 20; i++) {
+    int d = 0;
+    while (id >= p10[i]) {
+      id -= p10[i];
+      d++;
+    }
+    if (d || dn || i == 19)
+      dec[dn++] = (char)('0' + d);
+  }
+  dec[dn] = 0;
+  int sl = snprintf(salt, sizeof salt, "DataStream-Salt%s", dec);
+  static const char info[] = "DataStream-Output-Encryption-Key";
+  u8 key[32];
+  void *ps = g_as_pair;
+  int r = ps && f ? f(ps, salt, (unsigned long)sl, info, sizeof info - 1, 32, key) : -1;
+  snprintf(b, sizeof b, "stream 111: key for id %s -> %d%s", dec, r, ps ? "" : " (no pairing session seen)");
+  as_log(b);
+  if (r)
+    return;
+  int fd = open("/dev/shmem/altscreen.key", 0x301 /* O_WRONLY|O_CREAT|O_TRUNC */, 0600);
+  if (fd < 0)
+    return;
+  write(fd, key, 32);
+  write(fd, dec, (unsigned long)dn);
+  close(fd);
+}
+/* {streams: [{type: 111, dataPort: port}]} */
+static void *as_take_response(int port) {
+  void *d = g_cf.dict_new(0, 0, g_cf.key_cb, g_cf.val_cb), *s = g_cf.dict_new(0, 0, g_cf.key_cb, g_cf.val_cb);
+  void *arr = g_cf.array_new(0, 0, g_cf.array_cb);
+  if (d && s && arr) {
+    as_set_int(s, "type", AS_TYPE_ALT);
+    as_set_int(s, "dataPort", port);
+    g_cf.append(arr, s);
+    as_set(d, "streams", arr);
+  } else if (d) {
+    g_cf.release(d);
+    d = 0;
+  }
+  if (s)
+    g_cf.release(s);
+  if (arr)
+    g_cf.release(arr);
+  return d;
+}
+
 int AirPlayReceiverSessionSetup(void *session, void *request, void **response) {
   static as_setup_fn orig;
   if (!orig)
@@ -626,6 +855,31 @@ int AirPlayReceiverSessionSetup(void *session, void *request, void **response) {
   } else
     n += snprintf(line + n, sizeof line - n, " session");
   as_log_obj("SETUP request:", request);
+  if (g_as_refuse && as_is(streams, g_cf.array_type())) /* a SETUP that asks for the alternate screen: refused, nothing set up */
+    for (long i = 0; i < g_cf.count(streams); i++) {
+      const void *s = g_cf.at(streams, i);
+      int e = 0;
+      if (as_is(s, g_cf.dict_type()) && as_get_int(s, "type", &e) == AS_TYPE_ALT) {
+        if (g_as_refuse == 2 && g_cf.count(streams) == 1 && response) {
+          int port = as_take_listen();
+          void *resp = port ? as_take_response(port) : 0;
+          if (resp) {
+            as_take_key((unsigned long long)as_get_int(s, "streamConnectionID", &e));
+            *response = resp;
+            snprintf(line + n, sizeof line - n, " -> taken, dataPort %d", port);
+            as_log(line);
+            as_log_obj("SETUP response:", resp);
+            return 0;
+          }
+          snprintf(line + n, sizeof line - n, " -> could not take it: refused (-6735)");
+          as_log(line);
+          return -6735;
+        }
+        snprintf(line + n, sizeof line - n, " -> refused (-6735)");
+        as_log(line);
+        return -6735; /* kUnsupportedErr, as the stock code answers an unknown stream type */
+      }
+    }
   void *before = response ? *response : 0; /* dumped only if the call set it: an unset out value may be anything */
   int r = orig(session, request, response);
   snprintf(line + n, sizeof line - n, " -> %d", r);
