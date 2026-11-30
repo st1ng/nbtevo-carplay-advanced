@@ -115,8 +115,8 @@ class F54(unittest.TestCase):
             self.assertEqual(s[1] << 8 | s[2], px[0][1])
 
     def test_blue_high_and_opaque(self):
-        self.assertEqual(C.px16(255, 0, 0, 255), 0x801F)   # red goes low: the HUD shows the high bits as blue
-        self.assertEqual(C.px16(0, 0, 255, 255), 0xFC00)
+        self.assertEqual(C.px16(255, 0, 0, 255), 0xFC00)   # plain ARGB1555 (car: yellow, cyan, orange right only so)
+        self.assertEqual(C.px16(255, 255, 0, 255), 0xFFE0)
         self.assertEqual(C.px16(255, 255, 255, 0), 0x8000)  # transparent = black
 
     def test_width_multiple_of_4(self):

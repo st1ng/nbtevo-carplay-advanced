@@ -12,11 +12,12 @@ C05, as the cluster firmware takes it (found on the 6WB in emulation; the car's 
 --f54: the MINI F54 HUD (and the MINI digital cluster), as seen in the car (2026-11-30) and in emulation:
   the data    [width u16][height u16] + 16-bit run-length pixels: c = 0x80 | (n - 1), one pixel (a run of n, 1..128), or n - 1, then
               n pixels; one stream over all rows, no padding but to 4 bytes; every 4 bytes reversed (the decoder reads 32-bit words)
-  a pixel     big-endian, bit 15 set, then 5 bits each with BLUE in the high bits (the HUD swaps red and blue); opaque (no alpha,
+  a pixel     big-endian ARGB1555: bit 15 set, then red, green, blue from the high bits (car: mixed colours); opaque (no alpha,
               no colour key: transparent pixels are sent black); each pair of neighbouring pixels pre-swapped (the HUD swaps them)
   the place   junction view 0x13 (frame 3), format 0x83, width a multiple of 4; x, y are ignored; drawn past the 250 x 116 box.
               --visible: SetVisibility 1 off, 0x10 and 0x13 on, SwitchVisibility 0x14 -> 0x13 (on buffer 5 nothing showed)
-  calls       --seg 118 by default (128-byte calls: an older plugin's test channel cuts every call there; v2 takes up to 438)
+  calls       --seg 118 by default (128-byte calls: an older plugin's test channel cuts every call there; v2 takes up to 438), and
+              batches of at most 8000 characters (the same plugin ran only the first ~8 KB of a batch)
 
   python3 tools/hud_c05.py encode <picture> [options] -o <batch>     the test channel batch (and <batch>.png: what the cluster should show)
   python3 tools/hud_c05.py pattern <solid|checker|bands|gradient|frame> <w>x<h> [options] -o <batch>
@@ -105,11 +106,11 @@ def unrle(data):
 
 # 16-bit coding (--f54)
 def px16(r, g, b, a):
-    return 0x8000 if a == 0 else 0x8000 | (b >> 3) << 10 | (g >> 3) << 5 | r >> 3
+    return 0x8000 if a == 0 else 0x8000 | (r >> 3) << 10 | (g >> 3) << 5 | b >> 3
 
 
 def rgb16(v):
-    return ((v & 31) << 3, (v >> 5 & 31) << 3, (v >> 10 & 31) << 3, 255)
+    return ((v >> 10 & 31) << 3, (v >> 5 & 31) << 3, (v & 31) << 3, 255)
 
 
 def rev4(d):
@@ -166,7 +167,7 @@ def unrle16(data):
     return w, h, rows
 
 
-F54_HANDLE, F54_SEG = 0x13, 118
+F54_HANDLE, F54_SEG, F54_BATCH = 0x13, 118, 8000   # the older plugin cuts a batch's text at about 8 KB
 F54_SHOW = ['204 000100', '204 001001', '204 001301', '20e 00140013']
 
 
@@ -478,7 +479,7 @@ def build(im, a):
     c = calls(a.handle, x, y, data, a.fmt, a.seg)
     after = list(getattr(a, 'texts', ()))
     if a.f54 and a.visible:
-        b = batches(c, a.handle, a.inst, a.tx, a.clear, False, a.gap, after=F54_SHOW + after)
+        b = batches(c, a.handle, a.inst, a.tx, a.clear, False, a.gap, limit=F54_BATCH, after=F54_SHOW + after)
         return im, data, c, b
     b = batches(c, a.handle, a.inst, a.tx, a.clear, a.visible, a.gap, after=after)
     return im, data, c, b
