@@ -56,13 +56,16 @@ int main(int argc, char **argv) {
     printf("pack %d\n", ok);
     return 0;
   }
-  /* session <sink port> <guidance port> <discovery port> */
+  /* session <sink port> <guidance port> <discovery port> <producer address 0|1> <own controller 0|1> [producer a.b.c.d] */
   pip::Config c;
   c.g30();
   const unsigned char lo[4] = { 127, 0, 0, 1 };
   memcpy(c.cluster, lo, 4); memcpy(c.producer, lo, 4);
   c.sinkPort = (unsigned short)atoi(argv[2]); c.guidancePort = (unsigned short)atoi(argv[3]);
   c.discoveryPort = (unsigned short)atoi(argv[4]); c.timeoutMs = 2000;
+  c.producerAddress = atoi(argv[5]) != 0; c.ownController = atoi(argv[6]) != 0;
+  if (argc > 7) { unsigned a, b, d, e; sscanf(argv[7], "%u.%u.%u.%u", &a, &b, &d, &e);
+                  c.producer[0] = a; c.producer[1] = b; c.producer[2] = d; c.producer[3] = e; }
   static pip::Session s;
   s.init(c);
   bool ok = s.start();
@@ -182,7 +185,7 @@ class Pip(unittest.TestCase):
         cls.exe = str(d / 'm')
         cls.d = d
         subprocess.run(['c++', '-std=c++11', '-O1', '-Wall', '-Wno-unused-function', '-Wno-unused-variable',
-                        '-Wno-class-memaccess', '-DPIP_HOST', '-I', str(ROOT), '-o', cls.exe, str(d / 'm.cpp')], check=True)
+                        '-DPIP_HOST', '-I', str(ROOT), '-o', cls.exe, str(d / 'm.cpp')], check=True)
 
     @classmethod
     def tearDownClass(cls):
@@ -192,10 +195,10 @@ class Pip(unittest.TestCase):
         r = subprocess.run([self.exe] + [str(a) for a in args], capture_output=True, text=True, timeout=60)
         return r.stdout
 
-    def session(self, **kw):
+    def session(self, address=1, controller=1, producer=None, **kw):
         p = Peers(**kw)
         try:
-            out = self.run_main('session', *p.ports())
+            out = self.run_main('session', *p.ports(), address, controller, *([producer] if producer else []))
             for _ in range(50):                                        # the last datagram (the unsubscription) read first
                 if p.sd and p.sd[-1][35] == 0:
                     break
@@ -244,6 +247,24 @@ class Pip(unittest.TestCase):
                                       for b in roads), [r.hex() for r in roads[:1]])
         dist = [b for m, b, *_ in p.calls[4:-6] if m == 10 and len(b) > 9 and b[8] == 29]
         self.assertTrue(dist and all(b[22] == 255 for b in dist))
+
+    def test_defaults_factory_instance_and_own_address(self):
+        # both switches off (the defaults): no create, the PiP on the factory's instance 0xC8; the sockets are not bound to the
+        # producer address (here one the Mac does not have), the subscription names the connection's own address
+        out, p = self.session(address=0, controller=0, producer='10.255.255.1')
+        self.assertIn('start 1 sink 1 handle 200', out, out)
+        self.assertIn('factory instance 0xC8', out)
+        self.assertEqual([c[0] for c in p.calls[:3]], [2, 3, 4])
+        self.assertEqual(len(p.calls), 3 + 97 + 6)
+        self.assertTrue(all(c[1][:4] == bytes.fromhex('000000c8') for c in p.calls))
+        self.assertEqual(p.calls[0][1], bytes.fromhex('000000c8' '02000000' '02'))
+        self.assertEqual(p.sd[0][48:52], bytes([127, 0, 0, 1]))
+
+    def test_producer_address_is_bound_when_on(self):
+        out, p = self.session(address=1, controller=0, producer='10.255.255.1')
+        self.assertIn('start 0', out, out)
+        self.assertIn('DisplaySink connect failed', out)
+        self.assertEqual(p.calls, [])
 
     def test_hud_selection(self):
         out, p = self.session(w=277, h=160, sel=0)

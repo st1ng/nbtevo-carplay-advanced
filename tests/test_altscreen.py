@@ -89,9 +89,27 @@ typedef void *(*prop_fn)(void *, unsigned, void *, void *, int *);
 typedef void *(*info_fn)(void *, void *, void *, int *);
 typedef int (*setup_fn)(void *, void *, void **);
 #include <unistd.h>
+#include <pthread.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
+/* a stand-in for the PiP player (libcppip.so): connects to the probe's feed and keeps what comes in feed.bin */
+static int g_feedPort;
+static void *feedReader(void *) {
+  int fd = socket(AF_INET, SOCK_STREAM, 0);
+  struct sockaddr_in a = {0};
+  a.sin_family = AF_INET; a.sin_port = htons((unsigned short)g_feedPort); a.sin_addr.s_addr = htonl(0x7f000001);
+  if (connect(fd, (struct sockaddr *)&a, sizeof a)) return 0;
+  char p[600]; snprintf(p, sizeof p, "%s/feed.bin", dir);
+  FILE *f = fopen(p, "wb");
+  char b[65536]; long n;
+  while ((n = read(fd, b, sizeof b)) > 0) { fwrite(b, 1, n, f); fflush(f); }
+  fclose(f); close(fd);
+  return 0;
+}
+__attribute__((visibility("default"))) int cppip_spawn_test(int port) {
+  g_feedPort = port; pthread_t t; pthread_create(&t, 0, feedReader, 0); pthread_detach(t); return 0;
+}
 int main(int argc, char **argv) {
   snprintf(dir, sizeof dir, "%s", argv[3]);
   if (argc > 5 && !strcmp(argv[4], "take")) { /* stream 111 taken: SETUP it, then send argv[5]'s bytes to the port given */
@@ -184,13 +202,15 @@ int main(int argc, char **argv) {
 '''
 
 
-def run(switch, stream=None):
+def run(switch, stream=None, pip=False):
     """the host program's output, all of it, the probe log; with stream (bytes): the take mode, and the files it left"""
     tmp = tempfile.TemporaryDirectory()
     d = Path(tmp.name)
     (d / 'sw').mkdir()
     if switch is not None:
         (d / 'sw' / 'alt_screen').write_text(switch)
+    if pip:
+        (d / 'sw' / 'pip').write_text('')
     (d / 'conn.c').write_text(FAKE_CONN)
     (d / 'main.c').write_text(MAIN)
     conn, pin, exe = d / 'libconn_carplay.so', d / 'libcppinch.so', d / 'main'
@@ -209,7 +229,7 @@ def run(switch, stream=None):
                        env={'DYLD_LIBRARY_PATH' if mac else 'LD_LIBRARY_PATH': str(d), 'PATH': '/usr/bin:/bin'})
     log = (d / 'cppinch.log').read_text() if (d / 'cppinch.log').exists() else ''
     log = re.sub(r'altscreen: \+\d+ ', 'altscreen: ', log)  # the milliseconds since the probe started
-    files = {n: (d / n).read_bytes() for n in ('cluster.h264', 'altscreen.key', 'altscreen.raw') if (d / n).exists()}
+    files = {n: (d / n).read_bytes() for n in ('cluster.h264', 'altscreen.key', 'altscreen.raw', 'feed.bin') if (d / n).exists()}
     tmp.cleanup()
     if stream is not None:
         return r.stdout, r.stdout + r.stderr, log, files
@@ -287,6 +307,37 @@ class AltScreenProbe(unittest.TestCase):
             r = subprocess.run(['ffprobe', '-v', 'error', '-count_frames', '-select_streams', 'v:0', '-show_entries',
                                 'stream=width,height,nb_read_frames', '-of', 'csv=p=0', p], capture_output=True, text=True)
             self.assertEqual(r.stdout.strip(), '640,480,10')                                    # the last GOP, whole
+
+    def test_take_111_feeds_the_pip_player(self):
+        try:
+            import test_altscreen_decode as T
+        except ImportError:
+            from tests import test_altscreen_decode as T
+        if not T.ChaCha20Poly1305 or not shutil.which('ffmpeg'):
+            self.skipTest('needs cryptography and ffmpeg')
+        key = bytes((i * 7 + 1) & 255 for i in range(32))
+        with tempfile.TemporaryDirectory() as d:
+            raw, _, sps, pics = T.stream(d, 30, key=key, gop=10)
+        out, all_, log, files = run('640 480 2 1 2 1\n', raw, pip=True)
+        self.assertIn('pip: player connected (feed port', log, log)
+        self.assertIn('pip: %d access units fed to the player' % len(pics), log)
+        feed = files['feed.bin']
+        units, at = [], 0
+        while at + 4 <= len(feed):
+            n = int.from_bytes(feed[at:at + 4], 'big')
+            units.append(feed[at + 4:at + 4 + n])
+            at += 4 + n
+        self.assertEqual(at, len(feed))
+        self.assertEqual(len(units), len(pics))
+        self.assertTrue(units[0].startswith(b'\x00\x00\x00\x01' + sps))      # a keyframe unit: SPS / PPS first
+        self.assertTrue(all(u.startswith(b'\x00\x00\x00\x01') for u in units))
+        self.assertEqual(sum(1 for u in units if u.startswith(b'\x00\x00\x00\x01' + sps)), 3)
+        self.assertEqual(b''.join(units[20:]), files['cluster.h264'])         # the last keyframe group, the same bytes
+
+    def test_take_111_without_pip_feeds_nothing(self):
+        out, all_, log, files = run('640 480 2 1 2 1\n', b'')
+        self.assertNotIn('pip:', log)
+        self.assertNotIn('feed.bin', files)
 
     def test_bad_size_keeps_the_default(self):
         out, raw, log = run('9 9999\n')

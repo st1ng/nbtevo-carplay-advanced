@@ -50,6 +50,7 @@ int usleep(unsigned);
 int close(int);
 void *memcpy(void *, const void *, __SIZE_TYPE__);
 void *memset(void *, int, __SIZE_TYPE__);
+int memcmp(const void *, const void *, __SIZE_TYPE__);
 }
 #endif
 
@@ -457,10 +458,18 @@ struct Addr {  // BSD sockaddr_in (QNX and the Mac)
 #endif
 
 // ---- the session ------------------------------------------------------------------------------------------------------------------
+// Two choices that change the car beyond what the plugin does otherwise; both off by default (switch files pip_address and
+// pip_controller, read by the player):
+//   producerAddress  off: the sockets use the unit's own address (whatever the stack picks; the subscription names the sink
+//                    connection's local address). on: they are bound to `producer` (NBT-AAD: 160.48.199.120, which their
+//                    supervisor adds on vlan73 for the session), apart from the factory producer's own subscription.
+//   ownController    off: the PiP is configured on the factory's guidance instance (handle 0xC8, as kombi.h uses it: no method 1).
+//                    on: our own controller (method 1 create, NBT-AAD's way), cancelled at the stop.
 struct Config {
   u8 cluster[4], producer[4];
   u16 sinkPort, guidancePort, discoveryPort;
   u32 timeoutMs;
+  bool producerAddress, ownController;
   void g30() {
     static const u8 kCluster[4] = { 160, 48, 199, 96 }, kProducer[4] = { 160, 48, 199, 120 };
     memcpy(cluster, kCluster, 4);
@@ -469,8 +478,10 @@ struct Config {
     guidancePort = kGuidancePort;
     discoveryPort = kDiscoveryPort;
     timeoutMs = 2000;
+    producerAddress = ownController = false;
   }
 };
+const u32 kFactoryHandle = 0xC8;  // the factory's guidance instance (kombitemplate.h's frames carry it)
 
 struct Session {
   Sock s;
@@ -479,6 +490,7 @@ struct Session {
   u16 localPort, sdSession, rpc;
   bool sdReboot, broken;
   u32 handle, sel;
+  u8 endpointIp[4];  // the address the subscription names
   Sink sink;
   char why[96];
 
@@ -521,7 +533,7 @@ struct Session {
     a.set(c.producer, 0);
     Addr r;
     r.set(c.cluster, port);
-    if (s.bind_(f, &a, sizeof a) < 0 || s.connect_(f, &r, sizeof r) < 0) {
+    if ((c.producerAddress && s.bind_(f, &a, sizeof a) < 0) || s.connect_(f, &r, sizeof r) < 0) {
       close(f);
       return -1;
     }
@@ -566,7 +578,7 @@ struct Session {
   }
   void sd(u32 ttl) {
     u8 p[56];
-    subscribe(p, sdSession, sdReboot, c.producer, localPort, ttl);
+    subscribe(p, sdSession, sdReboot, endpointIp, localPort, ttl);
     if (++sdSession == 0) {
       sdSession = 1;
       sdReboot = false;
@@ -613,10 +625,11 @@ struct Session {
     if (s.getsockname_(sinkFd, &l, &ll) < 0)
       return false;
     localPort = (u16)(l.port[0] << 8 | l.port[1]);
+    memcpy(endpointIp, c.producerAddress ? c.producer : l.ip, 4);
     udpFd = s.socket_(kAfInet, kSockDgram, 0);
     Addr a;
     a.set(c.producer, 0);
-    if (udpFd < 0 || s.bind_(udpFd, &a, sizeof a) < 0) {
+    if (udpFd < 0 || (c.producerAddress && s.bind_(udpFd, &a, sizeof a) < 0)) {
       fail("discovery socket failed");
       return false;
     }
@@ -690,9 +703,13 @@ struct Session {
       return false;
     }
     u8 b[512];
-    u32 n = createBody(b);
-    if (!call(1, b, n, &handle))
-      return false;
+    u32 n = 0;
+    if (c.ownController) {
+      n = createBody(b);
+      if (!call(1, b, n, &handle))
+        return false;
+    } else
+      handle = kFactoryHandle;
     resourceBody(b, handle);
     if (!call(2, b, 9) || !call(3, b, 28) || !call(4, b, 4))
       return false;
@@ -706,7 +723,8 @@ struct Session {
         return false;
     }
     if (g_log)
-      g_log("pip: guidance configured, PiP resource 800x480");
+      g_log(c.ownController ? "pip: guidance configured (own controller), PiP resource 800x480"
+                            : "pip: guidance configured (factory instance 0xC8), PiP resource 800x480");
     return true;
   }
   bool start() {

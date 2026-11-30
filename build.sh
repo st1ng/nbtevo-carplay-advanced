@@ -98,6 +98,10 @@ clang "${CF[@]}" -x c -c src/reboot.c -o out/reboot.o
 # installer probe: which cluster output the car has (Ethernet KOMBI or MOST); LD_PRELOAD=libcpprobe.so /bin/cat (see src/probe.cpp; also clears a left-over KOMBI arrow for librghook-kombi.so)
 clang "${CF[@]}" -c src/probe.cpp -o out/probe.o
 "${LD[@]}" -soname libcpprobe.so -o $OUT/libcpprobe.so out/probe.o "${LIBS[@]}"
+# G30 picture-in-picture player for CarPlay's cluster screen (src/pipplayer.cpp): LD_PRELOAD=libcppip.so /bin/cat, started by the
+# alt-screen probe in Connectivity when the switch pip is on
+clang "${CF[@]}" -c src/pipplayer.cpp -o out/pipplayer.o
+"${LD[@]}" -soname libcppip.so -o $OUT/libcppip.so out/pipplayer.o "${LIBS[@]}"
 # "Add route guidance to HUD": preloaded into mm-ipod
 clang -target armv7-none-eabi -march=armv7-a -mfloat-abi=soft -ffreestanding -fPIC -Os -mno-unaligned-access \
       -Wno-incompatible-library-redeclaration -Wno-builtin-requires-header -c src/rghook.c -o out/rghook.o

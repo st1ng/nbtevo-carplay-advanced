@@ -85,6 +85,7 @@ struct as_cf {
 static struct as_cf g_cf;
 static volatile int g_as_state; /* 0 not read, 1 off, 2 on */
 static int g_as_w = 640, g_as_h = 480, g_as_ext, g_as_main_type = 1, g_as_refuse, g_as_keep_mb = 4, g_as_lines;
+static int g_as_pip; /* switch file pip: a taken stream 111 also feeds the G30 PiP player (libcppip.so) */
 static u32 g_as_t0;
 static int g_as_t0_set;
 
@@ -177,6 +178,7 @@ static int as_on(void) {
       g_as_main_type = v[3] == 1;
     if (k >= 5)
       g_as_refuse = v[4] >= 0 && v[4] <= 2 ? v[4] : 0;
+    g_as_pip = flag_set("pip");
     if (k >= 6 && v[5] >= 1 && v[5] <= 32)
       g_as_keep_mb = v[5];
     if (as_cf_load())
@@ -662,6 +664,7 @@ struct as_net {
   int (*getsockname)(int, void *, int *);
   int (*setsockopt)(int, int, int, const void *, int);
   long (*recv)(int, void *, unsigned long, int);
+  long (*send)(int, const void *, unsigned long, int);
 };
 static struct as_net g_net;
 static int as_net_load(void) {
@@ -681,8 +684,10 @@ static int as_net_load(void) {
   g_net.accept = (int (*)(int, void *, int *))dlsym(h, "accept");
   g_net.getsockname = (int (*)(int, void *, int *))dlsym(h, "getsockname");
   g_net.setsockopt = (int (*)(int, int, int, const void *, int))dlsym(h, "setsockopt");
+  g_net.send = (long (*)(int, const void *, unsigned long, int))dlsym(h, "send");
   long (*rc)(int, void *, unsigned long, int) = (long (*)(int, void *, unsigned long, int))dlsym(h, "recv");
-  if (!g_net.socket || !g_net.bind || !g_net.listen || !g_net.accept || !g_net.getsockname || !g_net.setsockopt || !rc)
+  if (!g_net.socket || !g_net.bind || !g_net.listen || !g_net.accept || !g_net.getsockname || !g_net.setsockopt || !g_net.send ||
+      !rc)
     return 0;
   g_net.recv = rc;
   return 1;
@@ -703,10 +708,42 @@ struct as_plain {
   u32 cfgn;
   int hevc, fd;
   u32 ok, bad, keys, configs;
+  int feed; /* the PiP player's connection, -1 none */
+  u8 *au;   /* the access unit being collected for it */
+  u32 aun;
+  u32 fed;
 };
+/* the access unit to the player: u32 big-endian length, then the bytes; a failed send ends the feed (never the stream) */
+static void as_feed_send(struct as_plain *st) {
+  if (st->feed < 0 || !st->aun)
+    return;
+  u8 h[4] = { (u8)(st->aun >> 24), (u8)(st->aun >> 16), (u8)(st->aun >> 8), (u8)st->aun };
+  const u8 *parts[2] = { h, st->au };
+  u32 lens[2] = { 4, st->aun };
+  for (int i = 0; i < 2; i++)
+    for (u32 at = 0; at < lens[i];) {
+      long w = g_net.send(st->feed, parts[i] + at, lens[i] - at, 0);
+      if (w <= 0) {
+        as_log("pip: the player's feed closed");
+        close(st->feed);
+        st->feed = -1;
+        return;
+      }
+      at += (u32)w;
+    }
+  st->fed++;
+}
+static void as_au_add(struct as_plain *st, const u8 *d, u32 n) {
+  if (st->au && st->aun + n <= AS_MSG_MAX) {
+    memcpy(st->au + st->aun, d, n);
+    st->aun += n;
+  }
+}
 static void as_plain_write(struct as_plain *st, const u8 *d, u32 n) {
   if (st->fd >= 0 && n)
     write(st->fd, d, n);
+  if (st->feed >= 0 && n)
+    as_au_add(st, d, n);
 }
 static const u8 as_start[4] = { 0, 0, 0, 1 };
 /* avcC / hvcC record -> Annex-B parameter sets in st->cfg */
@@ -786,6 +823,7 @@ static void as_plain_frame(struct as_plain *st, const u8 *f, u32 n) {
         key = 1;
       p += 4 + l;
     }
+  st->aun = 0;
   if (key) {
     st->keys++;
     if (st->fd >= 0)
@@ -796,6 +834,7 @@ static void as_plain_frame(struct as_plain *st, const u8 *f, u32 n) {
     return; /* nothing to decode from before the first keyframe */
   if (annexb) {
     as_plain_write(st, f, n);
+    as_feed_send(st);
     return;
   }
   for (u32 p = 0; p + 4 < n;) {
@@ -806,6 +845,7 @@ static void as_plain_frame(struct as_plain *st, const u8 *f, u32 n) {
     as_plain_write(st, f + p + 4, l);
     p += 4 + l;
   }
+  as_feed_send(st);
 }
 /* bytes as they come from the iPhone */
 static void as_plain_feed(struct as_plain *st, const u8 *d, u32 n) {
@@ -856,6 +896,56 @@ static void as_plain_feed(struct as_plain *st, const u8 *d, u32 n) {
   }
 }
 
+/* The PiP player (libcppip.so, a process of its own: decoder, Screen and the cluster sessions never run in Connectivity): a loopback
+ * listener, the player started with spawnle (P_NOWAITO, so it is not our child to wait for) and connected within 5 s; its fd or -1.
+ * cppip_spawn_test, if the process has it (the Mac tests only), stands in for spawnle. */
+#define AS_PIP_LIB "/fs/sda1/opt/hmi/data/ID5/Plugins/CarPlayMenu/libcppip.so"
+static int as_pip_start(void) {
+  int lfd = g_net.socket(2, 1, 0);
+  if (lfd < 0)
+    return -1;
+  struct as_sin a;
+  memset(&a, 0, sizeof a);
+  a.len = sizeof a;
+  a.family = 2;
+  a.addr = 0x0100007f; /* 127.0.0.1 in memory order */
+  int al = sizeof a;
+  struct {
+    long sec, usec;
+  } tv = { 5, 0 };
+  if (g_net.bind(lfd, &a, sizeof a) < 0 || g_net.listen(lfd, 1) < 0 || g_net.getsockname(lfd, &a, &al) < 0 ||
+      g_net.setsockopt(lfd, 0xffff, 0x1006 /* SO_RCVTIMEO: accept waits 5 s */, &tv, sizeof tv) < 0) {
+    close(lfd);
+    return -1;
+  }
+  int port = (a.port & 255) << 8 | a.port >> 8;
+  char envPort[32], b[96];
+  snprintf(envPort, sizeof envPort, "CPM_PIP_PORT=%d", port);
+  int (*test)(int) = (int (*)(int))dlsym(dlopen(0, 2), "cppip_spawn_test");
+  int r = -1;
+  if (test)
+    r = test(port);
+  else {
+    int (*sp)(int, const char *, const char *, ...) =
+        (int (*)(int, const char *, const char *, ...))dlsym(dlopen("libc.so.3", 2), "spawnle");
+    const char *envp[] = { "LD_PRELOAD=" AS_PIP_LIB, envPort, 0 };
+    if (sp)
+      r = sp(3 /* P_NOWAITO */, "/bin/cat", "cat", (char *)0, envp);
+  }
+  if (r == -1) {
+    as_log("pip: the player could not be started");
+    close(lfd);
+    return -1;
+  }
+  struct as_sin peer;
+  int pl = sizeof peer;
+  int fd = g_net.accept(lfd, &peer, &pl);
+  close(lfd);
+  snprintf(b, sizeof b, fd >= 0 ? "pip: player connected (feed port %d)" : "pip: the player did not connect (feed port %d)", port);
+  as_log(b);
+  return fd;
+}
+
 static void *as_take_thread(void *arg) {
   int lfd = (int)(long)arg;
   struct as_sin peer;
@@ -875,9 +965,14 @@ static void *as_take_thread(void *arg) {
   static struct as_plain st;
   memset(&st, 0, sizeof st);
   st.fd = -1;
+  st.feed = -1;
   st.acc = (u8 *)malloc(AS_MSG_MAX);
   if (!st.acc)
     as_log("stream 111: no memory for decryption: raw bytes only");
+  else if (g_as_pip) {
+    st.au = (u8 *)malloc(AS_MSG_MAX);
+    st.feed = st.au ? as_pip_start() : -1;
+  }
   u32 total = 0, kept = 0, reads = 0, last = now_ms();
   for (;;) {
     long k = g_net.recv(fd, buf, sizeof buf, 0);
@@ -917,6 +1012,13 @@ static void *as_take_thread(void *arg) {
     close(st.fd);
   if (st.acc)
     free(st.acc);
+  if (st.feed >= 0) {
+    snprintf(b, sizeof b, "pip: %u access units fed to the player", st.fed);
+    as_log(b);
+    close(st.feed); /* the player ends its session when the feed closes */
+  }
+  if (st.au)
+    free(st.au);
   close(fd);
   return 0;
 }
