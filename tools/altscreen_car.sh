@@ -7,8 +7,11 @@
 #                                                   BACKUP/altscreen-<time>/ (car data, gitignored) and decode them
 #   sh tools/altscreen_car.sh restore                remove the switch and reboot: plain CarPlay again
 #   sh tools/altscreen_car.sh log                    the probe's lines so far, summarised (no copy)
+#   sh tools/altscreen_car.sh live [options]         the cluster map on the F54 HUD as C05 pictures (tools/altscreen_live.py;
+#                                                   "CarPlay directions in HUD" on; Ctrl-C to stop)
 #
-# The switch: "<width> <height> <description 0|1|2> <main type 0|1> <stream 111: 0 stock, 1 refused, 2 taken>" (src/altscreen.h).
+# The switch: "<width> <height> <description 0|1|2> <main type 0|1> <stream 111: 0 stock, 1 refused, 2 taken> [MB kept, 1..32]"
+# (src/altscreen.h), e.g. "640 480 2 1 2 16".
 # Description 2 is the one the iPhone accepted (2026-11-30: it then asked for stream 111). Needs the head unit on ENET.
 set -e
 HOST=${CPA_HOST:-root@169.254.199.99}
@@ -71,8 +74,12 @@ log)
   connect
   omap 'cat /dev/shmem/cppinch.log' | grep altscreen | grep -v '^altscreen: +[0-9]*   ' | cut -c1-180 | tail -60
   ;;
+live)
+  shift
+  exec python3 "$ROOT/tools/altscreen_live.py" --host "$HOST" "$@"
+  ;;
 *)
-  sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'
   exit 1
   ;;
 esac

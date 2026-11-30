@@ -8,9 +8,9 @@
  * what the iPhone asks for. It does not take the second stream: a SETUP for type 111 still goes to the stock code, which refuses it.
  *
  * Switch file alt_screen in the plugin's settings folder: "[width] [height] [extendedFeatures 0|1|2] [main type 0|1]
- * [stream 111: 0 to the stock code, 1 refused, 2 taken]"
+ * [stream 111: 0 to the stock code, 1 refused, 2 taken] [MB kept of a taken stream, 1..32, default 4]"
  * Stream 111 taken (fifth number 2): the SETUP is answered with our own TCP port ({streams: [{type 111, dataPort}]}); a thread
- * of ours accepts the iPhone's connection and keeps the first 4 MB it sends in /dev/shmem/altscreen.raw (as it comes, still
+ * of ours accepts the iPhone's connection and keeps the first MB it sends (sixth number, default 4) in /dev/shmem/altscreen.raw (as it comes, still
  * encrypted), and the stream's key, derived like the stock code's for 110 (PairingSessionDeriveKey, "DataStream-Salt<id>",
  * "DataStream-Output-Encryption-Key", 32 bytes), in /dev/shmem/altscreen.key (key, then the id as decimal text), to decrypt
  * on the computer. PairingSessionDeriveKey is interposed only to learn the pairing session and log each derivation's salt
@@ -84,7 +84,7 @@ struct as_cf {
 };
 static struct as_cf g_cf;
 static volatile int g_as_state; /* 0 not read, 1 off, 2 on */
-static int g_as_w = 640, g_as_h = 480, g_as_ext, g_as_main_type = 1, g_as_refuse, g_as_lines;
+static int g_as_w = 640, g_as_h = 480, g_as_ext, g_as_main_type = 1, g_as_refuse, g_as_keep_mb = 4, g_as_lines;
 static u32 g_as_t0;
 static int g_as_t0_set;
 
@@ -165,8 +165,8 @@ static int as_on(void) {
     return g_as_state == 2;
   int st = 1;
   if (flag_set("alt_screen")) {
-    int v[5];
-    int k = switch_numsn("alt_screen", v, 5);
+    int v[6];
+    int k = switch_numsn("alt_screen", v, 6);
     if (k >= 2 && v[0] >= 64 && v[0] <= 3840 && v[1] >= 64 && v[1] <= 2160) {
       g_as_w = v[0];
       g_as_h = v[1];
@@ -177,11 +177,14 @@ static int as_on(void) {
       g_as_main_type = v[3] == 1;
     if (k >= 5)
       g_as_refuse = v[4] >= 0 && v[4] <= 2 ? v[4] : 0;
+    if (k >= 6 && v[5] >= 1 && v[5] <= 32)
+      g_as_keep_mb = v[5];
     if (as_cf_load())
       st = 2;
     char b[128];
-    snprintf(b, sizeof b, "altscreen: probe %s: alternate display %dx%d, extendedFeatures %d, main type %d, stream 111 %d",
-             st == 2 ? "on" : "off", g_as_w, g_as_h, g_as_ext, g_as_main_type, g_as_refuse);
+    snprintf(b, sizeof b,
+             "altscreen: probe %s: alternate display %dx%d, extendedFeatures %d, main type %d, stream 111 %d, keep %d MB",
+             st == 2 ? "on" : "off", g_as_w, g_as_h, g_as_ext, g_as_main_type, g_as_refuse, g_as_keep_mb);
     log_text(b);
   }
   g_as_state = st;
@@ -715,8 +718,8 @@ static void *as_take_thread(void *arg) {
     }
     reads++;
     total += (u32)k;
-    if (out >= 0 && kept < 4u << 20) {
-      u32 w = (u32)k > (4u << 20) - kept ? (4u << 20) - kept : (u32)k;
+    if (out >= 0 && kept < (u32)g_as_keep_mb << 20) {
+      u32 w = (u32)k > ((u32)g_as_keep_mb << 20) - kept ? ((u32)g_as_keep_mb << 20) - kept : (u32)k;
       write(out, buf, w);
       kept += w;
     }

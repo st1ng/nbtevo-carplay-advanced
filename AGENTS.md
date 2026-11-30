@@ -55,7 +55,8 @@ was found in the car, and the rules for changing it. README.md is the short user
 | `tools/hud_glyphs.py`, `tools/mapbox_stylekit.py` | The glyph generator (ours): Mapbox's `ManeuversStyleKit.swift` and `LanesStyleKit.swift` v0.40.0, downloaded, -> `src/hudglyphs.h`. |
 | `tools/hud_previews.py`, `docs/hud-*.svg` | The previews: every maneuver picture and a set of lane strips, built by the head unit's own code (`python3 tools/hud_previews.py` after a change to the pictures). |
 | `tools/hud_probe.sh`, `tools/hud_sim.sh` | Run on the head unit: probe the cluster's HUDTerminal through the test channel (surfaces, bar, polygons, colours, distance and arrival, KombiSelection); a pretend CarPlay route for the HUD effects. |
-| `tools/hud_c05.py`, `tools/hu_discover.py` | Run on the computer: C05 bitmaps (PNG, patterns, now-playing card) into the test channel over SSH; a read-only look for now-playing data and second-screen settings (output in gitignored `BACKUP/`). |
+| `tools/hud_c05.py`, `tools/hu_discover.py` | Run on the computer: C05 bitmaps (PNG, patterns, now-playing card; `--f54`: the F54 HUD's 16-bit coding, car-verified) into the test channel over SSH; a read-only look for now-playing data and second-screen settings (output in gitignored `BACKUP/`). |
+| `tools/altscreen_car.sh`, `tools/altscreen_decode.py`, `tools/altscreen_live.py` | Run on the computer: the alternate-screen probe in the car (try / fetch / restore); a captured stream 111 -> H.264; its newest picture on the F54 HUD as C05 pictures. |
 | `.claude/skills/` | Skills for agents: `hmi-menu` (menu rows; `check_menu.py` checks XML, texts and handlers agree) and `hud-glyphs` (glyph generation and the pictures; `preview.py` renders them to SVG). |
 | `src/kombi.h` | Directions on an Ethernet KOMBI: SOME/IP 0xB006 graph, client, display state machine (NBT-AAD port). |
 | `src/kombitemplate.h` | NBT-AAD's captured factory route graph, unchanged: do not edit or format. |
@@ -424,7 +425,7 @@ on the next library. Log: `/dev/shmem/cppinch.log` (with `debug_log`: the first 
     (`zoom_place`); the fingers are kept on the screen.
   - Rotation then no longer moves the CarPlay focus.
 
-- **CarPlay alternate-screen probe** (`src/altscreen.h`, included by `pinch.c`; test switch `alt_screen`; unverified in the car).
+- **CarPlay alternate-screen probe** (`src/altscreen.h`, included by `pinch.c`; test switch `alt_screen`).
   - The question: does an iPhone ask this receiver for CarPlay's alternate screen, the instrument-cluster map? The CarPlay Developer
     Guide puts it at iOS 15.4 or later, for navigation apps that declare `CPSupportsInstrumentClusterNavigationScene`.
   - The stock receiver (`libconn_carplay.so`, AirPlay 280.33.8 in every NBT Evo ID6 image, 007_001_016 to 007_051_002):
@@ -434,30 +435,60 @@ on the next library. Log: `/dev/shmem/cppinch.log` (with `debug_log`: the first 
     - the `displays` property (`AirPlayReceiverSessionPlatformCopyProperty`, which `/info`'s `AirPlayCopyServerInfo` asks for) is
       a one-entry array from `AirPlayReceiverSessionScreen_CopyDisplaysInfo`, with uuid, edid, features, primaryInputDevice,
       maxFPS, widthPhysical / heightPhysical and widthPixels / heightPixels: no `type`, no `viewAreas`.
-  - A receiver with the feature (the BMW ID8 one, Cinemo SDK 24.51.3; LIVI's `livi-cp`) announces a second display of type 111 with
-    view areas and the feature names. The probe does that and logs the answer:
-    - for `displays`, a new array: the main display (a copy, with `type` 110) and an alternate one (type 111, its own made-up
-      uuid, the size, 30 frames a second, features 0, one view area of the whole size with a safe area of the same size);
-    - `/info`: logs features, sourceVersion and extendedFeatures; with the third number, it adds `altScreen` and `viewAreas` to
-      extendedFeatures;
-    - each SETUP: logs the stream types and the result.
-  - The probe does not take the second stream: a SETUP for 111 still goes to the stock code, which refuses it. Whether a refused 111
-    SETUP ends the phone's whole session is one of the things the probe shows.
-  - The switch file: `alt_screen` "[width] [height] [extendedFeatures 0|1] [main type 0|1]", defaults 640 480 0 1. It is read once
-    at the first call; without it all three hooks only call the original.
+  - The switch file: `alt_screen` "[width] [height] [description 0|1|2] [main type 0|1] [stream 111: 0 stock, 1 refused, 2 taken]
+    [MB kept, 1..32]", defaults 640 480 0 1 0 4, read once at the first call; without it every hook only calls the original.
+  - Description (third number): every mode answers `displays` with a new array: the main display (a copy, `type` 110 with the fourth
+    number) and an alternate one (type 111, its own made-up uuid, the size, one view area of the whole size with a same-size safe
+    area).
+    - 0: that only.
+    - 1: also `altScreen` and `viewAreas` in `/info`'s extendedFeatures.
+    - 2: as LIVI's receiver (github.com/f-io/LIVI, `native/crates/livi-cp` `info.rs`, `stack/setup.rs`) does it:
+      - `enabledFeatures` [viewAreas, altScreen] in the session SETUP reply;
+      - `displayPanels` in `/info` (Center_Display, Cluster_Display with `showsInstruments`);
+      - LIVI's display keys: features 10, primaryInputDevice 3, cornerMasks, adjacentViewAreas, appearance modes, view-area flags,
+        60 frames a second.
+  - Stream 111 (fifth number):
+    - 1 answers its SETUP with kUnsupportedErr.
+    - 2 takes it:
+      - the reply is `{streams: [{type 111, dataPort}]}` with a TCP port of ours (`libsocket.so.3` by dlsym);
+      - our thread accepts the iPhone and keeps the bytes in `/dev/shmem/altscreen.raw` (up to the sixth number's MB);
+      - the stream key, derived through the session's own `PairingSessionDeriveKey` (salt `DataStream-Salt<decimal id>`, info
+        `DataStream-Output-Encryption-Key`, 32 bytes), goes to `/dev/shmem/altscreen.key`.
+      `PairingSessionDeriveKey` (7 arguments, three on the stack) is interposed only to learn the pairing session and log each
+      derivation's salt and info (never a key).
+  - Log (`/dev/shmem/cppinch.log`, `altscreen: +<ms> ...`, at most 4000 lines a run): every property answer, `/info`, the displays as
+    sent, each SETUP request and response, `AirPlayReceiverSessionTearDown` (reason, request) and `AirPlayReceiverSessionControl`
+    (command, parameters, result) in full as text, split into 200-character lines.
   - The plugin writes the Connectivity wrapper while `alt_screen` exists (`needConn`, read at the HMI's start). Removing the switch
     leaves the wrapper until an iDrive-control option changes; with the switch gone the hooks only pass through. Full install only:
     HUD-only installs have no `libcppinch.so`.
-  - All three are libconn_carplay.so's own exported functions, called through its PLT; their signatures are those of Apple's CarPlay
-    communication plug-in, checked against the disassembly of 007_051_002. The CF functions are the library's own CFLite (the
-    `kCFL...CallBacksCFLTypes` tables), present in 007_001_016, 007_051_002 and the 1703 car's copy. If one is missing, the probe
-    is off.
-  - Log: `/dev/shmem/cppinch.log`, lines `altscreen: ...` (at most 200 a Connectivity run). Test: `tests/test_altscreen.py`
-    (a stand-in library with a small CFLite).
-  - Next, if the phone asks for 111: set up a second `AirPlayReceiverSessionScreen` in the SETUP hook (`_Create`, `_Setup`, the
-    keys as the 110 path does them: `AirPlay_DeriveAESKeySHA512ForScreen` + `_SetSecurityInfo`, or the internal ChaCha key
-    function, 0x53ea0 in 007_051_002, + `_SetChaChaSecurityInfo`), and hand its decrypted H.264
-    (`ScreenStreamProcessData`, from `libconn_carplay_video_mmr.so`) to a pipe instead of a second renderer window.
+  - The hooked functions are libconn_carplay.so's own exports, called through its PLT; signatures as Apple's CarPlay communication
+    plug-in, checked against the car's 1703 copy (TearDown 4 register arguments, Control 6, PairingSessionDeriveKey 7). The CF
+    functions are the library's own CFLite; the core ones missing: the probe is off; the dump ones missing: that kind is logged by
+    its type id. Out values (SETUP response, Control's out) are logged only when the call changed them.
+  - Car, MINI F54 1703, iPhone iOS 27.2 (2026-11-30):
+    - the iPhone lists `altScreen` and `viewAreas` in its own SETUP features;
+    - descriptions 0 and 1: it tears the session down about 40 ms after `/info` (reason 0, empty request), every retry;
+    - description 2: it accepts the cluster display and sends SETUP for stream 111 with our uuid; the stock code answers it with no
+      data port, the main stream 110 is set up, and the iPhone tears the session down about 0.6 s in;
+    - refused and taken 111 are not tried in the car yet.
+  - Computer side:
+    - `tools/altscreen_car.sh` try / fetch / restore runs it in the car.
+    - `tools/altscreen_decode.py` turns the raw stream and key into H.264 / H.265. Framing as LIVI's `livi-screen-stream`:
+      - 128-byte headers (body size u32 LE, opcode 0 frame / 1 config);
+      - the config (`avcC` / `hvcC`) in the clear;
+      - frames in ChaCha20-Poly1305: nonce 4 zero bytes + a 64-bit LE counter from 0, the header as AAD, a 16-byte tag at the end.
+    - `tools/altscreen_live.py` draws the newest picture on the F54 HUD as `hud_c05.py --f54` C05 pictures every few seconds.
+    Tests: `tests/test_altscreen.py` (a stand-in library with a small CFLite), `tests/test_altscreen_decode.py` (an encrypted ffmpeg
+    clip).
+  - On the unit (not built): to show the cluster map without a computer, the stream must be decoded in the car. Options:
+    - the stock path: a second `AirPlayReceiverSessionScreen` (`_Create`, `_Setup`, `_SetChaChaSecurityInfo` with our key), whose
+      decoded output goes through `libconn_carplay_video_mmr.so` to mm-renderer and a screen window; pictures for C05 would then
+      be read back from an off-screen window (libscreen `screen_read_window`, untried), scaled and coded on the unit;
+    - our own: decrypt with the library's `chacha20_poly1305_*` and hand the H.264 to mm-renderer's hardware decoder
+      (`ivahd_video_decoder-omap5430-dce3.so`), the same readback;
+    - a software H.264 decoder in the plugin: too heavy for -nostdlib C at 640 x 480 on this CPU.
+    The readback is the open question: the HUD takes only pictures over MOST.
 
 ## Route guidance from the iPhone (`src/rghook.c`)
 
@@ -788,6 +819,14 @@ double buffers. The HUD shows what the cluster's guidance shows. `hud.h` does th
     [handle u16][x u16][y u16][format][segment number][segment count][0], at most 255 segments of at most 438 bytes. Format 0x81 is
     the 6WB's; the MINI digital cluster answers 0x83 (`--fmt`). `encode/show/stats` work offline; `push` and `loop` (one picture every
     n seconds) write v2 batches over SSH. Tests: `tests/test_hud_c05.py`.
+    `--f54` (the MINI F54 HUD, car 2026-11-30):
+    - the data: 16-bit run-length coding (`c = 0x80 | (n - 1)` + one pixel, or `n - 1` + n pixels, 1..128), one stream over all
+      rows padded only to 4 bytes and reversed in 4-byte words; plain ARGB1555 big-endian, red in the high bits (mixed colours show
+      it); neighbouring pixel pairs pre-swapped; width a multiple of 4; format 0x83;
+    - where: junction view 0x13. `--visible` hides 1 and shows 0x10 and 0x13, then `20e 00140013`. Nothing showed on buffer 5;
+      x / y are ignored; the picture is drawn past the 250 x 116 box;
+    - sending: segments of 118 bytes and batches of 8000 characters. The plugin then in the car (before test channel v2) cut every
+      call at 128 bytes and ran only the first ~8 KB of a batch.
   - `tools/hu_discover.py` (runs on the computer, read-only on the head unit): lists mm-ipod's PPS objects and artwork-like files
     (for the cover), the CarPlay libraries, carplay.ini and the processes (for a second screen), copies the libraries into
     `BACKUP/discovery-<time>/` (car data: never commit) and lists their second-screen strings.
@@ -1158,6 +1197,7 @@ as an argument (macOS's sh brace-expands it inside `-c`).
 |---|---|
 | `test_hud_texts_seen.py` | 1.5.0, issue #28: the texts' handles learnt from the BMW navigation's text answers (the F06's 0x0c / 0x10 / 0x0d), kept in `hud_texts_seen`; not without our texts refused, on a 6WB, over `hud_text_handles` or a set-up map, without a burst, with the distance not the middle one, or with more than three text handles |
 | `test_installer.py` | the installer under `sh` and `ksh` in a fake file tree: computer and head-unit halves, checks, backups (since 1.3.3: no empty file in them, after a turn-by-turn update, a full update or an uninstall; a turn-by-turn update keeps the HUD settings), rollback, hooks, the HUD-only wrapper, the cluster choice and variants; `check` (read only: nothing uploaded or written there, iDrive 5 scanned / iDrive 6 / known build, layouts, report, issue link); the HMI scan on made-up HmiMain3D files built from its own patterns (`synth_hmi`; "pressed" in r8 and in r7, issue #9), the scanned install; with `CPA_HMI_1903` the scan of 1903-490 Build 41 against the owner's values and its `supported_table` scan row; with `CPA_HMI_006` / `CPA_HMI_1703` (the plain HmiMain3D of both builds) the scan of the real builds against `--expect` and the `scan` rows; `check` on a 1607-format layout (fixed and widened) |
+| `test_altscreen.py`, `test_altscreen_decode.py` | the alternate-screen probe on a stand-in `libconn_carplay.so` (off, defaults, sizes, LIVI description, refused 111); a captured stream 111 decoded (an encrypted ffmpeg clip back to 640 x 480 with every frame, a wrong key, the live tool's offline HUD picture and batch) |
 | `test_carplay_bootguard.py` | the real `boot.sh` guard: strikes, safe mode, disable, Restart to apply, a run while the HMI is up |
 | `test_hud_shapes.py` | every maneuver picture: convex pieces inside the box, roundabout details, mirroring, lanes; with `MAPBOX_STYLEKIT` set, that `hudglyphs.h` is what the generator makes |
 | `test_hud_handles.py` | `hudhandles.h`: the F54's own set-up gives 1..6 and bar 0x16, another numbering its own, frames 11-13, the kept file's text |
