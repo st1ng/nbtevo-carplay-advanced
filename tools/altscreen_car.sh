@@ -9,6 +9,7 @@
 #   sh tools/altscreen_car.sh log                    the probe's lines so far, summarised (no copy)
 #   sh tools/altscreen_car.sh live [options]         the cluster map on the F54 HUD as C05 pictures (tools/altscreen_live.py;
 #                                                   "CarPlay directions in HUD" on; Ctrl-C to stop)
+#   sh tools/altscreen_car.sh survey                 read-only: what the unit offers for decoding the stream there
 #
 # The switch: "<width> <height> <description 0|1|2> <main type 0|1> <stream 111: 0 stock, 1 refused, 2 taken> [MB kept, 1..32]"
 # (src/altscreen.h), e.g. "640 480 2 1 2 16".
@@ -49,7 +50,7 @@ fetch)
   mkdir -p "$D"
   omap 'cat /dev/shmem/cppinch.log' >"$D/cppinch.log" || true
   omap 'cat /var/opt/hmi/data/rw/carplaymenu/alt_screen' >"$D/alt_screen" 2>/dev/null || true
-  for f in altscreen.raw altscreen.key; do
+  for f in altscreen.raw altscreen.key cluster.h264; do
     omap "cat /dev/shmem/$f" >"$D/$f" 2>/dev/null || rm -f "$D/$f"
     [ -s "$D/$f" ] || rm -f "$D/$f"
   done
@@ -58,9 +59,13 @@ fetch)
   echo
   grep altscreen "$D/cppinch.log" | grep -v '^altscreen: +[0-9]*   ' | grep -E 'probe|SETUP (session|streams)|stream 111|derive|TEARDOWN|CONTROL [a-zA-Z]* ->' |
     cut -c1-180 | head -60
+  if [ -s "$D/cluster.h264" ]; then
+    echo
+    ffmpeg -v error -y -f h264 -i "$D/cluster.h264" -update 1 "$D/cluster-newest.png" && echo "newest picture: $D/cluster-newest.png"
+  fi
   if [ -s "$D/altscreen.raw" ] && [ -s "$D/altscreen.key" ]; then
     echo
-    python3 "$ROOT/tools/altscreen_decode.py" "$D/altscreen.raw" "$D/altscreen.key" -o "$D/cluster.h264" --png
+    python3 "$ROOT/tools/altscreen_decode.py" "$D/altscreen.raw" "$D/altscreen.key" -o "$D/cluster-from-raw.h264" --png
   fi
   ;;
 restore)
@@ -74,12 +79,15 @@ log)
   connect
   omap 'cat /dev/shmem/cppinch.log' | grep altscreen | grep -v '^altscreen: +[0-9]*   ' | cut -c1-180 | tail -60
   ;;
+survey)
+  exec python3 "$ROOT/tools/altscreen_unit_survey.py" --host "$HOST"
+  ;;
 live)
   shift
   exec python3 "$ROOT/tools/altscreen_live.py" --host "$HOST" "$@"
   ;;
 *)
-  sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'
   exit 1
   ;;
 esac

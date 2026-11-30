@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """altscreen_live.py: the CarPlay cluster map (stream 111) on the F54 HUD as C05 pictures, through the computer.
 
-The probe in Connectivity (alt_screen "... 2 1 2 <MB>", src/altscreen.h) keeps the iPhone's cluster stream in
-/dev/shmem/altscreen.raw and its key in /dev/shmem/altscreen.key. Every --every seconds this tool copies the stream, decrypts and
-decodes it (tools/altscreen_decode.py, ffmpeg), takes the newest picture, scales it into --size (the width a multiple of 4) and
-draws it with tools/hud_c05.py --f54 (junction view 0x13 under frame 3), only when it changed.
+The probe in Connectivity (alt_screen "... 2 1 2 <MB>", src/altscreen.h) decrypts the iPhone's cluster stream on the unit and
+keeps /dev/shmem/cluster.h264: the parameter sets and every picture since the last keyframe, plain Annex-B. Every --every
+seconds this tool copies that file, decodes its newest picture (ffmpeg), scales it into --size (the width a multiple of 4) and
+draws it with tools/hud_c05.py --f54 (junction view 0x13 under frame 3), only when it changed. Without cluster.h264 (an older
+probe) it uses /dev/shmem/altscreen.raw and .key (tools/altscreen_decode.py).
 
   python3 tools/altscreen_live.py [--every 5] [--size 152x116] [--colours 16] [--count N]       live, on the head unit
   python3 tools/altscreen_live.py --local RAW KEY --out DIR [--count 1]                          offline: pictures + batches
-                                                                                                into DIR, nothing sent
+  python3 tools/altscreen_live.py --plain H264 --out DIR [--count 1]                             into DIR, nothing sent
 Needs ffmpeg, Pillow and cryptography on the computer. A stream file stops growing at the probe's size limit (sixth number of
 alt_screen, MB): the picture then stays the last one kept.
 """
@@ -25,9 +26,13 @@ import altscreen_decode as dec  # noqa: E402
 import hud_c05 as hud  # noqa: E402
 
 
-def newest_picture(raw, key, work):
-    """the newest decodable picture of the stream as a PNG path, or None"""
-    codec, data, st = dec.decode(raw, key)
+def newest_picture(raw, key, work, plain=None):
+    """the newest decodable picture of the stream (or of plain Annex-B H.264) as a PNG path, or None"""
+    if plain is not None:
+        codec, data, st = ('h265' if plain[4:5] and (plain[4] >> 1 & 0x3f) == 32 else 'h264'), plain, \
+            {'frames': plain.count(b'\x00\x00\x00\x01'), 'bad': 0}
+    else:
+        codec, data, st = dec.decode(raw, key)
     if not data or not st['frames']:
         return None, st
     es = os.path.join(work, 'cluster.' + ('hevc' if codec == 'h265' else 'h264'))
@@ -64,30 +69,35 @@ def main(argv=None):
     ap.add_argument('--count', type=int, default=0)
     ap.add_argument('--host', default=hud.DEFAULT_HOST)
     ap.add_argument('--local', nargs=2, metavar=('RAW', 'KEY'))
+    ap.add_argument('--plain', metavar='H264')
     ap.add_argument('--out')
     a = ap.parse_args(argv)
-    if a.local and not a.out:
-        sys.exit('--local needs --out (nothing is sent without the head unit)')
+    if (a.local or a.plain) and not a.out:
+        sys.exit('--local / --plain need --out (nothing is sent without the head unit)')
     ha = hud_args(a)
-    hu = None if a.local else hud.HeadUnit(a.host)
+    hu = None if a.local or a.plain else hud.HeadUnit(a.host)
     work = tempfile.mkdtemp(prefix='altlive.')
     last, n, key = None, 0, None
     try:
         while True:
             t0 = time.time()
-            if a.local:
+            plain = None
+            if a.plain:
+                plain, raw, kf = open(a.plain, 'rb').read(), b'', b'-' * 32
+            elif a.local:
                 raw, kf = open(a.local[0], 'rb').read(), open(a.local[1], 'rb').read()
             else:
-                raw = hu.omap('cat /dev/shmem/altscreen.raw').encode('latin1')
-                kf = key or hu.omap('cat /dev/shmem/altscreen.key').encode('latin1')
+                plain = hu.omap('cat /dev/shmem/cluster.h264 2>/dev/null').encode('latin1') or None
+                raw = b'' if plain else hu.omap('cat /dev/shmem/altscreen.raw').encode('latin1')
+                kf = b'-' * 32 if plain else key or hu.omap('cat /dev/shmem/altscreen.key').encode('latin1')
             if len(kf) >= 32:
                 key = kf
-                png, st = newest_picture(raw, key[:32], work)
+                png, st = newest_picture(raw, key[:32], work, plain)
                 if png:
                     im = fit(png, a.size)
                     im2, data, c, b = hud.build(im, ha)
                     h = hashlib.sha1(data).hexdigest()
-                    tag = '%d bytes, %d frames, %d bad: %dx%d picture, %d calls' % (len(raw), st['frames'], st['bad'],
+                    tag = '%d bytes, %d frames, %d bad: %dx%d picture, %d calls' % (len(plain or raw), st['frames'], st['bad'],
                                                                                      im.width, im.height, len(c))
                     if h != last:
                         if a.out:

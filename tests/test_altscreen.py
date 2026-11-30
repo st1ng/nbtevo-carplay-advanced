@@ -4,7 +4,7 @@ The stand-in has a small CFLite of its own (strings, 64-bit numbers, arrays, dic
 the session's "displays" property (one display, as the stock receiver), /info (with extendedFeatures) and SETUP (records the call).
 A host program loads pinch.c's library first (as LD_PRELOAD puts it), redirects the switch folder and /dev/shmem to a temporary
 folder, calls the hooks and prints what came back."""
-import re, subprocess, sys, tempfile, unittest
+import os, re, shutil, subprocess, sys, tempfile, unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -57,6 +57,9 @@ void *AirPlayCopyServerInfo(void *a, void *b, void *c, int *err) {
   CFDictionarySetInt64(d, S("features"), 0x5A7FFFF7ll);
   return d; }
 int AirPlayReceiverSessionSetup(void *s, void *req, void **resp) { calls_setup++; return calls_setup == 2 ? -6735 : 0; }
+/* the pairing session's key derivation: a fixed key (byte i = i * 7 + 1), whatever the salt */
+int PairingSessionDeriveKey(void *ps, const void *salt, unsigned long sl, const void *info, unsigned long il, unsigned long kl,
+                            unsigned char *out) { for (unsigned long i = 0; i < kl; i++) out[i] = (unsigned char)(i * 7 + 1); return 0; }
 '''
 
 MAIN = r'''
@@ -76,15 +79,64 @@ int open(const char *p, int fl, ...) {
   if (!strncmp(p, sw, strlen(sw))) { snprintf(q, sizeof q, "%s/sw/%s", dir, p + strlen(sw)); p = q; }
   else if (!strncmp(p, "/fs/sda1/", 9)) { snprintf(q, sizeof q, "%s/none", dir); p = q; }
   else if (!strncmp(p, sh, strlen(sh))) { snprintf(q, sizeof q, "%s/%s", dir, p + strlen(sh)); p = q; }
-  int fm = 0;  /* QNX flags as pinch.c passes them: 0x109 = O_WRONLY|O_CREAT|O_APPEND there */
-  if (fl == 0x109) fm = O_WRONLY | O_CREAT | O_APPEND; else fm = fl;
+  int fm = 0;  /* QNX flags as pinch.c passes them: 1 O_WRONLY, 8 O_APPEND, 0x100 O_CREAT, 0x200 O_TRUNC */
+  if (fl & 0x30d) {
+    fm = (fl & 3) | (fl & 8 ? O_APPEND : 0) | (fl & 0x100 ? O_CREAT : 0) | (fl & 0x200 ? O_TRUNC : 0);
+  } else fm = fl;
   return real(p, fm, mode);
 }
 typedef void *(*prop_fn)(void *, unsigned, void *, void *, int *);
 typedef void *(*info_fn)(void *, void *, void *, int *);
 typedef int (*setup_fn)(void *, void *, void **);
+#include <unistd.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
 int main(int argc, char **argv) {
   snprintf(dir, sizeof dir, "%s", argv[3]);
+  if (argc > 5 && !strcmp(argv[4], "take")) { /* stream 111 taken: SETUP it, then send argv[5]'s bytes to the port given */
+    void *pin = dlopen(argv[2], RTLD_NOW | RTLD_GLOBAL), *conn = dlopen(argv[1], RTLD_NOW | RTLD_GLOBAL);
+    if (!conn || !pin) { printf("load failed %s\n", dlerror()); return 1; }
+    int (*derive)(void *, const void *, unsigned long, const void *, unsigned long, unsigned long, unsigned char *) =
+        dlsym(pin, "PairingSessionDeriveKey");
+    setup_fn setup = (setup_fn)dlsym(pin, "AirPlayReceiverSessionSetup");
+    void *(*S)(void *, const char *, unsigned) = dlsym(conn, "CFStringCreateWithCString");
+    long (*cnt)(const void *) = dlsym(conn, "CFArrayGetCount");
+    void *(*at)(const void *, long) = dlsym(conn, "CFArrayGetValueAtIndex");
+    void *(*get)(const void *, const void *) = dlsym(conn, "CFDictionaryGetValue");
+    long long (*gi)(const void *, const void *, int *) = dlsym(conn, "CFDictionaryGetInt64");
+    void *(*dnew)(void *, long, const void *, const void *) = dlsym(conn, "CFDictionaryCreateMutable");
+    void *(*anew)(void *, long, const void *) = dlsym(conn, "CFArrayCreateMutable");
+    void (*app)(void *, const void *) = dlsym(conn, "CFArrayAppendValue");
+    void (*set)(void *, const void *, const void *) = dlsym(conn, "CFDictionarySetValue");
+    int (*seti)(void *, const void *, long long) = dlsym(conn, "CFDictionarySetInt64");
+    unsigned char k[32];
+    derive((void *)0x1234, "Control-Salt", 12, "Control-Read-Encryption-Key", 27, 32, k); /* as the session does first */
+    void *resp = 0;
+    setup(0, dnew(0, 0, 0, 0), &resp);
+    void *req = dnew(0, 0, 0, 0), *st = anew(0, 0, 0), *s1 = dnew(0, 0, 0, 0);
+    seti(s1, S(0, "type", 0), 111); seti(s1, S(0, "streamConnectionID", 0), 12345); app(st, s1);
+    set(req, S(0, "streams", 0), st);
+    resp = 0;
+    int r = setup(0, req, &resp), x = 0;
+    long long port = resp ? gi(at(get(resp, S(0, "streams", 0)), 0), S(0, "dataPort", 0), &x) : 0;
+    printf("take %d port %lld streams %ld\n", r, port, resp ? cnt(get(resp, S(0, "streams", 0))) : 0);
+    if (!port) return 0;
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in a = {0};
+    a.sin_family = AF_INET; a.sin_port = htons((unsigned short)port); a.sin_addr.s_addr = htonl(0x7f000001);
+    if (connect(fd, (void *)&a, sizeof a)) { printf("connect failed\n"); return 1; }
+    FILE *f = fopen(argv[5], "rb");
+    static char buf[1 << 16];
+    size_t n;
+    while ((n = fread(buf, 1, 997, f)) > 0) write(fd, buf, n); /* odd pieces: messages split across reads */
+    fclose(f);
+    usleep(300000);
+    close(fd);
+    usleep(300000);
+    printf("sent\n");
+    return 0;
+  }
   void *pin = dlopen(argv[2], RTLD_NOW | RTLD_GLOBAL);
   void *conn = dlopen(argv[1], RTLD_NOW | RTLD_GLOBAL);
   if (!conn || !pin) { printf("load failed %s\n", dlerror()); return 1; }
@@ -132,7 +184,8 @@ int main(int argc, char **argv) {
 '''
 
 
-def run(switch):
+def run(switch, stream=None):
+    """the host program's output, all of it, the probe log; with stream (bytes): the take mode, and the files it left"""
     tmp = tempfile.TemporaryDirectory()
     d = Path(tmp.name)
     (d / 'sw').mkdir()
@@ -148,11 +201,18 @@ def run(switch):
     flat = ['-Wl,-flat_namespace'] if mac else []
     subprocess.run(cc + ['-shared', '-fPIC'] + flat + ['-o', str(pin), str(ROOT / 'src' / 'pinch.c')], check=True)
     subprocess.run(cc + ['-rdynamic', '-o', str(exe), str(d / 'main.c'), '-ldl'], check=True)
-    r = subprocess.run([str(exe), str(conn), str(pin), str(d)], capture_output=True, text=True, timeout=30,
+    extra = []
+    if stream is not None:
+        (d / 'stream.bin').write_bytes(stream)
+        extra = ['take', str(d / 'stream.bin')]
+    r = subprocess.run([str(exe), str(conn), str(pin), str(d)] + extra, capture_output=True, text=True, timeout=30,
                        env={'DYLD_LIBRARY_PATH' if mac else 'LD_LIBRARY_PATH': str(d), 'PATH': '/usr/bin:/bin'})
     log = (d / 'cppinch.log').read_text() if (d / 'cppinch.log').exists() else ''
     log = re.sub(r'altscreen: \+\d+ ', 'altscreen: ', log)  # the milliseconds since the probe started
+    files = {n: (d / n).read_bytes() for n in ('cluster.h264', 'altscreen.key', 'altscreen.raw') if (d / n).exists()}
     tmp.cleanup()
+    if stream is not None:
+        return r.stdout, r.stdout + r.stderr, log, files
     return r.stdout, r.stdout + r.stderr, log
 
 
@@ -200,6 +260,33 @@ class AltScreenProbe(unittest.TestCase):
         self.assertIn('setup 0 -6735 calls 1', out, raw)                                       # the 110 111 SETUP never reaches it
         self.assertIn('stream 111 1', log)
         self.assertIn('altscreen: SETUP streams 110 111 (alternate screen) -> refused (-6735)', log)
+
+    def test_take_111_decrypts_to_plain_h264(self):
+        try:
+            import test_altscreen_decode as T
+        except ImportError:
+            from tests import test_altscreen_decode as T
+        if not T.ChaCha20Poly1305 or not shutil.which('ffmpeg'):
+            self.skipTest('needs cryptography and ffmpeg')
+        key = bytes((i * 7 + 1) & 255 for i in range(32))  # the stand-in's PairingSessionDeriveKey
+        with tempfile.TemporaryDirectory() as d:
+            raw, _, sps, pics = T.stream(d, 30, key=key, gop=10)
+        out, all_, log, files = run('640 480 2 1 2 1\n', raw)
+        self.assertIn('take 0 port ', out, all_ + log)
+        self.assertIn('sent', out, all_)
+        self.assertIn('stream 111: key for id 12345 -> 0', log)
+        self.assertIn('derive: salt "Control-Salt" (12) info "Control-Read-Encryption-Key" key 32 bytes -> 0', log)
+        self.assertEqual(files['altscreen.raw'], raw)                                           # kept as it came
+        self.assertEqual(files['altscreen.key'][:32], key)
+        h264 = files['cluster.h264']
+        self.assertTrue(h264.startswith(b'\x00\x00\x00\x01' + sps), h264[:40].hex())      # the last keyframe's file
+        self.assertIn('%d frames decrypted, 0 not, 3 keyframes, 1 configs (h264)' % len(pics), log)
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, 'c.h264')
+            open(p, 'wb').write(h264)
+            r = subprocess.run(['ffprobe', '-v', 'error', '-count_frames', '-select_streams', 'v:0', '-show_entries',
+                                'stream=width,height,nb_read_frames', '-of', 'csv=p=0', p], capture_output=True, text=True)
+            self.assertEqual(r.stdout.strip(), '640,480,10')                                    # the last GOP, whole
 
     def test_bad_size_keeps_the_default(self):
         out, raw, log = run('9 9999\n')

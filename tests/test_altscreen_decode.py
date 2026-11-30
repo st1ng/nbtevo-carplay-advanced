@@ -31,17 +31,18 @@ def nals(annexb):
     return [p for p in re.split(b'\x00\x00\x00?\x01', annexb) if p]
 
 
-def stream(d, frames=5):
+def stream(d, frames=5, key=None, gop=0):
     """(raw, key, sps, pictures) of an encrypted test clip, as the iPhone would send stream 111"""
     src = os.path.join(d, 'src.h264')
     subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc=size=640x480:rate=10', '-frames:v', str(frames),
-                    '-c:v', 'libx264', '-f', 'h264', src], check=True)
+                    '-c:v', 'libx264'] + (['-g', str(gop), '-keyint_min', str(gop), '-sc_threshold', '0'] if gop else []) +
+                   ['-f', 'h264', src], check=True)
     units = nals(open(src, 'rb').read())
     sps = [u for u in units if (u[0] & 0x1f) == 7][0]
     pps = [u for u in units if (u[0] & 0x1f) == 8][0]
     avcc = bytes([1, sps[1], sps[2], sps[3], 0xff, 0xe1]) + struct.pack('>H', len(sps)) + sps + b'\x01' + \
         struct.pack('>H', len(pps)) + pps
-    key = os.urandom(32)
+    key = key or os.urandom(32)
     aead = ChaCha20Poly1305(key)
     body = b'\0\0\0\0avcC' + avcc
     raw = header(len(body), 1) + body

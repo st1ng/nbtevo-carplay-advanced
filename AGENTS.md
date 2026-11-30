@@ -56,7 +56,7 @@ was found in the car, and the rules for changing it. README.md is the short user
 | `tools/hud_previews.py`, `docs/hud-*.svg` | The previews: every maneuver picture and a set of lane strips, built by the head unit's own code (`python3 tools/hud_previews.py` after a change to the pictures). |
 | `tools/hud_probe.sh`, `tools/hud_sim.sh` | Run on the head unit: probe the cluster's HUDTerminal through the test channel (surfaces, bar, polygons, colours, distance and arrival, KombiSelection); a pretend CarPlay route for the HUD effects. |
 | `tools/hud_c05.py`, `tools/hu_discover.py` | Run on the computer: C05 bitmaps (PNG, patterns, now-playing card; `--f54`: the F54 HUD's 16-bit coding, car-verified) into the test channel over SSH; a read-only look for now-playing data and second-screen settings (output in gitignored `BACKUP/`). |
-| `tools/altscreen_car.sh`, `tools/altscreen_decode.py`, `tools/altscreen_live.py` | Run on the computer: the alternate-screen probe in the car (try / fetch / restore); a captured stream 111 -> H.264; its newest picture on the F54 HUD as C05 pictures. |
+| `tools/altscreen_car.sh`, `tools/altscreen_decode.py`, `tools/altscreen_live.py`, `tools/altscreen_unit_survey.py` | Run on the computer: the alternate-screen probe in the car (try / fetch / live / survey / restore); a captured stream 111 -> H.264; its newest picture on the F54 HUD as C05 pictures; what the unit offers for decoding there. |
 | `.claude/skills/` | Skills for agents: `hmi-menu` (menu rows; `check_menu.py` checks XML, texts and handlers agree) and `hud-glyphs` (glyph generation and the pictures; `preview.py` renders them to SVG). |
 | `src/kombi.h` | Directions on an Ethernet KOMBI: SOME/IP 0xB006 graph, client, display state machine (NBT-AAD port). |
 | `src/kombitemplate.h` | NBT-AAD's captured factory route graph, unchanged: do not edit or format. |
@@ -64,6 +64,7 @@ was found in the car, and the rules for changing it. README.md is the short user
 | `src/rgview.h` | The C interface between `rghook.c` and the C++ senders in mm-ipod (state snapshot, file helpers, kicks, markers, watcher). |
 | `src/rgkombi.cpp` | The KOMBI sender in mm-ipod (`librghook-kombi.so`, `-both`): worker thread, BMW-route yield, marker. |
 | `src/rghud.cpp` | The MOST drawing in mm-ipod (`librghook-most.so`, `-both`): `hud.h` hosted there, marker. |
+| `src/chachapoly.h` | ChaCha20-Poly1305 decryption for the alternate-screen stream (freestanding, 32-bit arithmetic only). |
 | `src/pinch.c` | `libcppinch.so`, preloaded into Connectivity: knob directions, two-finger touchpad HID, rotation as zoom. |
 | `src/probe.cpp` | `libcpprobe.so`: the installer's KOMBI probe, and the clear of an arrow a finished mm-ipod left. |
 | `src/reboot.c` | `libcpreboot.so`: reboots hu-omap (sync + `sysmgr_reboot`). |
@@ -456,6 +457,11 @@ on the next library. Log: `/dev/shmem/cppinch.log` (with `debug_log`: the first 
         `DataStream-Output-Encryption-Key`, 32 bytes), goes to `/dev/shmem/altscreen.key`.
       `PairingSessionDeriveKey` (7 arguments, three on the stack) is interposed only to learn the pairing session and log each
       derivation's salt and info (never a key).
+      - the same thread decrypts the stream on the unit (`src/chachapoly.h`: RFC 8439 ChaCha20-Poly1305, 32-bit arithmetic only,
+        checked against RFC 8439's vector and Python's cryptography) and keeps `/dev/shmem/cluster.h264`: the parameter sets
+        (from the `avcC` / `hvcC` config) and every picture since the last keyframe, plain Annex-B, rewritten at each keyframe.
+        Messages are reassembled across reads (at most 1 MB each; a larger one is dropped). The log counts frames decrypted, not
+        decrypted, keyframes and configs every second and at the end.
   - Log (`/dev/shmem/cppinch.log`, `altscreen: +<ms> ...`, at most 4000 lines a run): every property answer, `/info`, the displays as
     sent, each SETUP request and response, `AirPlayReceiverSessionTearDown` (reason, request) and `AirPlayReceiverSessionControl`
     (command, parameters, result) in full as text, split into 200-character lines.
@@ -478,10 +484,13 @@ on the next library. Log: `/dev/shmem/cppinch.log` (with `debug_log`: the first 
       - 128-byte headers (body size u32 LE, opcode 0 frame / 1 config);
       - the config (`avcC` / `hvcC`) in the clear;
       - frames in ChaCha20-Poly1305: nonce 4 zero bytes + a 64-bit LE counter from 0, the header as AAD, a 16-byte tag at the end.
-    - `tools/altscreen_live.py` draws the newest picture on the F54 HUD as `hud_c05.py --f54` C05 pictures every few seconds.
+    - `tools/altscreen_live.py` draws the newest picture of `cluster.h264` (else the raw stream and key) on the F54 HUD as
+      `hud_c05.py --f54` C05 pictures every few seconds.
     Tests: `tests/test_altscreen.py` (a stand-in library with a small CFLite), `tests/test_altscreen_decode.py` (an encrypted ffmpeg
     clip).
-  - On the unit (not built): to show the cluster map without a computer, the stream must be decoded in the car. Options:
+  - `tools/altscreen_unit_survey.py` (read-only): copies the unit's screen / mm-renderer / decoder libraries into `BACKUP/` and
+    reports which functions a decoder with a pixel readback would need are there.
+  - Decoding on the unit (not built; the survey decides): to show the cluster map without a computer. Options:
     - the stock path: a second `AirPlayReceiverSessionScreen` (`_Create`, `_Setup`, `_SetChaChaSecurityInfo` with our key), whose
       decoded output goes through `libconn_carplay_video_mmr.so` to mm-renderer and a screen window; pictures for C05 would then
       be read back from an off-screen window (libscreen `screen_read_window`, untried), scaled and coded on the unit;
@@ -1197,7 +1206,7 @@ as an argument (macOS's sh brace-expands it inside `-c`).
 |---|---|
 | `test_hud_texts_seen.py` | 1.5.0, issue #28: the texts' handles learnt from the BMW navigation's text answers (the F06's 0x0c / 0x10 / 0x0d), kept in `hud_texts_seen`; not without our texts refused, on a 6WB, over `hud_text_handles` or a set-up map, without a burst, with the distance not the middle one, or with more than three text handles |
 | `test_installer.py` | the installer under `sh` and `ksh` in a fake file tree: computer and head-unit halves, checks, backups (since 1.3.3: no empty file in them, after a turn-by-turn update, a full update or an uninstall; a turn-by-turn update keeps the HUD settings), rollback, hooks, the HUD-only wrapper, the cluster choice and variants; `check` (read only: nothing uploaded or written there, iDrive 5 scanned / iDrive 6 / known build, layouts, report, issue link); the HMI scan on made-up HmiMain3D files built from its own patterns (`synth_hmi`; "pressed" in r8 and in r7, issue #9), the scanned install; with `CPA_HMI_1903` the scan of 1903-490 Build 41 against the owner's values and its `supported_table` scan row; with `CPA_HMI_006` / `CPA_HMI_1703` (the plain HmiMain3D of both builds) the scan of the real builds against `--expect` and the `scan` rows; `check` on a 1607-format layout (fixed and widened) |
-| `test_altscreen.py`, `test_altscreen_decode.py` | the alternate-screen probe on a stand-in `libconn_carplay.so` (off, defaults, sizes, LIVI description, refused 111); a captured stream 111 decoded (an encrypted ffmpeg clip back to 640 x 480 with every frame, a wrong key, the live tool's offline HUD picture and batch) |
+| `test_altscreen.py`, `test_altscreen_decode.py`, `test_chachapoly.py` | the alternate-screen probe on a stand-in `libconn_carplay.so` (off, defaults, sizes, LIVI description, refused 111; taken 111 end to end: an encrypted clip sent to the probe's port in odd pieces comes out as `cluster.h264` with the last keyframe group whole); `chachapoly.h` against RFC 8439 and cryptography; a captured stream 111 decoded (an encrypted ffmpeg clip back to 640 x 480 with every frame, a wrong key, the live tool's offline HUD picture and batch) |
 | `test_carplay_bootguard.py` | the real `boot.sh` guard: strikes, safe mode, disable, Restart to apply, a run while the HMI is up |
 | `test_hud_shapes.py` | every maneuver picture: convex pieces inside the box, roundabout details, mirroring, lanes; with `MAPBOX_STYLEKIT` set, that `hudglyphs.h` is what the generator makes |
 | `test_hud_handles.py` | `hudhandles.h`: the F54's own set-up gives 1..6 and bar 0x16, another numbering its own, frames 11-13, the kept file's text |

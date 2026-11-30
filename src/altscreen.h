@@ -672,6 +672,8 @@ static int as_net_load(void) {
   for (u32 i = 0; i < 3 && !h; i++)
     h = dlopen(libs[i], 2);
   if (!h)
+    h = dlopen(0, 2); /* the process's own symbols (no libsocket: the Mac tests, where libc has the sockets) */
+  if (!h)
     return 0;
   g_net.socket = (int (*)(int, int, int))dlsym(h, "socket");
   g_net.bind = (int (*)(int, const void *, int))dlsym(h, "bind");
@@ -686,6 +688,174 @@ static int as_net_load(void) {
   return 1;
 }
 static volatile int g_as_lfd = -1;
+static u8 g_as_key[32];
+static volatile int g_as_key_ok;
+
+/* ---- the plain stream: /dev/shmem/cluster.h264 = the parameter sets + every picture since the last keyframe (Annex-B) ---- */
+#include "chachapoly.h"
+#define AS_MSG_MAX (1u << 20) /* a larger message is skipped */
+struct as_plain {
+  u8 *acc;                    /* received bytes not yet a whole message */
+  u32 n;                      /* bytes in acc */
+  u32 skip;                   /* bytes of an oversized message still to drop */
+  unsigned long long counter; /* nonce counter: +1 after each frame that authenticates */
+  u8 cfg[1024];               /* parameter sets, Annex-B */
+  u32 cfgn;
+  int hevc, fd;
+  u32 ok, bad, keys, configs;
+};
+static void as_plain_write(struct as_plain *st, const u8 *d, u32 n) {
+  if (st->fd >= 0 && n)
+    write(st->fd, d, n);
+}
+static const u8 as_start[4] = { 0, 0, 0, 1 };
+/* avcC / hvcC record -> Annex-B parameter sets in st->cfg */
+static void as_plain_config(struct as_plain *st, const u8 *b, u32 n) {
+  u32 at = 4;
+  int hevc = -1;
+  for (; at + 4 <= n; at++)
+    if (b[at] == 'a' && b[at + 1] == 'v' && b[at + 2] == 'c' && b[at + 3] == 'C') {
+      hevc = 0;
+      break;
+    } else if (b[at] == 'h' && b[at + 1] == 'v' && b[at + 2] == 'c' && b[at + 3] == 'C') {
+      hevc = 1;
+      break;
+    }
+  if (hevc < 0)
+    return;
+  const u8 *r = b + at + 4;
+  u32 rn = n - at - 4, p, out = 0;
+  if (!hevc) { /* configurationVersion, profile, compat, level, lengthSize; numSPS & 0x1f; SPS...; numPPS; PPS... */
+    if (rn < 7)
+      return;
+    p = 5;
+    for (int pass = 0; pass < 2 && p < rn; pass++) {
+      u32 cnt = pass ? r[p] : r[p] & 0x1f;
+      p++;
+      for (u32 i = 0; i < cnt && p + 2 <= rn; i++) {
+        u32 l = (u32)r[p] << 8 | r[p + 1];
+        if (p + 2 + l > rn || out + 4 + l > sizeof st->cfg)
+          return;
+        memcpy(st->cfg + out, as_start, 4);
+        memcpy(st->cfg + out + 4, r + p + 2, l);
+        out += 4 + l;
+        p += 2 + l;
+      }
+    }
+  } else { /* 22 bytes, numArrays, then per array: type, count u16, (length u16, NAL)... */
+    if (rn < 23)
+      return;
+    u32 arrays = r[22];
+    p = 23;
+    for (u32 a = 0; a < arrays && p + 3 <= rn; a++) {
+      u32 cnt = (u32)r[p + 1] << 8 | r[p + 2];
+      p += 3;
+      for (u32 i = 0; i < cnt && p + 2 <= rn; i++) {
+        u32 l = (u32)r[p] << 8 | r[p + 1];
+        if (p + 2 + l > rn || out + 4 + l > sizeof st->cfg)
+          return;
+        memcpy(st->cfg + out, as_start, 4);
+        memcpy(st->cfg + out + 4, r + p + 2, l);
+        out += 4 + l;
+        p += 2 + l;
+      }
+    }
+  }
+  st->cfgn = out;
+  st->hevc = hevc;
+  st->configs++;
+}
+static int as_nal_key(const struct as_plain *st, u8 h) {
+  return st->hevc ? (h >> 1 & 0x3f) >= 16 && (h >> 1 & 0x3f) <= 23 : (h & 0x1f) == 5;
+}
+/* a decrypted picture: Annex-B or 4-byte big-endian NAL lengths; a keyframe starts the file again */
+static void as_plain_frame(struct as_plain *st, const u8 *f, u32 n) {
+  int annexb = n >= 4 && !f[0] && !f[1] && !f[2] && f[3] == 1, key = 0;
+  if (annexb) {
+    for (u32 i = 0; i + 4 < n; i++)
+      if (!f[i] && !f[i + 1] && f[i + 2] == 1 && as_nal_key(st, f[i + 3])) {
+        key = 1;
+        break;
+      }
+  } else
+    for (u32 p = 0; p + 4 < n;) {
+      u32 l = (u32)f[p] << 24 | (u32)f[p + 1] << 16 | (u32)f[p + 2] << 8 | f[p + 3];
+      if (!l || p + 4 + l > n)
+        break;
+      if (as_nal_key(st, f[p + 4]))
+        key = 1;
+      p += 4 + l;
+    }
+  if (key) {
+    st->keys++;
+    if (st->fd >= 0)
+      close(st->fd);
+    st->fd = open("/dev/shmem/cluster.h264", 0x301 /* O_WRONLY|O_CREAT|O_TRUNC */, 0644);
+    as_plain_write(st, st->cfg, st->cfgn);
+  } else if (st->fd < 0)
+    return; /* nothing to decode from before the first keyframe */
+  if (annexb) {
+    as_plain_write(st, f, n);
+    return;
+  }
+  for (u32 p = 0; p + 4 < n;) {
+    u32 l = (u32)f[p] << 24 | (u32)f[p + 1] << 16 | (u32)f[p + 2] << 8 | f[p + 3];
+    if (!l || p + 4 + l > n)
+      break;
+    as_plain_write(st, as_start, 4);
+    as_plain_write(st, f + p + 4, l);
+    p += 4 + l;
+  }
+}
+/* bytes as they come from the iPhone */
+static void as_plain_feed(struct as_plain *st, const u8 *d, u32 n) {
+  while (n) {
+    if (st->skip) {
+      u32 k = n < st->skip ? n : st->skip;
+      st->skip -= k;
+      d += k;
+      n -= k;
+      continue;
+    }
+    u32 k = AS_MSG_MAX - st->n < n ? AS_MSG_MAX - st->n : n;
+    memcpy(st->acc + st->n, d, k);
+    st->n += k;
+    d += k;
+    n -= k;
+    for (;;) {
+      if (st->n < 128)
+        break;
+      u32 body = cp_le32(st->acc), op = st->acc[4];
+      if (body > AS_MSG_MAX - 128) { /* too large to keep: drop it (it cannot be decrypted, so the counter is off from here) */
+        st->skip = body - (st->n - 128);
+        st->n = 0;
+        st->bad++;
+        break;
+      }
+      if (st->n < 128 + body)
+        break;
+      u8 *h = st->acc, *b = st->acc + 128;
+      if (op == 1)
+        as_plain_config(st, b, body);
+      else if (op == 0 && g_as_key_ok && body >= 16) {
+        u8 nonce[12] = { 0 };
+        cp_put32(nonce + 4, (u32)st->counter);
+        cp_put32(nonce + 8, (u32)(st->counter >> 32));
+        if (!cp_open(g_as_key, nonce, h, 128, b, body)) {
+          st->counter++;
+          st->ok++;
+          as_plain_frame(st, b, body - 16);
+        } else
+          st->bad++;
+      }
+      u32 used = 128 + body; /* move the rest down (no memmove in this file: a forward byte copy is safe here) */
+      for (u32 i = used; i < st->n; i++)
+        st->acc[i - used] = st->acc[i];
+      st->n -= used;
+    }
+  }
+}
+
 static void *as_take_thread(void *arg) {
   int lfd = (int)(long)arg;
   struct as_sin peer;
@@ -702,11 +872,20 @@ static void *as_take_thread(void *arg) {
     return 0;
   int out = open("/dev/shmem/altscreen.raw", 0x309 /* O_WRONLY|O_CREAT|O_APPEND|O_TRUNC */, 0666);
   static u8 buf[16384];
+  static struct as_plain st;
+  memset(&st, 0, sizeof st);
+  st.fd = -1;
+  st.acc = (u8 *)malloc(AS_MSG_MAX);
+  if (!st.acc)
+    as_log("stream 111: no memory for decryption: raw bytes only");
   u32 total = 0, kept = 0, reads = 0, last = now_ms();
   for (;;) {
     long k = g_net.recv(fd, buf, sizeof buf, 0);
     if (k <= 0) {
       snprintf(b, sizeof b, "stream 111: recv -> %d after %u bytes in %u reads (%u kept)", (int)k, total, reads, kept);
+      as_log(b);
+      snprintf(b, sizeof b, "stream 111: %u frames decrypted, %u not, %u keyframes, %u configs (%s)", st.ok, st.bad, st.keys,
+               st.configs, st.hevc ? "h265" : "h264");
       as_log(b);
       break;
     }
@@ -718,6 +897,8 @@ static void *as_take_thread(void *arg) {
     }
     reads++;
     total += (u32)k;
+    if (st.acc)
+      as_plain_feed(&st, buf, (u32)k);
     if (out >= 0 && kept < (u32)g_as_keep_mb << 20) {
       u32 w = (u32)k > ((u32)g_as_keep_mb << 20) - kept ? ((u32)g_as_keep_mb << 20) - kept : (u32)k;
       write(out, buf, w);
@@ -725,12 +906,17 @@ static void *as_take_thread(void *arg) {
     }
     if ((int)(now_ms() - last) >= 1000) {
       last = now_ms();
-      snprintf(b, sizeof b, "stream 111: %u bytes in %u reads", total, reads);
+      snprintf(b, sizeof b, "stream 111: %u bytes in %u reads; %u frames decrypted, %u not, %u keyframes, %u configs (%s)", total,
+               reads, st.ok, st.bad, st.keys, st.configs, st.hevc ? "h265" : "h264");
       as_log(b);
     }
   }
   if (out >= 0)
     close(out);
+  if (st.fd >= 0)
+    close(st.fd);
+  if (st.acc)
+    free(st.acc);
   close(fd);
   return 0;
 }
@@ -755,8 +941,8 @@ static int as_take_listen(void) {
     return 0;
   }
   int port = (a.port & 255) << 8 | a.port >> 8;
-  int tid;
-  if (pthread_create(&tid, 0, as_take_thread, (void *)(long)fd)) {
+  long long tid; /* pthread_t is 4 bytes on QNX, 8 on the Mac where the tests run */
+  if (pthread_create((int *)&tid, 0, as_take_thread, (void *)(long)fd)) {
     close(fd);
     return 0;
   }
@@ -809,6 +995,8 @@ static void as_take_key(unsigned long long id) {
   as_log(b);
   if (r)
     return;
+  memcpy(g_as_key, key, 32);
+  g_as_key_ok = 1;
   int fd = open("/dev/shmem/altscreen.key", 0x301 /* O_WRONLY|O_CREAT|O_TRUNC */, 0600);
   if (fd < 0)
     return;
