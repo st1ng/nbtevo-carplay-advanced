@@ -1,0 +1,78 @@
+#!/bin/sh
+# altscreen_car.sh: the CarPlay alternate-screen (cluster) probe in the car, from the computer, in three steps.
+#
+#   sh tools/altscreen_car.sh try "640 480 2 1 2"   write the switch alt_screen, install this checkout's plugin/ and reboot
+#                                                   (one reboot); then connect the iPhone and start an Apple Maps route
+#   sh tools/altscreen_car.sh fetch                  copy the probe log and, if the stream was taken, altscreen.raw / .key into
+#                                                   BACKUP/altscreen-<time>/ (car data, gitignored) and decode them
+#   sh tools/altscreen_car.sh restore                remove the switch and reboot: plain CarPlay again
+#   sh tools/altscreen_car.sh log                    the probe's lines so far, summarised (no copy)
+#
+# The switch: "<width> <height> <description 0|1|2> <main type 0|1> <stream 111: 0 stock, 1 refused, 2 taken>" (src/altscreen.h).
+# Description 2 is the one the iPhone accepted (2026-11-30: it then asked for stream 111). Needs the head unit on ENET.
+set -e
+HOST=${CPA_HOST:-root@169.254.199.99}
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+SW=/var/opt/hmi/data/rw/carplaymenu/alt_screen
+PW=$(sed -n "s/^SSH_PASSWORD='\(.*\)'.*/\1/p" "$ROOT/carplay-advanced.sh" | head -n 1)
+TMP=$(mktemp -d /tmp/cpa-alt.XXXXXX)
+SOCK=$TMP/s
+cleanup() { ssh -o ControlPath="$SOCK" -O exit "$HOST" >/dev/null 2>&1 || true; rm -rf "$TMP"; }
+trap cleanup EXIT
+
+connect() {
+  printf '#!/bin/sh\necho "$CPA_ALT_PW"\n' >"$TMP/ap"
+  chmod 700 "$TMP/ap"
+  CPA_ALT_PW=$PW SSH_ASKPASS=$TMP/ap SSH_ASKPASS_REQUIRE=force DISPLAY=none \
+    ssh -o LogLevel=ERROR -o HostKeyAlgorithms=+ssh-rsa -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+    -o ConnectTimeout=10 -o ServerAliveInterval=10 -o ControlMaster=yes -o ControlPath="$SOCK" -fN "$HOST" ||
+    { echo "cannot reach $HOST (ignition on, ENET cable, a 169.254.x.x address on this computer?)"; exit 1; }
+}
+omap() { ssh -o ControlPath="$SOCK" "$HOST" "on -f hu-omap $1"; }
+
+case "$1" in
+try)
+  [ -n "$2" ] || { echo 'usage: altscreen_car.sh try "<w> <h> <desc> <main type> <111 mode>"'; exit 1; }
+  connect
+  omap "ksh -c 'echo \"$2\" > $SW; cat $SW'"
+  ssh -o ControlPath="$SOCK" -O exit "$HOST" >/dev/null 2>&1 || true
+  (cd "$ROOT" && ./carplay-advanced.sh install --yes --restart-hmi --cluster most)
+  echo
+  echo "alt_screen \"$2\" is set; the head unit reboots. Connect the iPhone, start an Apple Maps route, then: $0 fetch"
+  ;;
+fetch)
+  connect
+  D=$ROOT/BACKUP/altscreen-$(date +%Y%m%d-%H%M%S)
+  mkdir -p "$D"
+  omap 'cat /dev/shmem/cppinch.log' >"$D/cppinch.log" || true
+  omap 'cat /var/opt/hmi/data/rw/carplaymenu/alt_screen' >"$D/alt_screen" 2>/dev/null || true
+  for f in altscreen.raw altscreen.key; do
+    omap "cat /dev/shmem/$f" >"$D/$f" 2>/dev/null || rm -f "$D/$f"
+    [ -s "$D/$f" ] || rm -f "$D/$f"
+  done
+  echo "copied to $D:"
+  ls -l "$D"
+  echo
+  grep altscreen "$D/cppinch.log" | grep -v '^altscreen: +[0-9]*   ' | grep -E 'probe|SETUP (session|streams)|stream 111|derive|TEARDOWN|CONTROL [a-zA-Z]* ->' |
+    cut -c1-180 | head -60
+  if [ -s "$D/altscreen.raw" ] && [ -s "$D/altscreen.key" ]; then
+    echo
+    python3 "$ROOT/tools/altscreen_decode.py" "$D/altscreen.raw" "$D/altscreen.key" -o "$D/cluster.h264" --png
+  fi
+  ;;
+restore)
+  connect
+  omap "rm -f $SW"
+  ssh -o ControlPath="$SOCK" -O exit "$HOST" >/dev/null 2>&1 || true
+  (cd "$ROOT" && ./carplay-advanced.sh restart --yes)
+  echo "alt_screen removed; the head unit reboots to plain CarPlay"
+  ;;
+log)
+  connect
+  omap 'cat /dev/shmem/cppinch.log' | grep altscreen | grep -v '^altscreen: +[0-9]*   ' | cut -c1-180 | tail -60
+  ;;
+*)
+  sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'
+  exit 1
+  ;;
+esac
