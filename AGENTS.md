@@ -821,6 +821,13 @@ double buffers. The HUD shows what the cluster's guidance shows. `hud.h` does th
     82/02), `tx 0|4` (transmission type of the following calls), `sleep <ms>` (at most 5000), `msg <fb> <inst> <fkt> <op> <hex>` (any
     FBlock, to the cluster or the HUD host), and the plain `<fkt hex> <payload hex>` (82/inst, op 6). Answers of other FBlocks
     addressed to the plugin are logged (`in  fb/inst fkt>src`) for 10 s after a batch. Tests: `tests/test_hud_cmd_v2.py`.
+    Pacing: after each call the plugin pauses 20 ms. `#pace <ms>` (0..200) changes that. `#pace ack <timeout ms>` (10..1000) makes
+    each HUDTerminal call wait for the cluster's final answer (ResultAck, ErrorAck, Error) instead, and sends a call answered "busy"
+    (MOST error 0x40) again, up to 5 times, 10 ms apart. The batch's time, answers, timeouts and retries are logged. Lines starting
+    with `#` are comments to older plugins, so a batch with `#pace` still runs there at 20 ms. Why: the pictures go over MOST's
+    control channel (a small part of MOST25's 25 / MOST150's 150 Mbit/s); at 20 ms a call and 118 data bytes (the older plugin's
+    128-byte cut) a 152 x 116 map picture of about 64 calls took 1.3 s. `hud_c05.py --f54` and `altscreen_live.py` send
+    `#pace ack 200`; untried in a car.
   - `tools/hud_c05.py` (runs on the computer; Pillow only for pictures) codes a PNG, a test pattern or the "now playing" cover as
     C05 ImageAddBitmap calls (`card`: the cover alone is the picture; "title - artist" goes to the street text, SetText 0x210 on
     handle 2 coded as `setText` does: ISO-8859-15 on a 6WB when it fits, else UTF-16BE; `--drawn` draws the texts into the picture): [w u16][h u16], each row run-length coded (`0x80|n` + one pixel for a run of 2..127,

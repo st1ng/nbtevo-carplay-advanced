@@ -33,7 +33,8 @@ options: --handle N (picture surface, default 5)  --xy X,Y (default 0,0)  --size
 colours, no dithering: runs stay long; 0 = as it is)  --alpha N (alpha below N = transparent, default 110)  --fmt 0x81  --order abgr
 (byte order of a pixel: abgr, argb, rgba, bgra)  --seg 200 (data bytes per call, at most 438)  --tx 0|4  --inst 0|2 (82/00 or 82/02)
 --clear (ImageRemoveAllItems 220 on the handle first)  --visible (SetVisibility 204 on afterwards)  --gap MS (between calls, default 0:
-the plugin waits 20 ms after each)
+the plugin waits 20 ms after each)  --pace "ack <ms>" | <ms> (the plugin's pacing, "#pace" line: each call waits for the cluster's
+answer, or a fixed pause; --f54's default "ack 200"; plugins before it ignore the line and keep 20 ms)
 
 The head unit: SSH lands on hu-jacinto; the test channel is on hu-omap (on -f hu-omap), as the installer does. The password is the
 installer's (CPA_SSH_PASSWORD overrides; empty = ssh asks). Needs Pillow for pictures (python3 -m pip install pillow).
@@ -208,10 +209,11 @@ def text_lines(handle, text, coding='auto', fmt=0x81):
     return ['%x %s' % (SET_TEXT, d.hex()), '%x %04x01' % (SET_VISIBILITY, handle)]
 
 
-def batches(c05, handle, inst=0, tx=None, clear=False, visible=False, gap=0, limit=CMD_BYTES, after=()):
+def batches(c05, handle, inst=0, tx=None, clear=False, visible=False, gap=0, limit=CMD_BYTES, after=(), pace=None):
     """the test channel batches (#v2 ... #end) for a list of C05 calls; more than one when they do not fit one. after: more lines
     (e.g. text_lines) after the picture"""
-    head = ['#v2'] + (['tx %d' % tx] if tx is not None else []) + (['@2'] if inst == 2 else [])
+    head = ['#v2'] + (['#pace ' + pace] if pace else []) + (['tx %d' % tx] if tx is not None else []) + \
+        (['@2'] if inst == 2 else [])
     body = (['220 %04x' % handle] if clear else [])
     for k, c in enumerate(c05):
         body.append('c05 ' + c)
@@ -458,6 +460,7 @@ def opts(p):
     p.add_argument('--clear', action='store_true')
     p.add_argument('--visible', action='store_true')
     p.add_argument('--gap', type=int, default=0)
+    p.add_argument('--pace')
     p.add_argument('--host', default=DEFAULT_HOST)
     p.add_argument('-o', '--out')
 
@@ -471,6 +474,8 @@ def defaults(a):
         a.fmt = 0x83 if a.f54 else 0x81
     if a.seg is None:
         a.seg = F54_SEG if a.f54 else 200
+    if getattr(a, 'pace', None) is None:
+        a.pace = 'ack 200' if a.f54 else None
 
 
 def build(im, a):
@@ -479,9 +484,9 @@ def build(im, a):
     c = calls(a.handle, x, y, data, a.fmt, a.seg)
     after = list(getattr(a, 'texts', ()))
     if a.f54 and a.visible:
-        b = batches(c, a.handle, a.inst, a.tx, a.clear, False, a.gap, limit=F54_BATCH, after=F54_SHOW + after)
+        b = batches(c, a.handle, a.inst, a.tx, a.clear, False, a.gap, limit=F54_BATCH, after=F54_SHOW + after, pace=a.pace)
         return im, data, c, b
-    b = batches(c, a.handle, a.inst, a.tx, a.clear, a.visible, a.gap, after=after)
+    b = batches(c, a.handle, a.inst, a.tx, a.clear, a.visible, a.gap, after=after, pace=getattr(a, 'pace', None))
     return im, data, c, b
 
 

@@ -131,11 +131,11 @@ inline int slotOf(u8 inst) {
   return inst == 2 ? 1 : inst == 0 ? 0 : -1;
 }
 void readTextEnc();
-void textRefused(u32 now);  // a SetText refused (setText's coding fallback, 1.3.9)
+void textRefused(u32 now);      // a SetText refused (setText's coding fallback, 1.3.9)
 void textSeen(u16 h, u32 now);  // the HUD answered the BMW navigation's SetText on handle h (1.5.0, issue #28: learnTexts)
 volatile u32 g_textNo;          // our SetText refused on the terminal drawn on (1.5.0: learnTexts takes the navigation's after 2)
-bool g_streetDesc = true;  // 1.3.11: the street line falls back to the maneuver description (switch hud_street "road": off)
-void readBox2();                            // hud_box_2 (1.3.9)
+bool g_streetDesc = true;       // 1.3.11: the street line falls back to the maneuver description (switch hud_street "road": off)
+void readBox2();                // hud_box_2 (1.3.9)
 bool wordIs(const char *b, const char *w);  // a word at the start of a switch file
 void mirrorAnswer(u16 h, u16 w, u16 ht);    // an ImageGetSize answer from the terminal the copies go to (1.3.9)
 // the layout probe (detectLayout): ImageGetSize answered for handle 5 (the 6WA picture) / 0x1F (the 6WB plane); the BMW navigation
@@ -307,6 +307,7 @@ bool isOurs(u16 fkt, const u8 *d, u32 n) {
 // with their first data bytes (answers and errors to our calls, and the BMW navigation's own drawing commands when it guides).
 // Without it only the cluster's errors to our calls (always) and, for 10 s after a test channel batch (g_probeMs), everything.
 volatile u32 g_dbg, g_probeMs;
+volatile u32 g_tcAckSeq, g_tcAckFkt, g_tcAckOp, g_tcAckCode;  // the last final answer to a call of ours (onData)
 void dbgLine(const char *head, u16 fkt, u8 op, const u8 *d, u32 n, bool always = false) {
   if (g_dbg >= 600 || !g_log)
     return;
@@ -363,8 +364,8 @@ void navSeen(u8 inst, u16 src, u16 dst, u16 fkt, u8 op, const u8 *d, u32 n) {
   if (g_foreignLogged < 8 && g_log) {
     g_foreignLogged++;
     char m[200];
-    snprintf(m, sizeof m, "CarPlayMenu: HUD: other client on 82/%02x: %04x -> %04x fkt %03x op %u [%02x %02x %02x %02x]%s", inst, src,
-             dst, fkt, op, n > 0 ? d[0] : 0, n > 1 ? d[1] : 0, n > 2 ? d[2] : 0, n > 3 ? d[3] : 0,
+    snprintf(m, sizeof m, "CarPlayMenu: HUD: other client on 82/%02x: %04x -> %04x fkt %03x op %u [%02x %02x %02x %02x]%s", inst,
+             src, dst, fkt, op, n > 0 ? d[0] : 0, n > 1 ? d[1] : 0, n > 2 ? d[2] : 0, n > 3 ? d[3] : 0,
              waiting  ? ": the BMW navigation, still waiting"
              : starts ? ": 4 picture calls in 3 s, the BMW navigation draws"
                       : ": not counted alone");
@@ -471,6 +472,13 @@ void onData(void *, void *is) {
     }
     if (op == kOpResultAck && dst == g_self)
       g_answers++;
+    // the test channel's ack pacing (runCmds, "#pace ack"): the final answer to a call of ours on the HUDTerminal
+    if (dst == g_self && src != g_self && (op == kOpResultAck || op == 0xF || op == 9 || op == 0xC)) {
+      g_tcAckFkt = fkt;
+      g_tcAckOp = op;
+      g_tcAckCode = (op == 0xF || op == 9) && an >= 3 ? p[32 + 2] : 0;  // [handle u16][error code]...
+      __atomic_add_fetch(&g_tcAckSeq, 1, __ATOMIC_RELEASE);
+    }
     u32 varTag = rd32(p + 4), varVal = rd32(p + 8);
     // ImageGetSize answers: [handle][w][h] (F54, 6 bytes) or [handle][01][w][h] (6WB, 7 bytes), sizes u16 big-endian. The F54 also
     // answers for handles it does not have, with 0 x 0: only a real size counts. Only the terminal drawn on.
@@ -498,7 +506,8 @@ void onData(void *, void *is) {
         g_askErr++;
     }
     // 1.3.9: 82/02's answer for its picture buffer (askMirrorSize), for the copies' box
-    if (fkt == 0xC04 && dst == g_self && src != g_self && g_mirror && inst != g_inst && op == kOpResultAck && (an == 6 || an == 7)) {
+    if (fkt == 0xC04 && dst == g_self && src != g_self && g_mirror && inst != g_inst && op == kOpResultAck &&
+        (an == 6 || an == 7)) {
       const u8 *a = p + 32 + (an == 7 ? 3 : 2);
       mirrorAnswer((u16)(p[32] << 8 | p[33]), (u16)(a[0] << 8 | a[1]), (u16)(a[2] << 8 | a[3]));
     }
@@ -766,11 +775,22 @@ void logBox(const char *why) {
 //   mini     MINI: the MINI box, the 6WA layout (a MINI cluster is not a 6WB), the terminal and copies as detected
 //   hud_only BMW 6WB cluster with a windscreen HUD, drawn on the HUD (82/02) alone (1.5.0, issue #1: an F06 owner wanted HUD only or
 //            6WB only, as the car itself switches between them); the 6WB layout, no copies
-enum { kCarAuto = 0, kCar6wa, kCar6wb, kCar6wbHud, kCarMini, kCarHudOnly };
+enum {
+  kCarAuto = 0,
+  kCar6wa,
+  kCar6wb,
+  kCar6wbHud,
+  kCarMini,
+  kCarHudOnly
+};
 int g_car = kCarAuto;
 const char *carName() {
-  return g_car == kCar6wa ? "BMW 6WA cluster" : g_car == kCar6wb ? "BMW 6WB cluster" : g_car == kCar6wbHud ? "BMW 6WB cluster + HUD"
-       : g_car == kCarMini ? "MINI" : g_car == kCarHudOnly ? "BMW 6WB, HUD only" : "automatic";
+  return g_car == kCar6wa       ? "BMW 6WA cluster"
+         : g_car == kCar6wb     ? "BMW 6WB cluster"
+         : g_car == kCar6wbHud  ? "BMW 6WB cluster + HUD"
+         : g_car == kCarMini    ? "MINI"
+         : g_car == kCarHudOnly ? "BMW 6WB, HUD only"
+                                : "automatic";
 }
 void readCar() {
   char w[12];
@@ -951,11 +971,11 @@ struct Box2 {
   int x0, y0, x1, y1;
 };
 Box2 g_box2 = { 88, 12, 144, 82 };
-int g_box2Mode;              // 0 the default, 1 hud_box_2, 2 hud_box_2 "full" (no change), 3 fitted to 82/02's answer
-volatile u16 g_mw, g_mh;     // 82/02's picture buffer size (its ImageGetSize answer)
-volatile int g_box2Due;      // the box is worked out again (a new answer) before the next copy
-bool g_mirrorAsked;          // the size question went to 82/02 this session
-const u8 kFill = 4;  // the BMW navigation's colour on 6WA, F54 and 6WB alike (JayJay's 6WB recording: 21B 04 / 0A)
+int g_box2Mode;           // 0 the default, 1 hud_box_2, 2 hud_box_2 "full" (no change), 3 fitted to 82/02's answer
+volatile u16 g_mw, g_mh;  // 82/02's picture buffer size (its ImageGetSize answer)
+volatile int g_box2Due;   // the box is worked out again (a new answer) before the next copy
+bool g_mirrorAsked;       // the size question went to 82/02 this session
+const u8 kFill = 4;       // the BMW navigation's colour on 6WA, F54 and 6WB alike (JayJay's 6WB recording: 21B 04 / 0A)
 // 6WB: texts in ISO-8859-15 (encoding 01, as verified there; the big distance font has no comma) and the picture moved from the 6WA
 // box (70,20)-(170,120) into the plane, centred on x 116 like JayJay's arrows: (66,40)-(166,140) of 221 x 158
 bool g_6wb;
@@ -1034,8 +1054,8 @@ void logBox2(const char *why) {
   if (g_box2Mode == 2)
     snprintf(m, sizeof m, "CarPlayMenu: HUD: copies' picture as on the cluster (%s)", why);
   else
-    snprintf(m, sizeof m, "CarPlayMenu: HUD: copies' picture box (%d,%d)-(%d,%d) of the plane (%s)", g_box2.x0, g_box2.y0, g_box2.x1,
-             g_box2.y1, why);
+    snprintf(m, sizeof m, "CarPlayMenu: HUD: copies' picture box (%d,%d)-(%d,%d) of the plane (%s)", g_box2.x0, g_box2.y0,
+             g_box2.x1, g_box2.y1, why);
   if (g_log)
     g_log(m);
 }
@@ -1188,18 +1208,23 @@ bool switchVis(u16 hide, u16 show) {
 // string type). kEncWide16 first (the 6WA's and the MINI's own coding, which showed Cyrillic there), then kEncWide8 if the cluster
 // refuses that, then kEncLatin (only what ISO-8859-15 has; the rest left out, never '?'). Latin-only texts keep 01, JayJay's
 // verified 6WB coding. Switch hud_text_enc: "auto" (default), "utf16", "utf8", "latin" (fixed, no fallback).
-enum { kEncWide16 = 0, kEncWide8 = 1, kEncLatin = 2 };
+enum {
+  kEncWide16 = 0,
+  kEncWide8 = 1,
+  kEncLatin = 2
+};
 // 1.3.11 (st1ng issue #27, Korea): Hangul. A cluster or HUD without Hangul in its font may refuse the text or draw nothing. If a
 // text with Hangul is refused (within 3 s), the texts go again with Hangul romanized (Revised Romanization, syllable by syllable,
 // without the sound changes between syllables; each word capitalised: 강남대로 -> Gangnamdaero). hud_text_enc "roman" always.
-volatile int g_roman;        // Hangul romanized
-volatile u32 g_hangulMs;     // when the last text with Hangul went out unromanized
+volatile int g_roman;     // Hangul romanized
+volatile u32 g_hangulMs;  // when the last text with Hangul went out unromanized
 // one Hangul syllable (U+AC00..U+D7A3) in Latin letters, into o (at least 8 bytes); its length. Divisions by constants only.
 u32 romanSyllable(u32 c, char *o) {
-  static const char *const kL[19] = { "g", "kk", "n", "d", "tt", "r", "m", "b", "pp", "s", "ss", "", "j", "jj", "ch", "k", "t", "p", "h" };
-  static const char *const kV[21] = { "a", "ae", "ya", "yae", "eo", "e", "yeo", "ye", "o", "wa", "wae",
-                                      "oe", "yo", "u", "wo", "we", "wi", "yu", "eu", "ui", "i" };
-  static const char *const kT[28] = { "", "k", "k", "k", "n", "n", "n", "t", "l", "k", "l", "l", "l", "l",
+  static const char *const kL[19] = { "g",  "kk", "n", "d",  "tt", "r", "m", "b", "pp", "s",
+                                      "ss", "",   "j", "jj", "ch", "k", "t", "p", "h" };
+  static const char *const kV[21] = { "a",  "ae", "ya", "yae", "eo", "e",  "yeo", "ye", "o",  "wa", "wae",
+                                      "oe", "yo", "u",  "wo",  "we", "wi", "yu",  "eu", "ui", "i" };
+  static const char *const kT[28] = { "",  "k", "k", "k", "n", "n", "n", "t",  "l", "k", "l", "l", "l", "l",
                                       "p", "l", "m", "p", "p", "t", "t", "ng", "t", "t", "k", "t", "p", "t" };
   u32 x = c - 0xac00, t = x % 28, v = (x / 28) % 21, l = x / 588, n = 0;
   for (const char *p = kL[l]; *p; p++)
@@ -1213,10 +1238,10 @@ u32 romanSyllable(u32 c, char *o) {
 inline bool isHangul(u32 c) {
   return c >= 0xac00 && c <= 0xd7a3;
 }
-volatile int g_encStep;      // auto: the coding a wide text is tried in now
-int g_encFixed = -1;         // hud_text_enc: the coding fixed (-1: auto)
-volatile u32 g_wideMs;       // when the last 6WB text in a wide coding went out (a refusal within 3 s is taken for it)
-volatile int g_textRedo;     // a wide text was refused: the texts again in the next coding (worker)
+volatile int g_encStep;   // auto: the coding a wide text is tried in now
+int g_encFixed = -1;      // hud_text_enc: the coding fixed (-1: auto)
+volatile u32 g_wideMs;    // when the last 6WB text in a wide coding went out (a refusal within 3 s is taken for it)
+volatile int g_textRedo;  // a wide text was refused: the texts again in the next coding (worker)
 // a word at the start of a switch file (no strncmp in the plugin's build)
 bool wordIs(const char *b, const char *w) {
   for (; *w; b++, w++)
@@ -1444,7 +1469,8 @@ bool polygon(u16 h, u16 idx, const Pt *p, u32 k, bool whole = false) {
 
 // ---- guidance state (librghook's file) --------------------------------------------------------------------------------------------
 struct Guide {
-  bool active, hold, arrived;  // arrived: route state 2 (1.4.6: the only state 0..6 that ends a picture at once besides a gap's end)
+  bool active, hold,
+      arrived;  // arrived: route state 2 (1.4.6: the only state 0..6 that ends a picture at once besides a gap's end)
   u32 type, index, dist, step, units, side, jtype, nang, nl;
   int angle, ang[8];
   char distS[24], road[96];
@@ -1725,8 +1751,8 @@ u32 g_firstMs;  // the session's first picture, for one summary line 3 s later (
 bool g_firstDone;
 // The compact HUD's native bars overlay the speed when no navigation set-up supplies their handles (PR #13).
 bool compactNativeBars() {
-  return !g_6wb && __atomic_load_n(&g_nativePicture5Size, __ATOMIC_ACQUIRE) == (126u << 16 | 77) && hFrame == 1 &&
-         hStreet == 2 && hDist == 3 && hUnit == 4 && hBufA == 5 && hBufB == 6 && (!hBar || hBar == 0x15 || hBar == 0x16);
+  return !g_6wb && __atomic_load_n(&g_nativePicture5Size, __ATOMIC_ACQUIRE) == (126u << 16 | 77) && hFrame == 1 && hStreet == 2 &&
+         hDist == 3 && hUnit == 4 && hBufA == 5 && hBufB == 6 && (!hBar || hBar == 0x15 || hBar == 0x16);
 }
 void drawManeuver(const Guide &g, const char *dn, const char *du, u32 level = 0) {
   u16 hidden = otherBuf(g_visible);
@@ -1796,6 +1822,11 @@ void drawClear() {  // the state the BMW navigation leaves the terminal in at th
 //   msg <fb> <inst> <fkt> <op> <hex>    any MOST message to the cluster's device (the owner of 82/00), all hex: e.g.
 //                                       "msg 52 0 d10 c 00001388020e1e0000" (NavigationStd DistArrivTimeToDest status) or
 //                                       "msg e0 0 702 1" (KombiInterface KombiSelection Get); answers to us are logged (onData)
+//   #pace <ms>                          the pause after each call (default 20; 0..200)
+//   #pace ack <timeout ms>              each HUDTerminal call waits for the cluster's answer (ResultAck / ErrorAck / Error, at
+//                                       most the timeout, 10..1000) instead of a fixed pause; a call answered "busy" (MOST
+//                                       error 0x40) is sent again, up to 5 times, 10 ms apart. The batch's time, answers,
+//                                       timeouts and retries are logged. Lines starting with # are comments to older plugins.
 #ifndef HUD_CMD_FILE
 #define HUD_CMD_FILE "/dev/shmem/carplaymenu-hudcmd"  // the tests point this at a file of their own
 #endif
@@ -1815,7 +1846,7 @@ u32 decNum(const char *q) {  // freestanding: no atoi
     v = v * 10 + (u32)(*q++ - '0');
   return v;
 }
-u32 g_cmdWait;  // polls a "#v2" batch has waited for its "#end"
+u32 g_cmdWait;          // polls a "#v2" batch has waited for its "#end"
 u32 hexNum(char *&q) {  // a hex number at q (spaces before it skipped); q moves past it
   while (*q == ' ' || *q == '\t')
     q++;
@@ -1879,7 +1910,8 @@ void runCmds() {
   u32 pt = nowMs();
   g_probeMs = pt ? pt : 1;
   u32 ran = 0, tx = g_drawTx;
-  u8 inst = 0;  // "@2": the following calls go to 82/02
+  u32 gapMs = 20, ackMs = 0, answered = 0, timeouts = 0, retries = 0;  // "#pace"
+  u8 inst = 0;                                                         // "@2": the following calls go to 82/02
   static u8 d[kCmdData];
   for (char *l = b; *l;) {
     char *e = l;
@@ -1897,6 +1929,13 @@ void runCmds() {
       g_probeMs = nowMs() | 1;
     } else if (startsWith(l, "tx ")) {
       tx = decNum(l + 3) == 4 ? 4 : 0;
+    } else if (startsWith(l, "#pace ack")) {
+      u32 t = decNum(l + 9);
+      ackMs = t < 10 ? 10 : t > 1000 ? 1000 : t;
+    } else if (startsWith(l, "#pace ")) {
+      u32 t = decNum(l + 6);
+      gapMs = t > 200 ? 200 : t;
+      ackMs = 0;
     } else if (startsWith(l, "msg ")) {
       char *q = l + 4;
       u8 fb = (u8)hexNum(q), mi = (u8)hexNum(q);
@@ -1920,15 +1959,49 @@ void runCmds() {
       if (fkt && host) {
         noteSent((u16)fkt, d, k);
         dbgLine(inst ? "out 82/02" : "out ", (u16)fkt, kOpStartResultAck, d, k);
-        send(host, kFBlock, inst, (u16)fkt, kOpStartResultAck, d, k, tx);
-        usleep(20000);
+        if (!ackMs) {
+          send(host, kFBlock, inst, (u16)fkt, kOpStartResultAck, d, k, tx);
+          if (gapMs)
+            usleep(gapMs * 1000);
+        } else
+          for (u32 tries = 0;; tries++) {  // ack pacing: wait for this call's answer
+            u32 seq = __atomic_load_n(&g_tcAckSeq, __ATOMIC_ACQUIRE), t0 = nowMs();
+            send(host, kFBlock, inst, (u16)fkt, kOpStartResultAck, d, k, tx);
+            bool got = false;
+            for (u32 w = 0; w < ackMs && nowMs() - t0 < ackMs; w++) {  // 1 ms steps; counted too (a stopped clock)
+              if (__atomic_load_n(&g_tcAckSeq, __ATOMIC_ACQUIRE) != seq && g_tcAckFkt == fkt) {
+                got = true;
+                break;
+              }
+              usleep(1000);
+            }
+            if (!got) {
+              timeouts++;
+              break;
+            }
+            answered++;
+            if ((g_tcAckOp == 0xF || g_tcAckOp == 9) && g_tcAckCode == 0x40 && tries < 5) {  // busy: the same call again
+              retries++;
+              usleep(10000);
+              continue;
+            }
+            break;
+          }
         ran++;
       }
     }
     *e = sv;
     l = sv ? e + 1 : e;
   }
-  logf1("CarPlayMenu: HUD: test channel ran %u calls", ran);
+  if (ackMs) {
+    char m[160];
+    snprintf(m, sizeof m,
+             "CarPlayMenu: HUD: test channel ran %u calls in %u ms (ack paced: %u answered, %u timed out, %u busy retries)", ran,
+             nowMs() - pt, answered, timeouts, retries);
+    if (g_log)
+      g_log(m);
+  } else
+    logf1("CarPlayMenu: HUD: test channel ran %u calls", ran);
 }
 
 // The installer's choice (carplaymenu/cluster: most / kombi / both). "kombi": librghook-kombi.so sends the directions to the Ethernet
@@ -1991,8 +2064,8 @@ void textOverride() {
   if (readNums("hud_text_handles", th, 3) == 3 && th[0] < 0x100 && th[1] < 0x100 && th[2] < 0x100) {
     for (int i = 0; i < 3; i++)
       if (g_6wb && th[i] && th[i] < 0x17) {
-        logf1("CarPlayMenu: HUD: hud_text_handles %u %u %u ignored: 6WA instances on a 6WB (texts on 0x1a 0x1b 0x1c; delete it)", th[0],
-              th[1], th[2]);
+        logf1("CarPlayMenu: HUD: hud_text_handles %u %u %u ignored: 6WA instances on a 6WB (texts on 0x1a 0x1b 0x1c; delete it)",
+              th[0], th[1], th[2]);
         return;
       }
     hStreet = (u16)th[0];
@@ -2018,11 +2091,11 @@ void textOverride() {
 // different handles answered within 500 ms are a maneuver's texts in the order street, distance, unit, taken (learnTexts) once the
 // middle one is also the one answered most, only while our own texts are refused (2 refusals) and the navigation uses exactly three
 // text handles. Never on a 6WB, over hud_text_handles or over a set-up's map. Kept in hud_texts_seen for the next sessions.
-u16 g_tsH[8];               // the navigation's text handles, first seen first
-u32 g_tsCnt[8], g_tsK;      // how often each was answered; how many (9: more than 8)
-u16 g_tsLast[3];            // the last three answers and when
+u16 g_tsH[8];           // the navigation's text handles, first seen first
+u32 g_tsCnt[8], g_tsK;  // how often each was answered; how many (9: more than 8)
+u16 g_tsLast[3];        // the last three answers and when
 u32 g_tsLastMs[3], g_tsLastN;
-u16 g_tsOrder[3];           // the last burst: three different handles within 500 ms
+u16 g_tsOrder[3];  // the last burst: three different handles within 500 ms
 bool g_tsBurst, g_tsSaid;
 void textSeen(u16 h, u32 now) {
   u32 i = 0;
@@ -2064,8 +2137,8 @@ bool learnTexts() {
   if (!clear || g_tsH[best] != g_tsOrder[1]) {
     if (!g_tsSaid) {
       g_tsSaid = true;
-      logf1("CarPlayMenu: HUD: the navigation's texts on %u %u %u, the one updated most is not the middle one: not taken", g_tsOrder[0],
-            g_tsOrder[1], g_tsOrder[2]);
+      logf1("CarPlayMenu: HUD: the navigation's texts on %u %u %u, the one updated most is not the middle one: not taken",
+            g_tsOrder[0], g_tsOrder[1], g_tsOrder[2]);
     }
     return false;
   }
@@ -2081,8 +2154,9 @@ bool learnTexts() {
     (void)w;
     close(fd);
   }
-  logf1("CarPlayMenu: HUD: texts on street %u, distance %u, unit %u (learnt from the BMW navigation's texts; kept in hud_texts_seen)",
-        hStreet, hDist, hUnit);
+  logf1(
+      "CarPlayMenu: HUD: texts on street %u, distance %u, unit %u (learnt from the BMW navigation's texts; kept in hud_texts_seen)",
+      hStreet, hDist, hUnit);
   return true;
 }
 bool g_measureDue = true;  // the picture buffer's size is to be asked (at start, and after the handles changed)
@@ -2150,10 +2224,12 @@ void mirror6wb() {
     return;
   g_mirror = 1;
   if (g_mmapKnown)
-    logf1("CarPlayMenu: HUD: 6WB: copies to HUDTerminal 82/%02x at device %04x with its set-up's handles (hud_inst \"%u\" stops them)",
+    logf1("CarPlayMenu: HUD: 6WB: copies to HUDTerminal 82/%02x at device %04x with its set-up's handles (hud_inst \"%u\" stops "
+          "them)",
           instOf(1 - sl), g_hostOf[1 - sl], g_inst);
   else
-    logf1("CarPlayMenu: HUD: 6WB: copies to HUDTerminal 82/%02x at device %04x with the same 6WB handles (hud_inst \"%u\" stops them)",
+    logf1("CarPlayMenu: HUD: 6WB: copies to HUDTerminal 82/%02x at device %04x with the same 6WB handles (hud_inst \"%u\" stops "
+          "them)",
           instOf(1 - sl), g_hostOf[1 - sl], g_inst);
 }
 void use6wb(const char *why) {
@@ -2242,9 +2318,10 @@ void detectLayout() {
   } else {
     g_layoutGuess = !g_mapKnown;
     if (g_log)
-      g_log(g_mapKnown ? "CarPlayMenu: HUD: cluster layout not answered: the set-up's handles"
-                       : "CarPlayMenu: HUD: cluster layout not answered: the 6WA profile for now (asked again; a 6WB if the cluster "
-                         "refuses the 6WA handles)");
+      g_log(g_mapKnown
+                ? "CarPlayMenu: HUD: cluster layout not answered: the set-up's handles"
+                : "CarPlayMenu: HUD: cluster layout not answered: the 6WA profile for now (asked again; a 6WB if the cluster "
+                  "refuses the 6WA handles)");
   }
 }
 // The size question unanswered: asked again every 10 s, 6 times (instances the navigation creates later, or a cluster slow to answer
@@ -2438,7 +2515,7 @@ void *worker(void *) {
       probed = true;
       initTerminal();
     }
-    takeLearnt();  // the navigation's set-up, if it came since
+    takeLearnt();                                                                     // the navigation's set-up, if it came since
     if (g_mirror && g_6wb && !g_mirrorAsked && g_box2Mode != 1 && g_box2Mode != 2) {  // 1.3.9: the copies' box from 82/02's size
       g_mirrorAsked = true;
       askMirrorSize();
@@ -2589,8 +2666,9 @@ void *worker(void *) {
       }
       g_level = level;
       if (newMan && (first || verbose()) && g.roadFrom == 3 && g_log)
-        g_log(g_streetDesc ? "CarPlayMenu: HUD: no street from the iPhone (maneuver_road, current_road and maneuver_description empty)"
-                           : "CarPlayMenu: HUD: no street from the iPhone (maneuver_road and current_road empty)");
+        g_log(g_streetDesc
+                  ? "CarPlayMenu: HUD: no street from the iPhone (maneuver_road, current_road and maneuver_description empty)"
+                  : "CarPlayMenu: HUD: no street from the iPhone (maneuver_road and current_road empty)");
       if (newMan && (first || verbose()) && g.roadFrom == 2 && g_log)
         g_log("CarPlayMenu: HUD: no road name from the iPhone: the street line shows the maneuver's description");
       if (newMan && (first || verbose()))

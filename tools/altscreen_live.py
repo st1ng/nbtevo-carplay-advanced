@@ -55,8 +55,8 @@ def fit(path, box):
 
 
 def hud_args(a):
-    ns = argparse.Namespace(handle=None, f54=True, fmt=None, seg=None, xy='0,0', colours=a.colours, alpha=0, order='abgr',
-                            inst=0, tx=None, clear=True, visible=True, gap=0)
+    ns = argparse.Namespace(handle=None, f54=True, fmt=None, seg=a.seg, xy='0,0', colours=a.colours, alpha=0, order='abgr',
+                            inst=0, tx=None, clear=True, visible=True, gap=0, pace=a.pace)
     hud.defaults(ns)
     return ns
 
@@ -67,6 +67,9 @@ def main(argv=None):
     ap.add_argument('--size', type=hud.wh, default=(152, 116))
     ap.add_argument('--colours', type=int, default=16)
     ap.add_argument('--count', type=int, default=0)
+    ap.add_argument('--seg', type=int, help='data bytes a call (default 118: the older plugin cuts calls at 128 bytes; '
+                    'up to 438 with test channel v2)')
+    ap.add_argument('--pace', default='ack 200', help='the plugin\'s pacing: "ack <timeout ms>" (default) or a fixed pause in ms')
     ap.add_argument('--host', default=hud.DEFAULT_HOST)
     ap.add_argument('--local', nargs=2, metavar=('RAW', 'KEY'))
     ap.add_argument('--plain', metavar='H264')

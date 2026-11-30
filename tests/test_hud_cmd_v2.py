@@ -15,6 +15,11 @@ PRINT = '''  {
   printf("%02x/%02x %03x op %x tx %u len %u:", p[20], inst, fkt, p[24], tx, dn);
   for (unsigned i = 0; i < dn && 36 + i < n; i++) printf(" %02x", p[36 + i]);
   printf("\\n");
+  if (p[20] == 0x82 && g_autoAck) {  /* the cluster answers: ResultAck, or "busy" (ErrorAck, MOST error 0x40) g_busyLeft times */
+    const unsigned char a[3] = { p[36], p[37], 0x40 };
+    if (g_busyLeft > 0) { g_busyLeft--; inject(0x82, inst, g_host, g_self, fkt, 0xF, a, 3); }
+    else inject(0x82, inst, g_host, g_self, fkt, 0xD, a, 2);
+  }
   return;
   }
 '''
@@ -22,8 +27,10 @@ HARNESS = BASE.replace('''  unsigned char inst = p[21];
   unsigned short fkt = p[22] | p[23] << 8;''', PRINT + '''  unsigned char inst = p[21];
   unsigned short fkt = p[22] | p[23] << 8;''', 1)
 HARNESS = HARNESS.replace('static unsigned char m[96];', 'static unsigned char m[600];')
+HARNESS = HARNESS.replace('static unsigned g_id;', 'static unsigned g_id;\nstatic int g_autoAck, g_busyLeft;', 1)
 HARNESS = HARNESS.replace('    if (!strcmp(cmd, "setup")) {', '''    if (!strcmp(cmd, "run")) { runCmds(); printf("RAN\\n"); }
     else if (!strcmp(cmd, "probeclock")) { g_probeMs = 0; }
+    else if (!strcmp(cmd, "autoack")) { sscanf(rest, "%d %d", &g_autoAck, &g_busyLeft); }
     else if (!strcmp(cmd, "answer")) {
       unsigned fb = 0, inst = 0, fkt = 0, op = 0; int k = 0;
       sscanf(rest, "%x %x %x %x %n", &fb, &inst, &fkt, &op, &k);
@@ -96,6 +103,24 @@ class HudCmdV2(unittest.TestCase):
         self.assertTrue(any('in  e0/00 0101>205e' in l and '702' in l and '04 30' in l for l in lines), lines)
         lines = self.run_with(None, ('answer e0 0 702 c 04 30',))   # no batch: not logged
         self.assertFalse(any('e0/00' in l for l in lines), lines)
+
+    def test_pace_ack_waits_for_answers_and_resends_busy(self):
+        lines = self.run_with('#v2\n#pace ack 50\nc05 0013000000008301020000\nc05 0013000000008302020000\n#end\n',
+                              ('autoack 1 2', 'run'))
+        out = self.sent(lines)
+        self.assertEqual(len(out), 4, out)                            # the first call twice more after two "busy" answers
+        self.assertTrue(all(l.startswith('82/00 c05 op 6') for l in out), out)
+        self.assertTrue(any('ack paced: 4 answered, 0 timed out, 2 busy retries' in l for l in lines), lines)
+
+    def test_pace_ack_times_out_without_answers(self):
+        lines = self.run_with('#v2\n#pace ack 20\n204 000501\n204 000601\n#end\n', ('autoack 0 0', 'run'))
+        self.assertEqual(len(self.sent(lines)), 2)
+        self.assertTrue(any('ack paced: 0 answered, 2 timed out, 0 busy retries' in l for l in lines), lines)
+
+    def test_pace_fixed_and_old_lines(self):
+        lines = self.run_with('#v2\n#pace 0\n204 000501\n#end\n')
+        self.assertEqual(self.sent(lines), ['82/00 204 op 6 tx 0 len 3: 00 05 01'])
+        self.assertTrue(any('test channel ran 1 calls' in l for l in lines), lines)
 
 
 if __name__ == '__main__':
