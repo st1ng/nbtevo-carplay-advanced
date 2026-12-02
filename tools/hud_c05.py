@@ -168,7 +168,8 @@ def unrle16(data):
     return w, h, rows
 
 
-F54_HANDLE, F54_SEG, F54_BATCH = 0x13, 118, 8000   # the older plugin cuts a batch's text at about 8 KB
+F54_HANDLE, F54_SEG = 0x13, 118
+F54_BATCH = int(os.environ.get('CPA_F54_BATCH', 8000))  # the older plugin cuts a batch's text at about 8 KB; v2 takes 60000
 F54_SHOW = ['204 000100', '204 001001', '204 001301', '20e 00140013']
 
 
@@ -428,7 +429,9 @@ class HeadUnit(object):
             if time.time() - t0 > wait:
                 sys.exit('the test channel stays busy (%s): is "CarPlay directions in HUD" on and the plugin running?' % CMD)
             time.sleep(0.5)
-        self.omap('cat > %s' % CMD, text.encode())
+        # written beside it, then renamed: the plugin polls the file and takes an empty one (opened before cat wrote
+        # anything) as a finished batch and deletes it unread (car 2026-12-02: whole batches lost from live pictures)
+        self.omap('ksh -c "cat > %s.tmp && mv -f %s.tmp %s"' % (CMD, CMD, CMD), text.encode())
         t0 = time.time()
         while self.omap('[ -f %s ] && echo busy' % CMD).strip() == 'busy':
             if time.time() - t0 > wait:

@@ -101,7 +101,20 @@ clang "${CF[@]}" -c src/probe.cpp -o out/probe.o
 # G30 picture-in-picture player for CarPlay's cluster screen (src/pipplayer.cpp): LD_PRELOAD=libcppip.so /bin/cat, started by the
 # alt-screen probe in Connectivity when the switch pip is on
 clang "${CF[@]}" -c src/pipplayer.cpp -o out/pipplayer.o
-"${LD[@]}" -soname libcppip.so -o $OUT/libcppip.so out/pipplayer.o "${LIBS[@]}"
+# ... and the F54 HUD video's software decoder (third_party/openh264, its README.md): ARMv7VE (the head unit's Cortex-A15 divides in
+# hardware), VFP with the soft-float calling convention, the stand-in libc headers of src/h264/, one thread (src/h264/threads.cpp)
+H264=third_party/openh264/codec
+HCF=(-target armv7-none-eabi -march=armv7ve -mfloat-abi=softfp -mfpu=vfpv3-d16 -ffreestanding -fPIC -O2 -mno-unaligned-access
+     -fno-exceptions -fno-rtti -nostdlib -std=c++11 -w -fvisibility=hidden -isystem src/h264 -I$H264/api/wels -I$H264/common/inc
+     -I$H264/decoder/core/inc -I$H264/decoder/plus/inc)
+mkdir -p out/h264
+H264O=()
+for f in $H264/common/src/*.cpp $H264/decoder/core/src/*.cpp $H264/decoder/plus/src/*.cpp src/h264/threads.cpp src/h264sw.cpp; do
+  o=out/h264/${${f:t}:r}.o
+  [ -f $o ] && [ $o -nt $f ] || clang "${HCF[@]}" -c $f -o $o
+  H264O+=($o)
+done
+"${LD[@]}" -soname libcppip.so -o $OUT/libcppip.so out/pipplayer.o "${H264O[@]}" "${LIBS[@]}"
 # "Add route guidance to HUD": preloaded into mm-ipod
 clang -target armv7-none-eabi -march=armv7-a -mfloat-abi=soft -ffreestanding -fPIC -Os -mno-unaligned-access \
       -Wno-incompatible-library-redeclaration -Wno-builtin-requires-header -c src/rghook.c -o out/rghook.o

@@ -1,0 +1,607 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+//
+// The F54 HUD video: CarPlay's cluster screen (stream 111) drawn on the MINI F54 HUD as C05 pictures, on the head unit only.
+// Car-tested pieces (2026-12-02, MINI F54, HMI 1703): the iPhone renders the cluster map at the size the probe describes
+// (alt_screen "248 116 2 1 2 16 1"); C05 on junction view 0x13 (frame 3) in the 16-bit coding of tools/hud_c05.py --f54 draws in
+// the 250 x 116 box at x = 0 (full HUD: x = -158, about 410 x 119 visible); the cluster takes about one call per 100 ms (ack paced),
+// a burst overloads it. On the unit (2026-12-02): the loop below drew the map at ~2 s a picture (8 colours, ~7 KB, 18 calls) from a
+// hardware decode (pipdecoder.h, a second mm-renderer context), but that context made CarPlay drop (main stream 110 torn down,
+// reason 248, then the session): the stream is now decoded in software (h264sw.h, OpenH264), nothing shared with CarPlay's video.
+//
+// The loop (one process: libcppip.so, started by the alt-screen probe when the switch file hud_video exists):
+//   - the probe's access units -> the software decoder, every one (the next picture depends on them); each decoded picture is copied
+//     and the copy replaces the one before;
+//   - when the plugin has finished the last picture (it writes carplaymenu-hudcmd.done after every test channel batch), the newest
+//     picture is reduced to N colours (median cut, no dithering), coded as C05 and handed to the plugin as ONE ack-paced #v2 batch
+//     (written beside the command file and renamed into place); every picture decoded meanwhile is dropped;
+//   - the first batch (and every 30th) also shows frame 3 and the junction view (hides frame 1, as hud_c05.py --visible); at the
+//     end of the stream a last batch hides them and shows frame 1 again.
+// Switch file hud_video: "[w] [h] [colours] [x] [y]" (all optional; default 248 116 8 0 0; w a multiple of 4; x, y signed).
+// Log: /dev/shmem/cppip.log ("hud video: ...").
+#pragma once
+#include "pipdecoder.h"
+#include "h264sw.h"
+
+namespace pip {
+
+enum {
+  kHvMaxW = 512,
+  kHvMaxH = 128,
+  kHvMaxColours = 32,
+  kHvSeg = 438,            // C05 data bytes a call (test channel v2 takes 448-byte calls; 10 are the header)
+  kHvBatchMax = 64000,     // the plugin reads up to 65535 bytes of a batch
+  kHvDataMax = kHvMaxW * kHvMaxH * 21 / 10 + 16
+};
+
+// a / b without the division helpers the unit's libc lacks (__aeabi_uidiv, __aeabi_uldivmod): shift and subtract
+inline u32 hvDiv(u32 a, u32 b) {
+  if (!b)
+    return 0;
+  u32 q = 0, r = 0;
+  for (int i = 31; i >= 0; i--) {
+    r = r << 1 | (a >> i & 1);
+    if (r >= b) {
+      r -= b;
+      q |= 1u << i;
+    }
+  }
+  return q;
+}
+
+// ---- N colours from BGRA (median cut on RGB555, count-weighted, no dithering) ----------------------------------------------
+struct HvQuant {
+  u32 hist[32768];
+  u16 entries[32768];  // the distinct RGB555 colours present
+  u8 lut[32768];       // colour -> box
+  u16 pal16[kHvMaxColours];  // the boxes' colours, F54 16-bit (0x8000 | RGB555)
+  u32 nEntries, nBoxes;
+  u32 boxLo[kHvMaxColours], boxHi[kHvMaxColours];
+
+  static u32 comp(u16 c, u32 axis) {
+    return axis == 0 ? (c >> 10) & 31 : axis == 1 ? (c >> 5) & 31 : c & 31;
+  }
+  u32 boxCount(u32 b) const {
+    u32 t = 0;
+    for (u32 i = boxLo[b]; i < boxHi[b]; i++)
+      t += hist[entries[i]];
+    return t;
+  }
+  // split box b at the count-weighted median of its longest axis; false if it holds one colour
+  bool split(u32 b) {
+    u32 lo = boxLo[b], hi = boxHi[b];
+    if (hi - lo < 2)
+      return false;
+    u32 mn[3] = { 31, 31, 31 }, mx[3] = { 0, 0, 0 };
+    for (u32 i = lo; i < hi; i++)
+      for (u32 a = 0; a < 3; a++) {
+        u32 v = comp(entries[i], a);
+        if (v < mn[a])
+          mn[a] = v;
+        if (v > mx[a])
+          mx[a] = v;
+      }
+    u32 axis = 0;
+    for (u32 a = 1; a < 3; a++)
+      if (mx[a] - mn[a] > mx[axis] - mn[axis])
+        axis = a;
+    if (mx[axis] == mn[axis])
+      return false;
+    u32 h32[32] = { 0 }, total = 0;
+    for (u32 i = lo; i < hi; i++) {
+      h32[comp(entries[i], axis)] += hist[entries[i]];
+      total += hist[entries[i]];
+    }
+    u32 cut = mn[axis], run = 0;  // values <= cut go left
+    for (u32 v = mn[axis]; v < mx[axis]; v++) {
+      run += h32[v];
+      cut = v;
+      if (run * 2 >= total)
+        break;
+    }
+    u32 i = lo, j = hi;  // partition: [lo, i) <= cut, [i, hi) > cut
+    while (i < j) {
+      if (comp(entries[i], axis) <= cut)
+        i++;
+      else {
+        u16 t = entries[i];
+        entries[i] = entries[--j];
+        entries[j] = t;
+      }
+    }
+    if (i == lo || i == hi)
+      return false;
+    boxHi[b] = i;
+    boxLo[nBoxes] = i;
+    boxHi[nBoxes] = hi;
+    nBoxes++;
+    return true;
+  }
+  // BGRA w x h -> 16-bit F54 pixels (one per pixel) in N colours at most
+  void run(const u8 *bgra, u32 w, u32 h, u32 colours, u16 *out) {
+    if (colours < 2)
+      colours = 2;
+    if (colours > kHvMaxColours)
+      colours = kHvMaxColours;
+    memset(hist, 0, sizeof hist);
+    for (u32 p = 0; p < w * h; p++) {
+      const u8 *q = bgra + p * 4;
+      hist[(u32)(q[2] >> 3) << 10 | (u32)(q[1] >> 3) << 5 | (q[0] >> 3)]++;
+    }
+    nEntries = 0;
+    for (u32 c = 0; c < 32768; c++)
+      if (hist[c])
+        entries[nEntries++] = (u16)c;
+    nBoxes = 1;
+    boxLo[0] = 0;
+    boxHi[0] = nEntries;
+    while (nBoxes < colours) {
+      u32 best = kHvMaxColours, bestCount = 0;  // the box with the most pixels that can still be split
+      bool any = false;
+      for (u32 b = 0; b < nBoxes; b++) {
+        u32 n = boxCount(b);
+        if (boxHi[b] - boxLo[b] >= 2 && (!any || n > bestCount)) {
+          best = b;
+          bestCount = n;
+          any = true;
+        }
+      }
+      if (!any || !split(best)) {
+        // the biggest one cannot be split (one value on every axis): try the others once
+        bool did = false;
+        for (u32 b = 0; b < nBoxes && !did; b++)
+          if (b != best)
+            did = split(b);
+        if (!did)
+          break;
+      }
+    }
+    for (u32 b = 0; b < nBoxes; b++) {
+      u32 s[3] = { 0, 0, 0 }, n = 0;  // at most 31 x 65536 a sum: 32 bits (no 64-bit division helper on the unit)
+      for (u32 i = boxLo[b]; i < boxHi[b]; i++) {
+        u16 c = entries[i];
+        u32 k = hist[c];
+        for (u32 a = 0; a < 3; a++)
+          s[a] += comp(c, a) * k;
+        n += k;
+        lut[c] = (u8)b;
+      }
+      u32 r = hvDiv(s[0], n), g = hvDiv(s[1], n), bl = hvDiv(s[2], n);
+      pal16[b] = (u16)(0x8000 | r << 10 | g << 5 | bl);
+    }
+    for (u32 p = 0; p < w * h; p++) {
+      const u8 *q = bgra + p * 4;
+      out[p] = pal16[lut[(u32)(q[2] >> 3) << 10 | (u32)(q[1] >> 3) << 5 | (q[0] >> 3)]];
+    }
+  }
+};
+
+// ---- the F54 C05 picture data, as tools/hud_c05.py rle16: [w][h] + the 4-byte reversed run-length stream --------------------
+// rows of 16-bit pixels with neighbouring pairs swapped; a run of 2..128 equal: 0x80 | (n - 1), the pixel; else n - 1 and n pixels
+inline u32 hvRle16(u32 w, u32 h, const u16 *px, u8 *out, u32 cap) {
+  if (w % 4 || w > kHvMaxW || h > kHvMaxH || cap < 8)
+    return 0;
+  u16 row[kHvMaxW];
+  u32 n = 4;
+  out[0] = (u8)(w >> 8), out[1] = (u8)w, out[2] = (u8)(h >> 8), out[3] = (u8)h;
+  for (u32 j = 0; j < h; j++) {
+    for (u32 i = 0; i < w; i++)
+      row[i] = px[j * w + (i ^ 1)];
+    u32 i = 0;
+    while (i < w) {
+      u32 k = 1;
+      while (i + k < w && row[i + k] == row[i] && k < 128)
+        k++;
+      if (k >= 2) {
+        if (n + 3 > cap)
+          return 0;
+        out[n++] = (u8)(0x80 | (k - 1));
+        out[n++] = (u8)(row[i] >> 8);
+        out[n++] = (u8)row[i];
+        i += k;
+        continue;
+      }
+      k = 1;
+      while (i + k < w && k < 128 && (i + k + 1 >= w || row[i + k] != row[i + k + 1]))
+        k++;
+      if (n + 1 + 2 * k > cap)
+        return 0;
+      out[n++] = (u8)(k - 1);
+      for (u32 q = 0; q < k; q++) {
+        out[n++] = (u8)(row[i + q] >> 8);
+        out[n++] = (u8)row[i + q];
+      }
+      i += k;
+    }
+  }
+  while ((n - 4) % 4) {  // pad the stream to whole words, then reverse each word
+    if (n >= cap)
+      return 0;
+    out[n++] = 0;
+  }
+  for (u32 p = 4; p < n; p += 4) {
+    u8 a = out[p], b = out[p + 1];
+    out[p] = out[p + 3];
+    out[p + 1] = out[p + 2];
+    out[p + 2] = b;
+    out[p + 3] = a;
+  }
+  return n;
+}
+
+// ---- the test channel batch for one picture -----------------------------------------------------------------------------------
+struct HvText {
+  char *b;
+  u32 n, cap;
+  bool ok;
+  void str(const char *s) {
+    while (*s)
+      ch(*s++);
+  }
+  void ch(char c) {
+    if (n + 1 < cap)
+      b[n++] = c;
+    else
+      ok = false;
+  }
+  void hex(const u8 *d, u32 k) {
+    static const char kH[] = "0123456789abcdef";
+    for (u32 i = 0; i < k; i++) {
+      ch(kH[d[i] >> 4]);
+      ch(kH[d[i] & 15]);
+    }
+  }
+};
+// "#v2", ack pacing, clear 0x13, the C05 calls, [show frame 3], "#end"; returns the length (0: does not fit)
+inline u32 hvBatch(const u8 *data, u32 n, int x, int y, bool show, char *out, u32 cap) {
+  u32 segs = (n + kHvSeg - 1) / kHvSeg;
+  if (!n || segs > 255)
+    return 0;
+  HvText t = { out, 0, cap, true };
+  t.str("#v2\n#pace ack 300\n220 0013\n");
+  for (u32 k = 0; k < segs; k++) {
+    u32 at = k * kHvSeg, len = n - at < (u32)kHvSeg ? n - at : (u32)kHvSeg;
+    u8 head[10] = { 0x00, 0x13, (u8)((u32)x >> 8), (u8)x, (u8)((u32)y >> 8), (u8)y, 0x83, (u8)(k + 1), (u8)segs, 0 };
+    t.str("c05 ");
+    t.hex(head, 10);
+    t.hex(data + at, len);
+    t.ch('\n');
+  }
+  if (show)
+    t.str("204 000100\n204 001001\n204 001301\n20e 00140013\n");
+  t.str("#end\n");
+  if (!t.ok)
+    return 0;
+  out[t.n] = 0;
+  return t.n;
+}
+static const char kHvRestore[] = "#v2\n#pace ack 300\n204 001300\n204 001000\n204 000101\n#end\n";
+
+// the file side, supplied by pipplayer.cpp (fakes in tests/test_hudvideo.py)
+struct HvIo {
+  bool (*put)(const char *text, u32 n);  // the batch beside the command file, then renamed into place
+  bool (*pending)();                     // the command file still there (not taken yet)
+  bool (*done)();                        // the plugin's done mark after its last batch
+  void (*clearDone)();
+  void (*dump)(const u8 *bgra, u32 n);  // optional: the picture read back (/dev/shmem/hudvideo.bgra), the 1st and every 100th
+};
+
+struct HvConfig {
+  u32 w, h, colours;
+  int x, y;
+  void defaults() {
+    w = 248, h = 116, colours = 8, x = 0, y = 0;
+  }
+  // "[w] [h] [colours] [x] [y]"
+  void parse(const char *s) {
+    long v[5];
+    int k = 0;
+    while (*s && k < 5) {
+      while (*s == ' ' || *s == '\t' || *s == '\n' || *s == '\r')
+        s++;
+      if (!*s)
+        break;
+      bool neg = *s == '-';
+      if (neg)
+        s++;
+      if (*s < '0' || *s > '9')
+        break;
+      long a = 0;
+      while (*s >= '0' && *s <= '9')
+        a = a * 10 + (*s++ - '0');
+      v[k++] = neg ? -a : a;
+    }
+    if (k >= 2 && v[0] >= 4 && v[0] <= kHvMaxW && v[0] % 4 == 0 && v[1] >= 1 && v[1] <= kHvMaxH)
+      w = (u32)v[0], h = (u32)v[1];
+    if (k >= 3 && v[2] >= 2 && v[2] <= kHvMaxColours)
+      colours = (u32)v[2];
+    if (k >= 4 && v[3] >= -32768 && v[3] <= 32767)
+      x = (int)v[3];
+    if (k >= 5 && v[4] >= -32768 && v[4] <= 32767)
+      y = (int)v[4];
+  }
+};
+
+template <class A>
+struct HudVideo {
+  A *api;
+  HvIo io;
+  HvConfig cfg;
+  void *sw;            // the software decoder (h264sw.h; OpenH264): no renderer context, nothing shared with CarPlay's own video
+  u8 *yuv;             // the newest decoded picture, I420 without padding (yw x yh)
+  u32 yw, yh, yuvCap;
+  u16 xmap[kHvMaxW], ymap[kHvMaxH];  // nearest-neighbour columns / rows of the decoded picture for cfg.w x cfg.h
+  u32 mapW, mapH, errors;
+  Sock feed;
+  int feedFd;
+  bool decOpen, busy, fresh, everShown;
+  u32 drawn, dropped, taken;
+  unsigned long long sentAt, startedAt;
+  u8 *pic, *au, *data;
+  u16 *px;
+  char *batch;
+  HvQuant *q;
+  u32 auHave, auWant, lenHave;
+  u8 lenBuf[4];
+
+  bool init(A *a, const HvConfig &c, const HvIo &f) {
+    api = a;
+    cfg = c;
+    io = f;
+    sw = 0;
+    yuv = 0;
+    yw = yh = yuvCap = mapW = mapH = errors = 0;
+    feedFd = -1;
+    decOpen = busy = fresh = everShown = false;
+    drawn = dropped = taken = 0;
+    sentAt = startedAt = 0;
+    auHave = auWant = lenHave = 0;
+    pic = (u8 *)a->malloc_(c.w * c.h * 4);
+    au = (u8 *)a->malloc_(kMaxPayload);
+    data = (u8 *)a->malloc_(kHvDataMax);
+    px = (u16 *)a->malloc_(c.w * c.h * 2);
+    batch = (char *)a->malloc_(kHvBatchMax + 1);
+    q = (HvQuant *)a->malloc_(sizeof(HvQuant));
+    return pic && au && data && px && batch && q;
+  }
+  bool connectFeed(u16 port) {
+    if (!feed.load())
+      return false;
+    feedFd = feed.socket_(kAfInet, kSockStream, 0);
+    if (feedFd < 0)
+      return false;
+    static const u8 kLoop[4] = { 127, 0, 0, 1 };
+    Addr r;
+    r.set(kLoop, port);
+    if (feed.connect_(feedFd, &r, sizeof r) < 0)
+      return false;
+    Tv tv;
+    tv.set(20);
+    feed.setsockopt_(feedFd, kSolSocket, kSoRcvTimeo, &tv.t, sizeof tv.t);
+    startedAt = api->now_us();
+    return true;
+  }
+  // as Player::readUnit: 1 a whole access unit, 0 not yet, -1 the feed ended
+  int readUnit() {
+    if (!auWant) {
+      while (lenHave < 4) {
+        long r = feed.recv_(feedFd, lenBuf + lenHave, 4 - lenHave, 0);
+        if (r == 0)
+          return -1;
+        if (r < 0)
+          return 0;
+        lenHave += (u32)r;
+      }
+      u32 n = get32(lenBuf);
+      lenHave = 0;
+      if (!n || n > kMaxPayload)
+        return -1;
+      auWant = n;
+      auHave = 0;
+    }
+    while (auHave < auWant) {
+      long r = feed.recv_(feedFd, au + auHave, auWant - auHave, 0);
+      if (r == 0)
+        return -1;
+      if (r < 0)
+        return 0;
+      auHave += (u32)r;
+    }
+    return 1;
+  }
+  void logNum(const char *pre, u32 a, const char *mid, u32 b, const char *post) {
+    if (!g_log)
+      return;
+    char m[160], t[24];
+    u32 k = 0;
+    for (const char *s = pre; *s && k + 1 < sizeof m; s++)
+      m[k++] = *s;
+    fmtU(t, "", a);
+    for (const char *s = t; *s && k + 1 < sizeof m; s++)
+      m[k++] = *s;
+    for (const char *s = mid; *s && k + 1 < sizeof m; s++)
+      m[k++] = *s;
+    fmtU(t, "", b);
+    for (const char *s = t; *s && k + 1 < sizeof m; s++)
+      m[k++] = *s;
+    for (const char *s = post; *s && k + 1 < sizeof m; s++)
+      m[k++] = *s;
+    m[k] = 0;
+    g_log(m);
+  }
+  // a decoded picture into yuv (the decoder reuses its buffers at the next access unit)
+  bool keep(const H264Pic &p) {
+    if (p.w < 2 || p.h < 2 || p.w > 4096 || p.h > 4096)
+      return true;  // ignored
+    u32 w = (u32)p.w & ~1u, h = (u32)p.h & ~1u, need = w * h * 3 / 2;
+    if (need > yuvCap) {
+      api->free_(yuv);
+      yuv = (u8 *)api->malloc_(need);
+      yuvCap = yuv ? need : 0;
+      if (!yuv) {
+        if (g_log)
+          g_log("hud video: no memory for the decoded picture");
+        return false;
+      }
+    }
+    yw = w, yh = h;
+    for (u32 y = 0; y < h; y++)
+      memcpy(yuv + y * w, p.y + y * (u32)p.ys, w);
+    u8 *u = yuv + w * h, *v = u + (w / 2) * (h / 2);
+    for (u32 y = 0; y < h / 2; y++) {
+      memcpy(u + y * (w / 2), p.u + y * (u32)p.uvs, w / 2);
+      memcpy(v + y * (w / 2), p.v + y * (u32)p.uvs, w / 2);
+    }
+    return true;
+  }
+  // yuv -> pic (cfg.w x cfg.h BGRA): nearest neighbour when the sizes differ; BT.601 full range (the iPhone's stream: yuvj420p,
+  // smpte170m), in 16.16 fixed point
+  void toBgra() {
+    if (mapW != yw || mapH != yh) {
+      for (u32 x = 0; x < cfg.w; x++)
+        xmap[x] = (u16)hvDiv(x * yw + yw / 2, cfg.w);
+      for (u32 y = 0; y < cfg.h; y++)
+        ymap[y] = (u16)hvDiv(y * yh + yh / 2, cfg.h);
+      mapW = yw, mapH = yh;
+    }
+    const u8 *Y = yuv, *U = yuv + yw * yh, *V = U + (yw / 2) * (yh / 2);
+    for (u32 y = 0; y < cfg.h; y++) {
+      u32 sy = ymap[y] < yh ? ymap[y] : yh - 1;
+      u8 *o = pic + y * cfg.w * 4;
+      for (u32 x = 0; x < cfg.w; x++, o += 4) {
+        u32 sx = xmap[x] < yw ? xmap[x] : yw - 1;
+        int c = Y[sy * yw + sx], d = U[(sy / 2) * (yw / 2) + sx / 2] - 128, e = V[(sy / 2) * (yw / 2) + sx / 2] - 128;
+        int r = c + ((91881 * e) >> 16), g = c - ((22554 * d + 46802 * e) >> 16), b = c + ((116130 * d) >> 16);
+        o[0] = (u8)(b < 0 ? 0 : b > 255 ? 255 : b);
+        o[1] = (u8)(g < 0 ? 0 : g > 255 ? 255 : g);
+        o[2] = (u8)(r < 0 ? 0 : r > 255 ? 255 : r);
+        o[3] = 255;
+      }
+    }
+  }
+  // the newest picture -> one batch; false if it could not be coded (too big even in fewer colours)
+  bool send() {
+    if (!yw || !yh)
+      return false;
+    toBgra();
+    if (io.dump && (drawn == 0 || drawn % 100 == 0))
+      io.dump(pic, cfg.w * cfg.h * 4);
+    u32 colours = cfg.colours, n = 0, len = 0;
+    bool show = !everShown || drawn % 30 == 29;
+    for (;;) {
+      q->run(pic, cfg.w, cfg.h, colours, px);
+      n = hvRle16(cfg.w, cfg.h, px, data, kHvDataMax);
+      len = n ? hvBatch(data, n, cfg.x, cfg.y, show, batch, kHvBatchMax) : 0;
+      if (len || colours <= 2)
+        break;
+      colours = colours > 4 ? colours - 2 : 2;  // too big for one batch: fewer colours
+    }
+    if (!len) {
+      if (g_log)
+        g_log("hud video: a picture too big for one batch even in 2 colours: dropped");
+      return false;
+    }
+    if (!io.put(batch, len)) {
+      if (g_log)
+        g_log("hud video: the batch could not be written");
+      return false;
+    }
+    everShown = everShown || show;
+    busy = true;
+    sentAt = api->now_us();
+    if (drawn < 5 || drawn % 50 == 0)
+      logNum("hud video: picture sent, ", n, " bytes coded, colours ", q->nBoxes, "");
+    return true;
+  }
+  // one turn; false = the session ends
+  bool step() {
+    int r = readUnit();
+    if (r < 0)
+      return false;
+    if (r > 0) {
+      u32 n = auWant;
+      auWant = 0;
+      if (!sw) {
+        sw = h264swOpen();
+        if (!sw) {
+          if (g_log)
+            g_log("hud video: the software decoder could not be made");
+          return false;
+        }
+        decOpen = true;
+        if (g_log)
+          g_log("hud video: software decoder ready (OpenH264)");
+      }
+      H264Pic p;
+      int k = h264swDecode(sw, au, n, &p);
+      if (k < 0 && errors++ < 5 && g_log)
+        g_log("hud video: a decode error (concealed)");
+      if (k > 0 && !keep(p))
+        return false;
+      if (k <= 0)
+        k = 0;
+      r = k;
+    }
+    if (r > 0) {
+      if (fresh)
+        dropped++;  // the one before was never drawn: the plugin is still busy
+      fresh = true;
+      if (!taken++)
+        logNum("hud video: first picture decoded on the unit, ", yw, " x ", yh, "");
+    }
+    unsigned long long now = api->now_us();
+    if (busy) {
+      if (!io.pending() && io.done()) {
+        io.clearDone();
+        busy = false;
+        drawn++;
+        if (drawn <= 5 || drawn % 50 == 0)
+          logNum("hud video: picture ", drawn, " drawn in ms ", (u32)(now - sentAt) / 1000u, "");
+      } else if (now - sentAt > 30000000ull) {
+        if (g_log)
+          g_log(io.pending() ? "hud video: the plugin has not taken the batch in 30 s (CarPlay directions in HUD off?)"
+                             : "hud video: no done mark 30 s after the batch was taken: going on");
+        if (!io.pending())
+          busy = false;
+        sentAt = now;
+      }
+    }
+    if (!busy && fresh) {
+      fresh = false;
+      io.clearDone();
+      send();
+    }
+    return true;
+  }
+  void stop() {
+    if (sw)
+      h264swClose(sw);
+    sw = 0;
+    api->free_(yuv);
+    yuv = 0;
+    if (feedFd >= 0)
+      close(feedFd);
+    feedFd = -1;
+    if (everShown) {  // frame 1 back (the guidance), once the plugin has drawn the last picture
+      unsigned long long until = api->now_us() + 15000000ull;
+      while ((io.pending() || (busy && !io.done())) && api->now_us() < until)
+        api->sleep_ms(50);
+      if (!io.pending()) {
+        io.clearDone();
+        io.put(kHvRestore, sizeof kHvRestore - 1);
+      }
+    }
+    logNum("hud video: ended, ", drawn, " pictures drawn, ", dropped, " dropped while the plugin was busy");
+    api->free_(pic);
+    api->free_(au);
+    api->free_(data);
+    api->free_(px);
+    api->free_(batch);
+    api->free_(q);
+    pic = au = data = 0;
+    px = 0;
+    batch = 0;
+    q = 0;
+  }
+};
+
+}  // namespace pip

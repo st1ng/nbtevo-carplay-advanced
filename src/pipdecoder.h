@@ -110,11 +110,27 @@ struct Decoder {
   unsigned long long firstInput, lastSample;
   u8 *previous, *fitted;
   char name[48], group[64], endpointName[96], windowId[24];
+  // the read-back's size: 522 x 313 packed into the G30's 620 x 313 content, or (plainSize, the F54 HUD video) any size as plain
+  // BGRA rows, w * h * 4 bytes
+  u32 capW, capH;
+  bool plain;
+  int lastGeo[9];  // the output window's geometry last logged (plain)
 
   void init(A *a) {
     memset(this, 0, sizeof *this);
     api = a;
     endpoint = -1;
+    capW = kClusterFitW;
+    capH = kClusterH;
+  }
+  // before open(): read back w x h (w * 4 a row, no padding) instead of the G30's picture
+  void plainSize(u32 w, u32 h) {
+    capW = w;
+    capH = h;
+    plain = true;
+  }
+  u32 outBytes() const {
+    return plain ? capW * capH * 4 : (u32)kContentBytes;
   }
   bool okRc(int rc, const char *stage) {
     if (rc < 0 && g_log) {
@@ -178,7 +194,7 @@ struct Decoder {
     if (!okRc(api->screen_get_window_property_pv(parent, kScRenderBuffers, &anchor), "anchor") || !anchor ||
         !okRc(api->screen_post_window(parent, anchor, 1, rect, 0), "anchor post"))
       return false;
-    int cap[2] = { kClusterFitW, kClusterH };
+    int cap[2] = { (int)capW, (int)capH };
     usage = 14;  // read | write | native: a server-side read-back
     if (!okRc(api->screen_create_pixmap(&pixmap, screen), "pixmap") ||
         !okRc(api->screen_set_pixmap_property_iv(pixmap, kScFormat, &format), "capture format") ||
@@ -193,9 +209,10 @@ struct Decoder {
     if (!okRc(api->screen_get_buffer_property_iv(buffer, kScBufferSize, size), "capture geometry") ||
         !okRc(api->screen_get_buffer_property_iv(buffer, kScFormat, &fmt), "capture format back"))
       return false;
-    if (size[0] != kClusterFitW || size[1] != kClusterH || fmt != 8 || stride < kClusterFitW * 4 || stride > 65536) {
+    if (size[0] != (int)capW || size[1] != (int)capH || fmt != 8 || stride < (int)capW * 4 || stride > 65536) {
       if (g_log)
-        g_log("pip: decoder: the capture pixmap is not 522 x 313 RGBA");
+        g_log(plain ? "pip: decoder: the capture pixmap is not the asked size in RGBA"
+                    : "pip: decoder: the capture pixmap is not 522 x 313 RGBA");
       return false;
     }
     return true;
@@ -296,8 +313,8 @@ struct Decoder {
     group[gl] = 0;
     fmtU(endpointName, "/dev/name/local/kombi_hw_", pid);
     fmtU(windowId, "", 50000ul + (pid - (pid / 10000) * 10000));
-    previous = (u8 *)api->malloc_(kContentBytes);
-    fitted = (u8 *)api->malloc_(kContentBytes);
+    previous = (u8 *)api->malloc_(outBytes());
+    fitted = (u8 *)api->malloc_(outBytes());
     if (!previous || !fitted || !makeScreen())
       return false;
     conn = api->mmr_connect(0);
@@ -379,6 +396,27 @@ struct Decoder {
       firstInput = ts;
     return 0;
   }
+  void logGeometry(const char *head, const int *g) {
+    if (!g_log)
+      return;
+    g_log(head);
+    const char *names[5] = { "pip: decoder: window buffer ", "pip: decoder: window source position ", "pip: decoder: window source size ",
+                             "pip: decoder: window size ", "pip: decoder: window format " };
+    for (int i = 0; i < 5; i++) {
+      char m[96], t[24];
+      fmtU(m, names[i], (unsigned long)(unsigned)g[2 * i]);
+      if (i < 4) {
+        fmtU(t, " x ", (unsigned long)(unsigned)g[2 * i + 1]);
+        u32 k = 0, j = 0;
+        while (m[k])
+          k++;
+        while (t[j] && k + 1 < sizeof m)
+          m[k++] = t[j++];
+        m[k] = 0;
+      }
+      g_log(m);
+    }
+  }
   // a read-back if one is due: 1 a new 620 x 313 picture in out, 0 none, -1 failed
   int poll(u8 *out) {
     if (!opened)
@@ -402,22 +440,31 @@ struct Decoder {
       return -1;
     }
     int alloc[2] = { 0, 0 }, origin[2] = { 0, 0 }, source[2] = { 0, 0 }, size[2] = { 0, 0 }, format = 0;
-    if (api->screen_get_window_property_iv(window, kScBufferSize, alloc) ||
-        api->screen_get_window_property_iv(window, kScSourcePosition, origin) ||
-        api->screen_get_window_property_iv(window, kScSourceSize, source) ||
-        api->screen_get_window_property_iv(window, kScSize, size) ||
-        api->screen_get_window_property_iv(window, kScFormat, &format) || source[0] != kSrcW || source[1] != kSrcH ||
-        size[0] != kSrcW || size[1] != kSrcH || alloc[0] < source[0] || alloc[1] < source[1] || origin[0] < 0 || origin[1] < 0 ||
-        origin[0] > alloc[0] - source[0] || origin[1] > alloc[1] - source[1] || (format != 12 && format != 8)) {
+    bool got = !api->screen_get_window_property_iv(window, kScBufferSize, alloc) &&
+               !api->screen_get_window_property_iv(window, kScSourcePosition, origin) &&
+               !api->screen_get_window_property_iv(window, kScSourceSize, source) &&
+               !api->screen_get_window_property_iv(window, kScSize, size) &&
+               !api->screen_get_window_property_iv(window, kScFormat, &format);
+    // the G30's: exactly the 800 x 480 the URL asked for, RGBA / RGBX. The HUD video (plain) reads back whatever the renderer made
+    // (car 2026-12-02, a 248 x 116 stream: buffer 384 x 224, source 896 x 576, size 800 x 480, format 12, and the first read-back
+    // worked): its geometry is only logged when it changes
+    bool fits = plain || (source[0] == kSrcW && source[1] == kSrcH && size[0] == kSrcW && size[1] == kSrcH &&
+                          (format == 12 || format == 8) && alloc[0] >= source[0] && alloc[1] >= source[1] && origin[0] >= 0 &&
+                          origin[1] >= 0 && origin[0] <= alloc[0] - source[0] && origin[1] <= alloc[1] - source[1]);
+    int geo[9] = { alloc[0], alloc[1], origin[0], origin[1], source[0], source[1], size[0], size[1], format };
+    if (got && plain && memcmp(geo, lastGeo, sizeof geo)) {
+      memcpy(lastGeo, geo, sizeof geo);
+      logGeometry("pip: decoder: the output window (HUD video: read back as it is)", geo);
+    }
+    if (!got || !fits) {
       if (!havePicture && now - firstInput < 5000000)
         return 0;
-      if (g_log)
-        g_log("pip: decoder: the output window has another geometry or format");
+      logGeometry("pip: decoder: the output window has another geometry or format", geo);
       failed = true;
       return -1;
     }
-    for (u32 y = 0; y < (u32)kClusterH; y++)  // a marker: did the read-back write?
-      memset((u8 *)pixels + y * (u32)stride, 0xa5, kClusterFitW * 4);
+    for (u32 y = 0; y < capH; y++)  // a marker: did the read-back write?
+      memset((u8 *)pixels + y * (u32)stride, 0xa5, capW * 4);
     if (api->read_picture(window, buffer)) {
       if (!havePicture && now - firstInput < 5000000)
         return 0;
@@ -427,8 +474,8 @@ struct Decoder {
       return -1;
     }
     bool written = false;
-    for (u32 y = 0; y < (u32)kClusterH && !written; y++)
-      for (u32 x = 0; x < (u32)kClusterFitW * 4; x++)
+    for (u32 y = 0; y < capH && !written; y++)
+      for (u32 x = 0; x < capW * 4; x++)
         if (((u8 *)pixels)[y * (u32)stride + x] != 0xa5) {
           written = true;
           break;
@@ -441,14 +488,17 @@ struct Decoder {
       failed = true;
       return -1;
     }
-    if (!packScaled((const u8 *)pixels, kClusterFitW, kClusterH, (u32)stride, fitted))
+    if (plain) {
+      for (u32 y = 0; y < capH; y++)
+        memcpy(fitted + y * capW * 4, (const u8 *)pixels + y * (u32)stride, capW * 4);
+    } else if (!packScaled((const u8 *)pixels, kClusterFitW, kClusterH, (u32)stride, fitted))
       return -1;
     lastSample = api->now_us();
     snapshots++;
-    if (havePicture && !memcmp(previous, fitted, kContentBytes))
+    if (havePicture && !memcmp(previous, fitted, outBytes()))
       return 0;
-    memcpy(previous, fitted, kContentBytes);
-    memcpy(out, fitted, kContentBytes);
+    memcpy(previous, fitted, outBytes());
+    memcpy(out, fitted, outBytes());
     havePicture = true;
     return 1;
   }
@@ -490,8 +540,8 @@ struct Capture {
     dec = d;
     stopping = failed = pending = started = false;
     mutex = api->mutex_new();
-    work = (u8 *)api->malloc_(kContentBytes);
-    latest = (u8 *)api->malloc_(kContentBytes);
+    work = (u8 *)api->malloc_(dec->outBytes());
+    latest = (u8 *)api->malloc_(dec->outBytes());
     if (!mutex || !work || !latest || !api->thread_start(entry, this))
       return false;
     started = true;
@@ -505,7 +555,7 @@ struct Capture {
       return 0;
     int r = failed ? -1 : 0;
     if (!failed && pending) {
-      memcpy(out, latest, kContentBytes);
+      memcpy(out, latest, dec->outBytes());
       pending = false;
       r = 1;
     }

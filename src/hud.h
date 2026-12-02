@@ -1889,14 +1889,16 @@ void runCmds() {
   if (n < 0)
     n = 0;
   b[n] = 0;
-  if (startsWith(b, "#v2")) {
+  // an empty file is one being written (opened by cat, nothing in it yet): taken on a later poll, as a #v2 batch without its #end
+  // (car 2026-12-02: taken as finished, it was deleted unread and whole batches of a picture were lost)
+  if (n < 3 || startsWith(b, "#v2")) {
     long e = n;
     while (e > 0 && (b[e - 1] == '\n' || b[e - 1] == '\r' || b[e - 1] == ' '))
       e--;
     if (e < 4 || !startsWith(b + e - 4, "#end") || (e > 4 && b[e - 5] != '\n')) {
       if (++g_cmdWait < 40)
         return;  // not complete yet: taken on a later poll
-      logf1("CarPlayMenu: HUD: test channel: a #v2 batch without its #end line (%u bytes), dropped", (u32)n);
+      logf1("CarPlayMenu: HUD: test channel: a batch without its #end line (%u bytes), dropped", (u32)n);
       g_cmdWait = 0;
       unlink(kCmd);
       return;
@@ -2002,6 +2004,15 @@ void runCmds() {
       g_log(m);
   } else
     logf1("CarPlayMenu: HUD: test channel ran %u calls", ran);
+  // done: "<calls> <answered> <timed out> <ms>" for a writer that sends the next batch only after this one (the HUD video player)
+  int df = open(HUD_CMD_FILE ".done", 0x301 /* O_WRONLY|O_CREAT|O_TRUNC */, 0666);
+  if (df >= 0) {
+    char m[64];
+    int k = snprintf(m, sizeof m, "%u %u %u %u\n", ran, answered, timeouts, nowMs() - pt);
+    if (k > 0)
+      write(df, m, (u32)k);
+    close(df);
+  }
 }
 
 // The installer's choice (carplaymenu/cluster: most / kombi / both). "kombi": librghook-kombi.so sends the directions to the Ethernet

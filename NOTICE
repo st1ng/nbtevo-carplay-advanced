@@ -18,6 +18,10 @@ Separately licensed parts
   src/probe.cpp use it.
   Required Notice: Copyright (c) 2026 nanaisu - NBT-AAD (https://github.com/Sq00ky/Supra-iDrive6-Android-Auto)
 
+* third_party/openh264/ is the H.264 decoder of Cisco's OpenH264 v2.4.1, unchanged (only the decoder's sources kept; see its
+  README.md), built into plugin/libcppip.so for the HUD video. BSD-2-Clause licence (third_party/openh264/LICENSE):
+  Copyright (c) 2013, Cisco Systems. All rights reserved. src/h264/ (stand-in headers and thread stubs) and src/h264sw.* are ours.
+
 Not included, not affiliated
 ----------------------------
 * This project is not affiliated with, endorsed by or sponsored by BMW AG, Apple, Harman or any other company named here. BMW, MINI,

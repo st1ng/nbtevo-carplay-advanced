@@ -103,6 +103,7 @@ static struct as_cf g_cf;
 static volatile int g_as_state; /* 0 not read, 1 off, 2 on */
 static int g_as_w = 640, g_as_h = 480, g_as_ext, g_as_main_type = 1, g_as_refuse, g_as_keep_mb = 4, g_as_lines;
 static int g_as_pip;  /* switch file pip: a taken stream 111 also feeds the G30 PiP player (libcppip.so) */
+static int g_as_hudvideo; /* switch file hud_video: the same player draws the stream on the F54 HUD (hudvideo.h) */
 static int g_as_show; /* seventh number: 0 nothing, 1 showUI + forceKeyFrame, 2 also initialURL in the display entry */
 static char g_as_url[160] = AS_MAP_URL;
 static u32 g_as_t0;
@@ -222,6 +223,7 @@ static int as_on(void) {
     if (k >= 5)
       g_as_refuse = v[4] >= 0 && v[4] <= 2 ? v[4] : 0;
     g_as_pip = flag_set("pip");
+    g_as_hudvideo = flag_set("hud_video");
     if (k >= 6 && v[5] >= 1 && v[5] <= 32)
       g_as_keep_mb = v[5];
     g_as_show = k >= 7 ? (v[6] <= 2 ? v[6] : 0) : g_as_refuse == 2;
@@ -769,7 +771,10 @@ struct as_plain {
   u8 *au;   /* the access unit being collected for it */
   u32 aun;
   u32 fed;
+  u32 filen; /* bytes in cluster.h264 since its keyframe (AS_PLAIN_CAP) */
 };
+/* cluster.h264 lives in RAM and the iPhone sends few keyframes: past this the file waits for the next one (the feed goes on) */
+#define AS_PLAIN_CAP (16u << 20)
 /* the access unit to the player: u32 big-endian length, then the bytes; a failed send ends the feed (never the stream) */
 static void as_feed_send(struct as_plain *st) {
   if (st->feed < 0 || !st->aun)
@@ -797,8 +802,12 @@ static void as_au_add(struct as_plain *st, const u8 *d, u32 n) {
   }
 }
 static void as_plain_write(struct as_plain *st, const u8 *d, u32 n) {
-  if (st->fd >= 0 && n)
+  if (st->fd >= 0 && n && st->filen + n <= AS_PLAIN_CAP) {
     write(st->fd, d, n);
+    st->filen += n;
+    if (st->filen + AS_MSG_MAX > AS_PLAIN_CAP && st->filen - n + AS_MSG_MAX <= AS_PLAIN_CAP)
+      as_log("stream 111: cluster.h264 near its 16 MB cap: the file waits for the next keyframe (the player's feed goes on)");
+  }
   if (st->feed >= 0 && n)
     as_au_add(st, d, n);
 }
@@ -873,6 +882,7 @@ static int as_nal_key(const struct as_plain *st, u8 h) {
   return st->hevc ? (h >> 1 & 0x3f) >= 16 && (h >> 1 & 0x3f) <= 23 : (h & 0x1f) == 5;
 }
 /* a decrypted picture: Annex-B or 4-byte big-endian NAL lengths; a keyframe starts the file again */
+static int as_pip_start(void); /* below: the player process and its feed */
 static void as_plain_frame(struct as_plain *st, const u8 *f, u32 n) {
   int annexb = n >= 4 && !f[0] && !f[1] && !f[2] && f[3] == 1, key = 0;
   if (annexb) {
@@ -895,9 +905,18 @@ static void as_plain_frame(struct as_plain *st, const u8 *f, u32 n) {
   if (key) {
     st->keys++;
     g_as_keys_seen++;
+    /* the player gone (it failed, or it was replaced on the unit): a new one from this keyframe, at most every 10 s (a start waits
+       up to 5 s for it to connect). showUI's forceKeyFrame after every main-screen set-up brings such a keyframe */
+    static u32 lastStart;
+    if (st->feed < 0 && st->au && (g_as_pip || g_as_hudvideo) && (!lastStart || now_ms() - lastStart >= 10000)) {
+      lastStart = now_ms() | 1;
+      as_log("pip: no player: starting one at this keyframe");
+      st->feed = as_pip_start();
+    }
     if (st->fd >= 0)
       close(st->fd);
     st->fd = open("/dev/shmem/cluster.h264", 0x301 /* O_WRONLY|O_CREAT|O_TRUNC */, 0644);
+    st->filen = 0;
     as_plain_write(st, st->cfg, st->cfgn);
   } else if (st->fd < 0)
     return; /* nothing to decode from before the first keyframe */
@@ -1038,7 +1057,7 @@ static void *as_take_thread(void *arg) {
   st.acc = (u8 *)malloc(AS_MSG_MAX);
   if (!st.acc)
     as_log("stream 111: no memory for decryption: raw bytes only");
-  else if (g_as_pip) {
+  else if (g_as_pip || g_as_hudvideo) {
     st.au = (u8 *)malloc(AS_MSG_MAX);
     st.feed = st.au ? as_pip_start() : -1;
   }

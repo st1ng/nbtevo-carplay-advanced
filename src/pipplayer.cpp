@@ -13,11 +13,15 @@
 extern "C" {
 char *getenv(const char *);
 int open(const char *, int, ...);
+long read(int, void *, unsigned long);
 long write(int, const void *, unsigned long);
+int rename(const char *, const char *);
+int unlink(const char *);
 void _exit(int);
 }
 #include "pipapi.h"
 #include "pipplayer.h"
+#include "hudvideo.h"
 
 extern "C" {
 __attribute__((visibility("hidden"))) void __aeabi_memcpy8(void *d, const void *s, __SIZE_TYPE__ n) {
@@ -70,8 +74,79 @@ bool switchOn(const char *name) {
   }
   return false;
 }
+// the switch file's text (first 63 bytes), "" if none
+void switchText(const char *name, char *out, unsigned cap) {
+  static const char *const kDirs[2] = { "/var/opt/hmi/data/rw/carplaymenu/", "/fs/sda1/opt/hmi/data/ID5/carplaymenu/" };
+  out[0] = 0;
+  for (int i = 0; i < 2; i++) {
+    char p[128];
+    unsigned k = 0;
+    for (const char *s = kDirs[i]; *s && k + 1 < sizeof p; s++)
+      p[k++] = *s;
+    for (const char *s = name; *s && k + 1 < sizeof p; s++)
+      p[k++] = *s;
+    p[k] = 0;
+    int fd = open(p, 0);
+    if (fd < 0)
+      continue;
+    long n = read(fd, out, cap - 1);
+    close(fd);
+    out[n > 0 ? n : 0] = 0;
+    return;
+  }
+}
+// the HUD video's side of the plugin's test channel (hud.h runCmds): the batch beside the command file, then renamed into place (the
+// plugin never sees it half written); the plugin deletes the command file when it takes a batch and writes <file>.done after it
+const char kHvCmd[] = "/dev/shmem/carplaymenu-hudcmd", kHvTmp[] = "/dev/shmem/carplaymenu-hudcmd.hv", kHvDone[] = "/dev/shmem/carplaymenu-hudcmd.done";
+bool exists(const char *p) {
+  int fd = open(p, 0);
+  if (fd < 0)
+    return false;
+  close(fd);
+  return true;
+}
+bool writeAll(const char *path, const char *text, unsigned n) {
+  int fd = open(path, 0x301 /* O_WRONLY | O_CREAT | O_TRUNC */, 0666);
+  if (fd < 0)
+    return false;
+  unsigned at = 0;
+  while (at < n) {
+    long w = write(fd, text + at, n - at);
+    if (w <= 0)
+      break;
+    at += (unsigned)w;
+  }
+  close(fd);
+  return at == n;
+}
+// rename() into place; /dev/shmem on the unit refuses it (car 2026-12-02: the .hv file stayed; the shell's mv copies): then straight
+// into the command file, which the plugin takes only once its "#end" line is there (hud.h runCmds)
+bool hvPut(const char *text, unsigned n) {
+  static bool direct = false;
+  if (!direct) {
+    if (writeAll(kHvTmp, text, n) && rename(kHvTmp, kHvCmd) == 0)
+      return true;
+    unlink(kHvTmp);
+    direct = true;
+    logLine("hud video: rename in /dev/shmem refused: batches go straight into the command file");
+  }
+  return writeAll(kHvCmd, text, n);
+}
+void hvDump(const unsigned char *bgra, unsigned n) {
+  writeAll("/dev/shmem/hudvideo.bgra", (const char *)bgra, n);
+}
+bool hvPending() {
+  return exists(kHvCmd);
+}
+bool hvDone() {
+  return exists(kHvDone);
+}
+void hvClearDone() {
+  unlink(kHvDone);
+}
 pip::UnitApi g_api;
 pip::Player<pip::UnitApi> g_player;
+pip::HudVideo<pip::UnitApi> g_hud;
 }  // namespace
 
 __attribute__((constructor)) void cpPip() {
@@ -82,6 +157,41 @@ __attribute__((constructor)) void cpPip() {
   unsigned p = 0;
   for (const char *s = port; *s >= '0' && *s <= '9'; s++)
     p = p * 10 + (unsigned)(*s - '0');
+  if (switchOn("hud_video") && p && p <= 65535) {  // the F54 HUD video (hudvideo.h) instead of the G30 PiP
+    memset(&g_api, 0, sizeof g_api);
+    if (!g_api.load())
+      _exit(0);
+    pip::HvConfig hc;
+    hc.defaults();
+    char s[64];
+    switchText("hud_video", s, sizeof s);
+    hc.parse(s);
+    pip::HvIo io = { hvPut, hvPending, hvDone, hvClearDone, hvDump };
+    char m[96];
+    unsigned k = 0;
+    const char *head = "hud video: started, picture ";
+    for (const char *t = head; *t; t++)
+      m[k++] = *t;
+    char num[24];
+    const unsigned long vals[3] = { hc.w, hc.h, hc.colours };
+    const char *sep[3] = { "x", ", colours ", "" };
+    for (int i = 0; i < 3; i++) {
+      pip::fmtU(num, "", vals[i]);
+      for (const char *t = num; *t && k + 1 < sizeof m; t++)
+        m[k++] = *t;
+      for (const char *t = sep[i]; *t && k + 1 < sizeof m; t++)
+        m[k++] = *t;
+    }
+    m[k] = 0;
+    logLine(m);
+    if (!g_hud.init(&g_api, hc, io) || !g_hud.connectFeed((unsigned short)p))
+      logLine("hud video: no feed from the probe");
+    else
+      while (g_hud.step()) {
+      }
+    g_hud.stop();
+    _exit(0);
+  }
   if (!switchOn("pip") || !p || p > 65535) {
     logLine("pip: switch pip off or no feed port: not started");
     _exit(0);

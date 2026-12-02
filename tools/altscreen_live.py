@@ -55,7 +55,9 @@ def fit(path, box):
 
 
 def hud_args(a):
-    ns = argparse.Namespace(handle=None, f54=True, fmt=None, seg=a.seg, xy='0,0', colours=a.colours, alpha=0, order='abgr',
+    # x / y are signed 16-bit on the HUD (car 2026-12-02: x = -158 puts the picture at the left edge of the whole HUD)
+    xy = ','.join(str(int(v) & 0xFFFF) for v in a.xy.split(','))
+    ns = argparse.Namespace(handle=None, f54=True, fmt=None, seg=a.seg, xy=xy, colours=a.colours, alpha=0, order='abgr',
                             inst=0, tx=None, clear=True, visible=True, gap=0, pace=a.pace)
     hud.defaults(ns)
     return ns
@@ -65,6 +67,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--every', type=float, default=5.0)
     ap.add_argument('--size', type=hud.wh, default=(152, 116))
+    ap.add_argument('--xy', default='0,0', help='picture position, signed: "-158,0" with --size 408x120 fills the F54 HUD')
     ap.add_argument('--colours', type=int, default=16)
     ap.add_argument('--count', type=int, default=0)
     ap.add_argument('--seg', type=int, help='data bytes a call (default 118: the older plugin cuts calls at 128 bytes; '
