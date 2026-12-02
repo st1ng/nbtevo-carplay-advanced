@@ -8,7 +8,23 @@
  * what the iPhone asks for. It does not take the second stream: a SETUP for type 111 still goes to the stock code, which refuses it.
  *
  * Switch file alt_screen in the plugin's settings folder: "[width] [height] [extendedFeatures 0|1|2] [main type 0|1]
- * [stream 111: 0 to the stock code, 1 refused, 2 taken] [MB kept of a taken stream, 1..32, default 4]"
+ * [stream 111: 0 to the stock code, 1 refused, 2 taken] [MB kept of a taken stream, 1..32, default 4] [show 0|1|2]"
+ * Seventh number, show (default 1 when the fifth number is 2, else 0): 1 asks the iPhone to draw its cluster map on the
+ * alternate display, as LIVI's receiver does (native/crates/livi-cp stack/events.rs activate_cluster_stream): once stream 111
+ * is taken AND the main screen 110 is set up in the same session (either order), a thread of ours waits 0.5 s and sends on the
+ * event channel
+ *   {type: "showUI", params: {uuid: <the alternate display's uuid>, url: <url>}}, then {type: "forceKeyFrame", params: {uuid}}
+ * through the library's own AirPlayReceiverSessionSendCommand(session, request, completion, context) (car 1703 copy: RequestUI
+ * builds {type requestUI, params {url}} and calls it so; ForceKeyFrame(session, completion, context) sends {type forceKeyFrame}
+ * without a uuid, so it is not used). showUI not ready yet (-6709 / -6735, below): both again 1 s later, for up to 10 s; another
+ * failed send or no new keyframe on stream 111 within 3 s: a try, both again (1 s later after a failure); three tries at most.
+ * Not from the SETUP hook: SendCommand returns kStateErr (-6709) until AirPlayReceiverSessionStart has run, kUnsupportedErr
+ * (-6735) without the event connection, and otherwise waits (dispatch_sync_f) on the session's
+ * "AirPlayReceiverSessionEventQueue", which would hold the RTSP queue with its SETUP response unsent; never from a completion
+ * (that runs on the event queue itself: a deadlock). The thread holds a CFRetain on the session while it runs (as SendCommand
+ * itself does while a command is pending), at most ~20 s, and stops at a TEARDOWN of the session or of stream 110 / 111.
+ * 2: the same, and initialURL (the URL) in the alternate display's entry. 0: neither. URL: the first word of the switch file
+ * alt_screen_url, else maps:/car/instrumentcluster/map (LIVI's CLUSTER_MAP_URL).
  * Stream 111 taken (fifth number 2): the SETUP is answered with our own TCP port ({streams: [{type 111, dataPort}]}); a thread
  * of ours accepts the iPhone's connection and keeps the first MB it sends (sixth number, default 4) in /dev/shmem/altscreen.raw (as it comes, still
  * encrypted), and the stream's key, derived like the stock code's for 110 (PairingSessionDeriveKey, "DataStream-Salt<id>",
@@ -45,6 +61,7 @@
 #define AS_TYPE_MAIN 110
 #define AS_TYPE_ALT  111
 #define AS_UUID      "4c50a7e2-91d3-4f0b-8e6a-2b7d5c19f304" /* made up for this probe */
+#define AS_MAP_URL   "maps:/car/instrumentcluster/map"      /* LIVI's CLUSTER_MAP_URL */
 
 typedef void *(*as_prop_fn)(void *, u32, void *, void *, int *);
 typedef void *(*as_info_fn)(void *, void *, void *, int *);
@@ -85,7 +102,9 @@ struct as_cf {
 static struct as_cf g_cf;
 static volatile int g_as_state; /* 0 not read, 1 off, 2 on */
 static int g_as_w = 640, g_as_h = 480, g_as_ext, g_as_main_type = 1, g_as_refuse, g_as_keep_mb = 4, g_as_lines;
-static int g_as_pip; /* switch file pip: a taken stream 111 also feeds the G30 PiP player (libcppip.so) */
+static int g_as_pip;  /* switch file pip: a taken stream 111 also feeds the G30 PiP player (libcppip.so) */
+static int g_as_show; /* seventh number: 0 nothing, 1 showUI + forceKeyFrame, 2 also initialURL in the display entry */
+static char g_as_url[160] = AS_MAP_URL;
 static u32 g_as_t0;
 static int g_as_t0_set;
 
@@ -160,14 +179,38 @@ static int as_cf_load(void) {
   return 1;
 }
 
+/* the switch file alt_screen_url: its first word (printable, no spaces) into g_as_url; absent or empty: the default stays */
+static void as_read_url(void) {
+  static const char *const dirs[2] = { "/var/opt/hmi/data/rw/carplaymenu/", "/fs/sda1/opt/hmi/data/ID5/carplaymenu/" };
+  for (int i = 0; i < 2; i++) {
+    char p[128], b[sizeof g_as_url];
+    snprintf(p, sizeof p, "%salt_screen_url", dirs[i]);
+    int fd = open(p, 0);
+    if (fd < 0)
+      continue;
+    long n = read(fd, b, sizeof b - 1);
+    close(fd);
+    long a = 0, e;
+    while (a < n && (b[a] == ' ' || b[a] == '\t' || b[a] == '\r' || b[a] == '\n'))
+      a++;
+    for (e = a; e < n && b[e] > ' ' && b[e] < 127;)
+      e++;
+    if (e > a) {
+      memcpy(g_as_url, b + a, (unsigned long)(e - a));
+      g_as_url[e - a] = 0;
+    }
+    return;
+  }
+}
+
 /* the switch, once: 1 off, 2 on */
 static int as_on(void) {
   if (g_as_state)
     return g_as_state == 2;
   int st = 1;
   if (flag_set("alt_screen")) {
-    int v[6];
-    int k = switch_numsn("alt_screen", v, 6);
+    int v[7];
+    int k = switch_numsn("alt_screen", v, 7);
     if (k >= 2 && v[0] >= 64 && v[0] <= 3840 && v[1] >= 64 && v[1] <= 2160) {
       g_as_w = v[0];
       g_as_h = v[1];
@@ -181,12 +224,17 @@ static int as_on(void) {
     g_as_pip = flag_set("pip");
     if (k >= 6 && v[5] >= 1 && v[5] <= 32)
       g_as_keep_mb = v[5];
+    g_as_show = k >= 7 ? (v[6] <= 2 ? v[6] : 0) : g_as_refuse == 2;
+    if (g_as_show)
+      as_read_url();
     if (as_cf_load())
       st = 2;
-    char b[128];
-    snprintf(b, sizeof b,
-             "altscreen: probe %s: alternate display %dx%d, extendedFeatures %d, main type %d, stream 111 %d, keep %d MB",
-             st == 2 ? "on" : "off", g_as_w, g_as_h, g_as_ext, g_as_main_type, g_as_refuse, g_as_keep_mb);
+    char b[320];
+    snprintf(
+        b, sizeof b,
+        "altscreen: probe %s: alternate display %dx%d, extendedFeatures %d, main type %d, stream 111 %d, keep %d MB, show %d%s%s",
+        st == 2 ? "on" : "off", g_as_w, g_as_h, g_as_ext, g_as_main_type, g_as_refuse, g_as_keep_mb, g_as_show,
+        g_as_show ? " " : "", g_as_show ? g_as_url : "");
     log_text(b);
   }
   g_as_state = st;
@@ -299,14 +347,17 @@ static void as_dump(struct as_out *o, const void *v, int depth) {
     as_put(o, t);
   }
 }
-/* "<head> <object as text>" into the log */
-static void as_log_obj(const char *head, const void *v) {
-  static char buf[6000]; /* Connectivity calls these from one RTSP thread at a time; a race only garbles a log line */
-  struct as_out o = { buf, 0, sizeof buf };
+/* "<head> <object as text>" into the log, built in buf */
+static void as_log_obj_in(char *buf, u32 cap, const char *head, const void *v) {
+  struct as_out o = { buf, 0, cap };
   as_put(&o, head);
   as_put(&o, " ");
   as_dump(&o, v, 0);
   as_log(buf);
+}
+static void as_log_obj(const char *head, const void *v) {
+  static char buf[6000]; /* Connectivity calls these from one RTSP thread at a time; a race only garbles a log line */
+  as_log_obj_in(buf, sizeof buf, head, v);
 }
 
 static void as_set_int(void *d, const char *key, long long v) {
@@ -392,6 +443,12 @@ static void *as_alt_display(void) {
     as_set_int(d, "uiAppearanceSetting", 0);
     as_set_int(d, "mapAppearanceMode", 0);
     as_set_int(d, "mapAppearanceSetting", 0);
+  }
+  if (g_as_show == 2) { /* LIVI's info.rs display(): initialURL in the display's entry */
+    void *url = g_cf.str(0, g_as_url, AS_UTF8);
+    as_set(d, "initialURL", url);
+    if (url)
+      g_cf.release(url);
   }
   void *view = as_rect(g_as_w, g_as_h, 0, 0), *safe = as_rect(g_as_w, g_as_h, 0, 0);
   void *views = g_cf.array_new(0, 0, g_cf.array_cb);
@@ -746,7 +803,10 @@ static void as_plain_write(struct as_plain *st, const u8 *d, u32 n) {
     as_au_add(st, d, n);
 }
 static const u8 as_start[4] = { 0, 0, 0, 1 };
-/* avcC / hvcC record -> Annex-B parameter sets in st->cfg */
+static volatile u32 g_as_keys_seen, g_as_frames_seen; /* keyframes / frames decrypted on stream 111 so far (showUI's retry) */
+/* avcC / hvcC record -> Annex-B parameter sets in st->cfg. The body: a marker ("avcC" / "hvcC") and the record after it, or
+   (car, iPhone iOS 27.2.1) a bare AVCDecoderConfigurationRecord from byte 0 (configurationVersion 1), as altscreen_decode.py's
+   config() reads it */
 static void as_plain_config(struct as_plain *st, const u8 *b, u32 n) {
   u32 at = 4;
   int hevc = -1;
@@ -758,10 +818,17 @@ static void as_plain_config(struct as_plain *st, const u8 *b, u32 n) {
       hevc = 1;
       break;
     }
-  if (hevc < 0)
+  const u8 *r;
+  u32 rn, p, out = 0;
+  if (hevc >= 0) {
+    r = b + at + 4;
+    rn = n - at - 4;
+  } else if (n > 6 && b[0] == 1) { /* a bare avcC record */
+    hevc = 0;
+    r = b;
+    rn = n;
+  } else
     return;
-  const u8 *r = b + at + 4;
-  u32 rn = n - at - 4, p, out = 0;
   if (!hevc) { /* configurationVersion, profile, compat, level, lengthSize; numSPS & 0x1f; SPS...; numPPS; PPS... */
     if (rn < 7)
       return;
@@ -824,8 +891,10 @@ static void as_plain_frame(struct as_plain *st, const u8 *f, u32 n) {
       p += 4 + l;
     }
   st->aun = 0;
+  g_as_frames_seen++;
   if (key) {
     st->keys++;
+    g_as_keys_seen++;
     if (st->fd >= 0)
       close(st->fd);
     st->fd = open("/dev/shmem/cluster.h264", 0x301 /* O_WRONLY|O_CREAT|O_TRUNC */, 0644);
@@ -1126,6 +1195,128 @@ static void *as_take_response(int port) {
   return d;
 }
 
+/* ---- showUI: ask the iPhone to draw its cluster map on the alternate display (seventh number; see the top of this file) ---- */
+typedef void (*as_done_fn)(int, const void *, void *); /* (status, response or 0, context): the car copy's completion trampoline */
+typedef int (*as_send_fn)(void *, const void *, as_done_fn, void *);
+static as_send_fn g_as_send;
+static const void *(*g_as_retain)(const void *);
+/* sessions only compared, never used through these: 111 taken in, 110 set up in, the showUI thread started for */
+static void *volatile g_as_take_sess, *volatile g_as_main_sess, *volatile g_as_ui_sess;
+static volatile u32 g_as_ui_gen; /* +1 at a TEARDOWN of the session or of stream 110 / 111: a running showUI thread stops */
+struct as_ui_arg {
+  void *session; /* retained by as_ui_start, released by the thread */
+  u32 gen;
+};
+/* SendCommand's completion: runs on the session's event queue, so it only logs (a send from here would wait on its own queue) */
+static void as_ui_done(int err, const void *resp, void *ctx) {
+  static char buf[1200];
+  char h[64];
+  snprintf(h, sizeof h, "%s completion -> %d, response:", (const char *)ctx, err);
+  as_log_obj_in(buf, sizeof buf, h, resp);
+}
+/* {type: <type>, params: {uuid: <the alternate display>[, url: <url>]}} on the event channel; SendCommand's result */
+static int as_ui_send(void *ses, const char *type, const char *url, int attempt) {
+  void *d = g_cf.dict_new(0, 0, g_cf.key_cb, g_cf.val_cb), *p = g_cf.dict_new(0, 0, g_cf.key_cb, g_cf.val_cb);
+  void *t = g_cf.str(0, type, AS_UTF8), *u = g_cf.str(0, AS_UUID, AS_UTF8), *l = url ? g_cf.str(0, url, AS_UTF8) : 0;
+  int r = -6728; /* kNoMemoryErr */
+  if (d && p && t && u && (l || !url)) {
+    as_set(p, "uuid", u);
+    if (l)
+      as_set(p, "url", l);
+    as_set(d, "type", t);
+    as_set(d, "params", p);
+    r = g_as_send(ses, d, as_ui_done, (void *)type); /* the request is turned into a binary plist before this returns */
+  }
+  void *rel[] = { d, p, t, u, l };
+  for (u32 i = 0; i < 5; i++)
+    if (rel[i])
+      g_cf.release(rel[i]);
+  char b[240];
+  snprintf(b, sizeof b, "%s%s%s -> %d (attempt %d)", type, url ? " " : "", url ? url : "", r, attempt);
+  as_log(b);
+  return r;
+}
+/* ms in 50 ms steps; 0 as soon as the session (or stream 110 / 111) is torn down */
+static int as_ui_sleep(u32 gen, u32 ms) {
+  for (u32 t = 0; t < ms; t += 50) {
+    if (g_as_ui_gen != gen)
+      return 0;
+    usleep(50000);
+  }
+  return g_as_ui_gen == gen;
+}
+static void *as_ui_thread(void *arg) {
+  struct as_ui_arg *a = (struct as_ui_arg *)arg;
+  void *ses = a->session;
+  u32 gen = a->gen;
+  free(a);
+  char b[200];
+  int alive = as_ui_sleep(gen, 500), done = 0, tries = 0, waits = 0;
+  for (int attempt = 1; alive && !done && tries < 3; attempt++) {
+    u32 k0 = g_as_keys_seen, f0 = g_as_frames_seen, t0 = now_ms();
+    int r1 = as_ui_send(ses, "showUI", g_as_url, attempt);
+    int r2 = as_ui_send(ses, "forceKeyFrame", 0, attempt);
+    if (r1 || r2) { /* not ready yet (kStateErr: the session not started; kUnsupportedErr: no event connection): up to 10 s more */
+      if ((r1 == -6709 || r1 == -6735) && waits < 10)
+        waits++;
+      else
+        tries++;
+      if (tries < 3)
+        alive = as_ui_sleep(gen, 1000);
+      continue;
+    }
+    tries++;
+    while (g_as_keys_seen == k0 && now_ms() - t0 < 3000 && (alive = as_ui_sleep(gen, 50)))
+      ;
+    if (!alive)
+      break;
+    if (g_as_keys_seen != k0) {
+      snprintf(b, sizeof b, "showUI: new keyframe after %u ms (keyframes %u -> %u, frames %u -> %u)", now_ms() - t0, k0,
+               g_as_keys_seen, f0, g_as_frames_seen);
+      done = 1;
+    } else
+      snprintf(b, sizeof b, "showUI: no new keyframe within 3 s (keyframes %u, frames %u -> %u)", k0, f0, g_as_frames_seen);
+    as_log(b);
+  }
+  if (!alive)
+    as_log("showUI: torn down: stopped");
+  else if (!done)
+    as_log("showUI: given up after 3 tries");
+  g_cf.release(ses);
+  return 0;
+}
+/* stream 111 taken and stream 110 set up in this session (either order): the showUI thread, once until a TEARDOWN; called from
+   the SETUP hook (the session is alive there), which only starts the thread */
+static void as_ui_start(void *ses) {
+  if (!ses || !g_as_show || g_as_refuse != 2 || g_as_ui_sess == ses)
+    return;
+  g_as_ui_sess = ses;
+  if (!g_as_send || !g_as_retain) {
+    void *h = dlopen("libconn_carplay.so", 2);
+    g_as_send = h ? (as_send_fn)dlsym(h, "AirPlayReceiverSessionSendCommand") : 0;
+    g_as_retain = h ? (const void *(*)(const void *))dlsym(h, "CFRetain") : 0;
+  }
+  if (!g_as_send || !g_as_retain) {
+    as_log("showUI: AirPlayReceiverSessionSendCommand or CFRetain not found: not sent");
+    return;
+  }
+  struct as_ui_arg *a = (struct as_ui_arg *)malloc(sizeof *a);
+  if (!a)
+    return;
+  a->session = ses;
+  a->gen = g_as_ui_gen;
+  char b[260];
+  snprintf(b, sizeof b, "showUI: streams 111 and 110 set up: showUI %s and forceKeyFrame for %s in 0.5 s", g_as_url, AS_UUID);
+  as_log(b);
+  g_as_retain(ses);
+  long long tid; /* pthread_t is 4 bytes on QNX, 8 on the Mac where the tests run */
+  if (pthread_create((int *)&tid, 0, as_ui_thread, a)) {
+    g_cf.release(ses);
+    free(a);
+    as_log("showUI: no thread: not sent");
+  }
+}
+
 int AirPlayReceiverSessionSetup(void *session, void *request, void **response) {
   static as_setup_fn orig;
   if (!orig)
@@ -1135,15 +1326,17 @@ int AirPlayReceiverSessionSetup(void *session, void *request, void **response) {
   if (!as_on())
     return orig(session, request, response);
   char line[160];
-  int n = snprintf(line, sizeof line, "SETUP");
+  int n = snprintf(line, sizeof line, "SETUP"), has_main = 0;
   const void *streams = as_is(request, g_cf.dict_type()) ? as_get(request, "streams") : 0;
   if (as_is(streams, g_cf.array_type())) {
     n += snprintf(line + n, sizeof line - n, " streams");
-    for (long i = 0; i < g_cf.count(streams) && n < (int)sizeof line - 40; i++) {
+    for (long i = 0; i < g_cf.count(streams); i++) {
       const void *s = g_cf.at(streams, i);
       int e = 0;
       long long type = as_is(s, g_cf.dict_type()) ? as_get_int(s, "type", &e) : -1;
-      n += snprintf(line + n, sizeof line - n, " %d%s", (int)type, type == AS_TYPE_ALT ? " (alternate screen)" : "");
+      has_main |= type == AS_TYPE_MAIN;
+      if (n < (int)sizeof line - 40)
+        n += snprintf(line + n, sizeof line - n, " %d%s", (int)type, type == AS_TYPE_ALT ? " (alternate screen)" : "");
     }
   } else
     n += snprintf(line + n, sizeof line - n, " session");
@@ -1162,6 +1355,9 @@ int AirPlayReceiverSessionSetup(void *session, void *request, void **response) {
             snprintf(line + n, sizeof line - n, " -> taken, dataPort %d", port);
             as_log(line);
             as_log_obj("SETUP response:", resp);
+            g_as_take_sess = session;
+            if (g_as_main_sess == session)
+              as_ui_start(session);
             return 0;
           }
           snprintf(line + n, sizeof line - n, " -> could not take it: refused (-6735)");
@@ -1201,6 +1397,11 @@ int AirPlayReceiverSessionSetup(void *session, void *request, void **response) {
     }
     as_log_obj("SETUP response:", *response);
   }
+  if (!r && has_main && session) { /* the main screen is set up: with 111 taken, time to ask for the cluster map */
+    g_as_main_sess = session;
+    if (g_as_take_sess == session)
+      as_ui_start(session);
+  }
   return r;
 }
 
@@ -1214,6 +1415,25 @@ void AirPlayReceiverSessionTearDown(void *session, void *request, int reason, u8
     char h[64];
     snprintf(h, sizeof h, "TEARDOWN reason %d, request:", reason);
     as_log_obj(h, request);
+    /* showUI's state: the whole session (no streams), or streams 110 / 111: a running showUI thread stops, a new pair starts one */
+    const void *ts = as_is(request, g_cf.dict_type()) ? as_get(request, "streams") : 0;
+    int whole = !as_is(ts, g_cf.array_type()), alt = 0, mainst = 0;
+    for (long i = 0; !whole && i < g_cf.count(ts); i++) {
+      const void *s = g_cf.at(ts, i);
+      int e = 0;
+      long long type = as_is(s, g_cf.dict_type()) ? as_get_int(s, "type", &e) : -1;
+      alt |= type == AS_TYPE_ALT;
+      mainst |= type == AS_TYPE_MAIN;
+    }
+    if ((whole || alt || mainst) && session &&
+        (session == g_as_take_sess || session == g_as_main_sess || session == g_as_ui_sess)) {
+      g_as_ui_gen++;
+      g_as_ui_sess = 0;
+      if (whole || alt)
+        g_as_take_sess = 0;
+      if (whole || mainst)
+        g_as_main_sess = 0;
+    }
   }
   orig(session, request, reason, done);
   if (as_on() && done) {

@@ -440,7 +440,9 @@ on the next library. Log: `/dev/shmem/cppinch.log` (with `debug_log`: the first 
       a one-entry array from `AirPlayReceiverSessionScreen_CopyDisplaysInfo`, with uuid, edid, features, primaryInputDevice,
       maxFPS, widthPhysical / heightPhysical and widthPixels / heightPixels: no `type`, no `viewAreas`.
   - The switch file: `alt_screen` "[width] [height] [description 0|1|2] [main type 0|1] [stream 111: 0 stock, 1 refused, 2 taken]
-    [MB kept, 1..32]", defaults 640 480 0 1 0 4, read once at the first call; without it every hook only calls the original.
+    [MB kept, 1..32] [show 0|1|2]", defaults 640 480 0 1 0 4 and show 1 with stream 111 taken (else 0), read once at the first call;
+    without it every hook only calls the original. `alt_screen_url` (optional, its first word): the URL for show, default
+    `maps:/car/instrumentcluster/map`.
   - Description (third number): every mode answers `displays` with a new array: the main display (a copy, `type` 110 with the fourth
     number) and an alternate one (type 111, its own made-up uuid, the size, one view area of the whole size with a same-size safe
     area).
@@ -462,12 +464,35 @@ on the next library. Log: `/dev/shmem/cppinch.log` (with `debug_log`: the first 
       derivation's salt and info (never a key).
       - the same thread decrypts the stream on the unit (`src/chachapoly.h`: RFC 8439 ChaCha20-Poly1305, 32-bit arithmetic only,
         checked against RFC 8439's vector and Python's cryptography) and keeps `/dev/shmem/cluster.h264`: the parameter sets
-        (from the `avcC` / `hvcC` config) and every picture since the last keyframe, plain Annex-B, rewritten at each keyframe.
+        (from the config: a record after an `avcC` / `hvcC` marker, or a bare AVCDecoderConfigurationRecord from byte 0, which is
+        what the car's iPhone sends) and every picture since the last keyframe, plain Annex-B, rewritten at each keyframe.
         Messages are reassembled across reads (at most 1 MB each; a larger one is dropped). The log counts frames decrypted, not
         decrypted, keyframes and configs every second and at the end.
+  - Show (seventh number, only with stream 111 taken): ask the iPhone to draw its cluster map there, as LIVI's receiver does
+    (`stack/events.rs` `activate_cluster_stream`, `stack/commands.rs` `ClusterActive`):
+    - once stream 111 is taken and the main screen 110 is set up (stock SETUP result 0) in the same session, in either order, a
+      thread of ours waits 0.5 s and sends on the event channel `{type: showUI, params: {uuid: <alternate display>, url}}`, then
+      `{type: forceKeyFrame, params: {uuid}}`, through the library's own `AirPlayReceiverSessionSendCommand` (dlsym; missing: logged,
+      nothing sent), dictionaries from its CFLite;
+    - showUI not ready yet (-6709 / -6735, below): both again 1 s later, for up to 10 s; another failed send, or no new keyframe on
+      stream 111 within 3 s: a try, both again (1 s later after a failure); three tries at most;
+    - 2: the same, and `initialURL` (the URL) in the alternate display's entry (LIVI's `info.rs` `display()`); 0: neither.
+    - Why a thread, from the car's 1703 copy: `SendCommand(session, request, completion, context)` returns kStateErr (-6709) until
+      `AirPlayReceiverSessionStart` set its started flag, kUnsupportedErr (-6735) without an event connection, and otherwise runs
+      `dispatch_sync_f` on the session's "AirPlayReceiverSessionEventQueue": from the SETUP hook it would hold the RTSP queue with
+      the SETUP response unsent, from the completion (which runs on that queue) it would deadlock. The thread holds a `CFRetain` on
+      the session while it runs (as SendCommand itself does while a command is pending; at most about 20 s) and stops at a TEARDOWN
+      of the session or of stream 110 / 111. The completion `(status, response or NULL, context)` is logged (status: the reply's own
+      `status` key or the reply's parse error, as the car copy's trampoline passes it; it runs on the event queue).
+    - Evidence for the signature: `AirPlayReceiverSessionRequestUI(session, url, completion, context)` builds
+      `{type: requestUI, params: {url}}` and calls `SendCommand(session, dict, completion, context)`; `ForceKeyFrame(session,
+      completion, context)` sends `{type: forceKeyFrame}` with no uuid (the main screen's), so the probe builds its own.
   - Log (`/dev/shmem/cppinch.log`, `altscreen: +<ms> ...`, at most 4000 lines a run): every property answer, `/info`, the displays as
     sent, each SETUP request and response, `AirPlayReceiverSessionTearDown` (reason, request) and `AirPlayReceiverSessionControl`
-    (command, parameters, result) in full as text, split into 200-character lines.
+    (command, parameters, result) in full as text, split into 200-character lines. Show: `showUI: streams 111 and 110 set up: ...`,
+    `showUI <url> -> <err> (attempt n)`, `forceKeyFrame -> <err> (attempt n)`, `showUI completion -> <err>, response: ...` (and
+    forceKeyFrame's), then `showUI: new keyframe after <ms> ms (keyframes a -> b, frames c -> d)`, or `showUI: no new keyframe within
+    3 s ...` / `showUI: given up after 3 tries` / `showUI: torn down: stopped`.
   - The plugin writes the Connectivity wrapper while `alt_screen` exists (`needConn`, read at the HMI's start). Removing the switch
     leaves the wrapper until an iDrive-control option changes; with the switch gone the hooks only pass through. Full install only:
     HUD-only installs have no `libcppinch.so`.
@@ -480,17 +505,22 @@ on the next library. Log: `/dev/shmem/cppinch.log` (with `debug_log`: the first 
     - descriptions 0 and 1: it tears the session down about 40 ms after `/info` (reason 0, empty request), every retry;
     - description 2: it accepts the cluster display and sends SETUP for stream 111 with our uuid; the stock code answers it with no
       data port, the main stream 110 is set up, and the iPhone tears the session down about 0.6 s in;
-    - refused and taken 111 are not tried in the car yet.
+    - refused 111 is not tried in the car yet.
+  - Car, MINI F54 1703, iPhone iOS 27.2.1 (2026-12-02), `640 480 2 1 2 16` (stream 111 taken): the iPhone sends SETUP for 111 right
+    after the session SETUP (110 about 6 s later), connects to our data port, every frame decrypts, the session stays up with an
+    Apple Maps route; but the cluster picture is blank: one white keyframe, then black P-frames about one every 25 s, and no
+    parameter sets (its 39-byte config is a bare avcC record, which the probe did not read then). The iPhone draws nothing there
+    because nobody asked it to: hence show (above) and the bare record.
   - Computer side:
     - `tools/altscreen_car.sh` try / fetch / restore runs it in the car.
     - `tools/altscreen_decode.py` turns the raw stream and key into H.264 / H.265. Framing as LIVI's `livi-screen-stream`:
       - 128-byte headers (body size u32 LE, opcode 0 frame / 1 config);
-      - the config (`avcC` / `hvcC`) in the clear;
+      - the config (`avcC` / `hvcC` after its marker, or a bare avcC record) in the clear;
       - frames in ChaCha20-Poly1305: nonce 4 zero bytes + a 64-bit LE counter from 0, the header as AAD, a 16-byte tag at the end.
     - `tools/altscreen_live.py` draws the newest picture of `cluster.h264` (else the raw stream and key) on the F54 HUD as
       `hud_c05.py --f54` C05 pictures every few seconds.
-    Tests: `tests/test_altscreen.py` (a stand-in library with a small CFLite), `tests/test_altscreen_decode.py` (an encrypted ffmpeg
-    clip).
+    Tests: `tests/test_altscreen.py` (a stand-in library with a small CFLite and a recording SendCommand),
+    `tests/test_altscreen_decode.py` (an encrypted ffmpeg clip).
   - `tools/altscreen_pip_stub.py` (computer only; nothing on the unit): the cluster screen as the G30 High's picture-in-picture, in HMIEmu's emulated cluster, to
     check the picture before any code runs on a unit. HMIEmu's `bridge livi g30-high --guidance --video-source aa-cluster` is a head unit for that input (guidance
     session, display-sink hand-over B009, then the picture of a video tap, 127.0.0.1 `--aa-tap`, records of u32 length / u8 channel 19 / u64 ns / H.264 Annex B). Its two
@@ -1250,7 +1280,7 @@ built and checked against the package's layouts only, **untested in a car** (nor
 | `/var/opt/hmi/data/rw/carplaymenu/` | switches; the generated `Spec_State_Merged.pbw` (MINI) or `Spec_State_Merged-common.pbw` (BMW), `carplay.ini`, `carplay-conn.ini`; the wrappers `mm-ipod` and `Connectivity`; `bin/` copies of the originals; `cluster`; `boot_pending`, `boot_strikes`, `safe_mode`; `menu_v2` |
 | switch files | `fullscreen`, `remap_knob`, `remap_touchpad`, `tap_click`, `two_finger`, `touchpad_mm`, `knob_zoom`, `hud_guidance`, `hud_fill`, `hud_blink`, `hud_colour`, `hud_debug`, `hud_car` |
 | kept by the plugin / installer | `hud_handles`, `hud_handles_2` (the navigation's set-up), `hud_texts_seen` (its text fields, 1.5.0), `idrive6` (the HUD-only install on iDrive 6, 1.5.0), `carplay-conn.ours` (the HUD-only menu wrote `carplay-conn.ini`, 1.5.0), `cluster` |
-| test switches | `fullscreen_ini`, `no_pinch`, `knob_nudge`, `knob_repeat`, `no_knob_repeat`, `zoom_reverse`, `touchpad_tilts`, `media_gestures`, `alt_screen`, `touch_log`, `ctl_log`, `hud_box_6wa`, `hud_box`, `hud_comma`, `hud_tx`, `hud_inst`, `hud_text`, `hud_text_enc`, `hud_text_handles`, `hud_box_2`, `hud_street`, `hud_car`, `hud_mono`, `hud_convex`, `hud_profile`, `hud_colours`, `keep_start_marker`, `screen_size`, `zoom_at`, `kombi_road_max`, `kombi_road_ruler`, `pip`, `pip_address`, `pip_controller` (the G30 PiP; all off by default) |
+| test switches | `fullscreen_ini`, `no_pinch`, `knob_nudge`, `knob_repeat`, `no_knob_repeat`, `zoom_reverse`, `touchpad_tilts`, `media_gestures`, `alt_screen`, `touch_log`, `ctl_log`, `hud_box_6wa`, `hud_box`, `hud_comma`, `hud_tx`, `hud_inst`, `hud_text`, `hud_text_enc`, `hud_text_handles`, `hud_box_2`, `hud_street`, `hud_car`, `hud_mono`, `hud_convex`, `hud_profile`, `hud_colours`, `keep_start_marker`, `screen_size`, `zoom_at`, `kombi_road_max`, `kombi_road_ruler`, `alt_screen_url`, `pip`, `pip_address`, `pip_controller` (the G30 PiP; all off by default) |
 | `/dev/shmem/carplaymenu-knob`, `-pad` | plugin -> libcppinch: directions, both touchpad fingers |
 | `/dev/shmem/carplaymenu-hudcmd` | the HUDTerminal test channel |
 | `/dev/shmem/carplaymenu-kombi.shown`, `-most.shown` | markers: the pid of the mm-ipod with an arrow shown |
@@ -1275,7 +1305,7 @@ as an argument (macOS's sh brace-expands it inside `-c`).
 | `test_installer.py` | the installer under `sh` and `ksh` in a fake file tree: computer and head-unit halves, checks, backups (since 1.3.3: no empty file in them, after a turn-by-turn update, a full update or an uninstall; a turn-by-turn update keeps the HUD settings), rollback, hooks, the HUD-only wrapper, the cluster choice and variants; `check` (read only: nothing uploaded or written there, iDrive 5 scanned / iDrive 6 / known build, layouts, report, issue link); the HMI scan on made-up HmiMain3D files built from its own patterns (`synth_hmi`; "pressed" in r8 and in r7, issue #9), the scanned install; with `CPA_HMI_1903` the scan of 1903-490 Build 41 against the owner's values and its `supported_table` scan row; with `CPA_HMI_006` / `CPA_HMI_1703` (the plain HmiMain3D of both builds) the scan of the real builds against `--expect` and the `scan` rows; `check` on a 1607-format layout (fixed and widened) |
 | `test_hud_kilist.py` | `hud_kilist.py`: the C01 / C02 / C03 bytes as HMIEmu's sender built them, the now-playing screen, a list, hiding, the batch |
 | `test_pip.py`, `test_pipscreen.py`, `test_pipdecoder.py`, `test_pipplayer.py` | the G30 PiP: the handshake against fake cluster peers (both switch paths; with `HMIEMU`, against HMIEmu's encoder), the Screen window against a fake Screen, the decoder against a fake renderer, the player end to end |
-| `test_altscreen.py`, `test_altscreen_decode.py`, `test_altscreen_pip_stub.py`, `test_chachapoly.py` | the alternate-screen probe on a stand-in `libconn_carplay.so` (off, defaults, sizes, LIVI description, refused 111; taken 111 end to end: an encrypted clip sent to the probe's port in odd pieces comes out as `cluster.h264` with the last keyframe group whole); `chachapoly.h` against RFC 8439 and cryptography; a captured stream 111 decoded (an encrypted ffmpeg clip back to 640 x 480 with every frame, a wrong key, the live tool's offline HUD picture and batch) |
+| `test_altscreen.py`, `test_altscreen_decode.py`, `test_altscreen_pip_stub.py`, `test_chachapoly.py` | the alternate-screen probe on a stand-in `libconn_carplay.so` (off, defaults, sizes, LIVI description, refused 111; taken 111 end to end: an encrypted clip sent to the probe's port in odd pieces comes out as `cluster.h264` with the last keyframe group whole; the car's bare 39-byte avcC config gives SPS + PPS; show: showUI then forceKeyFrame with our uuid and URL after 110 in either order, nothing without 110 or with show 0, a not-ready send and a missing keyframe tried again, not-ready sends not counted as tries, three tries at most, a TEARDOWN stops it, the session's retains and releases balanced, `initialURL` and `alt_screen_url` with show 2); `chachapoly.h` against RFC 8439 and cryptography; a captured stream 111 decoded (an encrypted ffmpeg clip back to 640 x 480 with every frame, a wrong key, the live tool's offline HUD picture and batch) |
 | `test_carplay_bootguard.py` | the real `boot.sh` guard: strikes, safe mode, disable, Restart to apply, a run while the HMI is up |
 | `test_hud_shapes.py` | every maneuver picture: convex pieces inside the box, roundabout details, mirroring, lanes; with `MAPBOX_STYLEKIT` set, that `hudglyphs.h` is what the generator makes |
 | `test_hud_handles.py` | `hudhandles.h`: the F54's own set-up gives 1..6 and bar 0x16, another numbering its own, frames 11-13, the kept file's text |
