@@ -152,5 +152,18 @@ else
   echo "build.sh: no clusterhud checkout at $CHS (set CLUSTERHUD_SRC=): librghook-chs.so is not built; plugin/ keeps the one it has"
 fi
 # menu texts and the entry row's icon
+# The clusterhud service (a hard dependency: every install puts it in, carplay-advanced.sh "install_service"). It is built in the
+# clusterhud checkout (its ./build.sh) and copied here prebuilt, with its version file, like the rest of plugin/. Without the checkout
+# plugin/ keeps the two files it has; with neither the build fails.
+if [ -f "$CHS/plugin/libclusterhud-svc.so" ] || [ -f "$CHS/plugin/clusterhud.version" ]; then
+  [ -s "$CHS/plugin/libclusterhud-svc.so" ] && [ -s "$CHS/plugin/clusterhud.version" ] \
+    || { echo "build.sh: $CHS has only one of plugin/libclusterhud-svc.so and plugin/clusterhud.version: run ./build.sh there" >&2; exit 1; }
+  cp "$CHS/plugin/libclusterhud-svc.so" "$CHS/plugin/clusterhud.version" $OUT/
+  echo "clusterhud service $(cat $OUT/clusterhud.version) copied from $CHS/plugin"
+elif [ -d "$CHS" ]; then
+  echo "build.sh: $CHS has no built service (plugin/libclusterhud-svc.so, plugin/clusterhud.version): run ./build.sh there first" >&2; exit 1
+fi
+[ -s $OUT/libclusterhud-svc.so ] && [ -s $OUT/clusterhud.version ] \
+  || { echo "build.sh: plugin/ has no libclusterhud-svc.so / clusterhud.version and there is no clusterhud checkout at $CHS (set CLUSTERHUD_SRC=)" >&2; exit 1; }
 python3 src/texts.py $OUT/CarPlayMenu_ALL_Texts.zip $OUT/CarPlayMenu_ALL_Images.zip
 ls -l $OUT

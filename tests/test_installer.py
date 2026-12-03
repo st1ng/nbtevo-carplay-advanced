@@ -12,9 +12,9 @@ HERE = Path(__file__).resolve().parents[1]
 SOURCE = HERE / 'carplay-advanced.sh'
 FILES = ('CarPlayMenu.manifest', 'CarPlayMenu.xml', 'CarPlayMenu_ALL_Texts.zip', 'CarPlayMenu_ALL_Images.zip', 'libCarPlayMenu.so', 'librghook.so',
          'librghook-kombi.so', 'librghook-most.so', 'librghook-both.so', 'librghook-chs.so', 'libcppinch.so', 'libcpreboot.so', 'libcpprobe.so', 'boot.sh',
-         'restart.sh')
+         'restart.sh', 'libclusterhud-svc.so', 'clusterhud.version')
 LIBS = ('libCarPlayMenu.so', 'librghook.so', 'librghook-kombi.so', 'librghook-most.so', 'librghook-both.so', 'librghook-chs.so', 'libcppinch.so',
-        'libcpreboot.so', 'libcpprobe.so', 'libCarPlayMenu-hud.so')
+        'libcpreboot.so', 'libcpprobe.so', 'libCarPlayMenu-hud.so', 'libclusterhud-svc.so')
 HMI_VERSION = b'NBTevo_ID5_1803_Release ID5_1803-510-1749MA Build 71'          # no trailing newline, as in the firmware
 START_SCREEN = b'#!/bin/sh \n\n# Start QNX screen resource manager\nCONFIGFILE=${GRAPHICS_ROOT}/graphics.conf\nscreen -c $CONFIGFILE &\n'
 MARK = b'CarPlayMenu boot hook'
@@ -37,6 +37,7 @@ def elf(tag=b'new', etype=3, machine=40):
 
 class Base(object):
     SHELL = '/bin/sh'
+    svc_version = '0.1.0'                      # what the package ships (plugin/clusterhud.version)
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix='cpa-test-')
@@ -51,6 +52,7 @@ class Base(object):
             'CONN_LIB': r / 'opt/conn/lib/carplay/devctrl/libconn_carplay.so',
             'PLUGIN': r / 'var/opt/hmi/data/rw/Plugins/CarPlayMenu',
             'SETTINGS': r / 'var/opt/hmi/data/rw/carplaymenu',
+            'CLUSTERHUD_HOME': r / 'var/opt/hmi/data/rw/clusterhud',
             'START_SCREEN': r / 'sysbin/start_screen.sh',
             'LAYOUT': r / 'opt/hmi/data/ro/mini/id5/widget/generated/Spec_State_Merged.pbw',
             'LAYOUT_ID5': r / 'opt/hmi/ID5/data/ro/mini/id5/widget/generated/Spec_State_Merged.pbw',
@@ -134,7 +136,10 @@ class Base(object):
                   '[ -z "${TEST_CMDS:-}" ] || printf "%s\\n" "$cmd" >> "$TEST_CMDS"\n'
                   'case "$cmd" in *"carplay-advanced.sh restart"*) [ -z "${TEST_RESTART_SILENT:-}" ] || exec sleep 30 ;; esac\n'
                   'exec sh -c "$cmd"')
-        self.stub('pidin', 'if [ "$1" = -p ]; then\n'
+        self.stub('pidin', 'if [ "$1" = -p ] && [ "$3" = mem ]; then\n'
+                  '  [ -f "$TEST_ROOT/mem-$2" ] && cat "$TEST_ROOT/mem-$2"; exit 0\n'
+                  'fi\n'
+                  'if [ "$1" = -p ]; then\n'
                   '  echo "pid euid"; echo "$2 ${TEST_EUID:-0}"; exit 0\n'
                   'fi\n'
                   'echo "pid Arguments"\n'
@@ -154,6 +159,7 @@ class Base(object):
         dest.mkdir()
         for lib in LIBS:
             (dest / lib).write_bytes(elf(tag + lib.encode()))
+        (dest / 'clusterhud.version').write_text(self.svc_version + '\n')
         (dest / 'CarPlayMenu.manifest').write_text('<plugin>\n\t<name>CarPlayMenu</name>\n</plugin>\n')
         (dest / 'CarPlayMenu.xml').write_text('<pluginApps><pluginApp applicationType="Radio"/></pluginApps>\n')
         (dest / 'CarPlayMenu-hud.xml').write_text('<pluginApps><pluginApp applicationType="Radio" hud="1"/></pluginApps>\n')
@@ -197,7 +203,8 @@ class Base(object):
     def assert_plugin(self, tag=b'new'):
         src = self.pl
         for f in FILES:
-            self.assertEqual((self.p['PLUGIN'] / f).read_bytes(), (src / f).read_bytes(), f)
+            want = 'librghook-chs.so' if f == 'librghook.so' else f           # the default sender is clusterhud's client
+            self.assertEqual((self.p['PLUGIN'] / f).read_bytes(), (src / want).read_bytes(), f)
 
     def hooked(self):
         return self.p['START_SCREEN'].read_bytes().count(MARK)
@@ -1288,32 +1295,39 @@ class ClusterTest(Base):
                 return name
         return None
 
-    def test_ethernet_kombi(self):
-        out = self.run_script('install', TEST_PROBE='kombi=1')
-        self.assertIn('Ethernet KOMBI found', out)
-        self.assertIn('kombi: CarPlay directions to the KOMBI over SOME/IP from mm-ipod (librghook-kombi.so', out)
-        self.assertEqual(self.rghook(), 'librghook-kombi.so')
-        self.assertEqual(self.cluster(), 'kombi')
-        self.assertIn('CarPlay directions (recorded at install): kombi', self.run_script('status', TEST_PROBE='kombi=1'))
+    def test_default_is_chs_in_both_modes(self):
+        out = self.run_script('install', TEST_PROBE='kombi=1')                       # the probe is no longer asked
+        self.assertIn('Cluster: chs (the default', out)
+        self.assertNotIn('Ethernet KOMBI', out)
+        self.assertIn('chs: CarPlay directions to the clusterhud service (librghook-chs.so; tried on a computer and in emulation only', out)
+        self.assertEqual(self.rghook(), 'librghook-chs.so')
+        self.assertEqual(self.cluster(), 'chs')
+        self.assertIn('CarPlay directions (recorded at install): chs', self.run_script('status'))
+        self.tearDown_unit()
+        out = self.hud_only('kombi=0 refused or unreachable')
+        self.assertNotIn('Drawn on MOST', out)
+        self.assertEqual(self.rghook(), 'librghook-chs.so')
+        self.assertEqual(self.cluster(), 'chs')
 
-    def test_most(self):
-        out = self.run_script('install', TEST_PROBE='kombi=0 refused or unreachable')
-        self.assertIn('no Ethernet KOMBI (refused or unreachable)', out)
-        self.assertEqual(self.rghook(), 'librghook.so')
-        self.assertEqual(self.cluster(), 'most')
+    def tearDown_unit(self):
+        self.run_script('uninstall')
+        shutil.rmtree(self.p['BACKUPS'], ignore_errors=True)
 
-    def test_no_answer_installs_most(self):
-        out = self.run_script('install')
-        self.assertIn('Cluster: not detected', out)
-        self.assertIn('--cluster kombi', out)
-        self.assertEqual(self.rghook(), 'librghook.so')
-        self.assertEqual(self.cluster(), 'most')
+    def test_full_chs_is_recorded_for_the_plugin(self):
+        # hud.h's kombiOnly() reads carplaymenu/cluster: "k..." (kombi) and "ch..." (chs) draw nothing on MOST
+        self.run_script('install', '--cluster', 'chs')
+        self.assertEqual((self.p['SETTINGS'] / 'cluster').read_bytes(), b'chs\n')
+        self.assertEqual(self.rghook(), 'librghook-chs.so')
+        self.assertTrue((self.p['PLUGIN'] / 'libCarPlayMenu.so').exists())           # the full plugin
+        hud_h = (HERE / 'src/hud.h').read_text()
+        self.assertIn("return b[0] == 'k' || (b[0] == 'c' && b[1] == 'h');", hud_h)
 
-    def test_forced(self):
+    def test_forced_old_senders(self):
         out = self.run_script('install', '--cluster', 'kombi', TEST_PROBE='kombi=0 refused or unreachable')
         self.assertIn('Cluster: kombi (--cluster)', out)
-        self.assertNotIn('no Ethernet KOMBI', out)                    # the probe is not run
         self.assertEqual(self.rghook(), 'librghook-kombi.so')
+        self.assertEqual(self.cluster(), 'kombi')
+        self.assertTrue((self.p['CLUSTERHUD_HOME'] / 'libclusterhud-svc.so').exists())   # the service is there all the same
         self.run_script('install', '--cluster', 'most', TEST_PROBE='kombi=1')
         self.assertEqual(self.rghook(), 'librghook.so')
         self.assertEqual(self.cluster(), 'most')
@@ -1329,14 +1343,14 @@ class ClusterTest(Base):
     # without the menu plugin librghook itself draws: -most on MOST, -kombi on the KOMBI, -both for the two (fresh units: a second
     # HUD-only install on top of one stops at the mm-ipod link, as before)
     def test_hud_only_most(self):
-        out = self.hud_only('kombi=0 refused or unreachable')
+        out = self.hud_only('kombi=0 refused or unreachable', '--cluster', 'most')
         self.assertIn('most: CarPlay directions on the MOST HUDTerminal (librghook-most.so)', out)
         self.assertIn('Drawn on MOST from mm-ipod (without the full plugin)', out)
         self.assertEqual(self.rghook(), 'librghook-most.so')
         self.assertTrue((self.p['PLUGIN'] / 'libcpprobe.so').exists())
 
     def test_hud_only_kombi(self):
-        out = self.hud_only('kombi=1')
+        out = self.hud_only('kombi=1', '--cluster', 'kombi')
         self.assertNotIn('Drawn on MOST', out)
         self.assertEqual(self.rghook(), 'librghook-kombi.so')
         self.assertEqual(self.cluster(), 'kombi')
@@ -1346,26 +1360,219 @@ class ClusterTest(Base):
         self.assertEqual(self.rghook(), 'librghook-both.so')
         self.assertEqual(self.cluster(), 'both')
 
-    # --cluster chs (experimental): librghook-chs.so, only for the HUD-only install (the full plugin would draw on MOST as well)
     def test_hud_only_chs(self):
         out = self.hud_only('kombi=0 refused or unreachable', '--cluster', 'chs')
-        self.assertIn('chs: CarPlay directions to the clusterhud service (librghook-chs.so; EXPERIMENTAL', out)
         self.assertNotIn('Drawn on MOST', out)
+        self.assertNotIn('EXPERIMENTAL', out)
         self.assertEqual(self.rghook(), 'librghook-chs.so')
         self.assertEqual(self.cluster(), 'chs')
 
-    def test_chs_needs_the_hud_only_install(self):
-        out = self.run_script('install', '--cluster', 'chs', rc=1)                   # the full plugin: refused before anything changes
-        self.assertIn('--cluster chs needs the HUD-only install', out)
-        self.assertFalse((self.p['PLUGIN'] / 'librghook.so').exists())
-        self.assertIsNone(self.cluster())
+    # an upgrade: the installer does not remember whether most / kombi / both was forced, so no --cluster moves it to chs and says so
+    def test_upgrade_moves_an_earlier_choice_to_chs_and_says_so(self):
+        self.run_script('install', '--cluster', 'kombi')
+        out = self.run_script('install')
+        self.assertIn("the earlier install recorded 'kombi'", out)
+        self.assertIn('--cluster kombi', out)
+        self.assertEqual(self.cluster(), 'chs')
+        self.assertEqual(self.rghook(), 'librghook-chs.so')
+
+    def test_upgrade_keeps_a_choice_that_is_given_again(self):
+        self.run_script('install', '--cluster', 'both')
+        out = self.run_script('install', '--cluster', 'both')
+        self.assertNotIn('earlier install recorded', out)
+        self.assertEqual(self.cluster(), 'both')
+
+    def test_upgrade_from_chs_says_nothing(self):
+        self.run_script('install')
+        self.assertNotIn('earlier install recorded', self.run_script('install'))
 
     def test_dry_run_writes_nothing(self):
         out = self.run_script('install', '--dry-run', TEST_PROBE='kombi=1')
-        self.assertIn('Ethernet KOMBI found', out)
+        self.assertIn('Cluster: chs', out)
         self.assertIsNone(self.cluster())
+        self.assertFalse(self.p['CLUSTERHUD_HOME'].exists())
         self.assertFalse(self.p['PLUGIN'].exists())
 
+
+class ServiceTest(Base):
+    """The clusterhud service (a hard dependency): clusterhud's docs/ARCHITECTURE.md, "Installing the service"."""
+    def home(self, *p):
+        return self.p['CLUSTERHUD_HOME'].joinpath(*p)
+
+    def put_service(self, version, content=b'old service', users=()):
+        h = self.p['CLUSTERHUD_HOME']
+        (h / 'prefs').mkdir(parents=True)
+        (h / 'users').mkdir()
+        (h / 'libclusterhud-svc.so').write_bytes(content)
+        if version is not None:
+            (h / 'version').write_text(version + '\n')
+        for u in users:
+            (h / 'users' / u).write_text('')
+
+    def fake_process(self, name, with_lib):
+        """A real child (killed by the installer, or by cleanup) listed by the stub pidin as `name`; with_lib: its mem lists the service."""
+        proc = subprocess.Popen(['sleep', '60'])
+        self.addCleanup(lambda: (proc.kill(), proc.wait()))
+        (self.root / 'processes').write_text(((self.root / 'processes').read_text() if (self.root / 'processes').exists() else '')
+                                              + '%d /bin/%s\n' % (proc.pid, name))
+        if with_lib:
+            (self.root / ('mem-%d' % proc.pid)).write_text('libc.so.3@0\nlibclusterhud-svc.so@0\n')
+        return proc
+
+    def test_fresh_install_in_both_modes(self):
+        for extra in ((), ('--kind', 'id6', '--mode', 'hud')):
+            out = self.run_script('install', *extra)
+            self.assertIn('clusterhud service 0.1.0 installed in', out)
+            self.assertEqual(self.home('libclusterhud-svc.so').read_bytes(), (self.pl / 'libclusterhud-svc.so').read_bytes())
+            self.assertEqual(self.home('version').read_text(), '0.1.0\n')
+            self.assertTrue(self.home('prefs').is_dir())
+            self.assertTrue(self.home('users', 'carplay').is_file())
+            self.assertEqual(self.home('users', 'carplay').stat().st_size, 0)
+            self.assertEqual(os.stat(self.home('libclusterhud-svc.so')).st_mode & 0o777, 0o755)
+            self.assertEqual(sorted(x.name for x in self.p['CLUSTERHUD_HOME'].iterdir()), ['libclusterhud-svc.so', 'prefs', 'users', 'version'])
+            self.run_script('uninstall')
+            self.assertFalse(self.p['CLUSTERHUD_HOME'].exists())
+
+    def test_every_cluster_choice_installs_it(self):
+        for c in ('most', 'kombi', 'both', 'chs'):
+            self.run_script('install', '--cluster', c)
+            self.assertTrue(self.home('users', 'carplay').is_file(), c)
+            self.run_script('uninstall')
+
+    def test_upgrade_of_an_install_from_before_the_service(self):
+        self.run_script('install', '--cluster', 'most')
+        shutil.rmtree(self.p['CLUSTERHUD_HOME'])                                    # as 1.5.3 left the unit
+        self.run_script('install')
+        self.assertTrue(self.home('users', 'carplay').is_file())
+        self.assertEqual(self.home('version').read_text(), '0.1.0\n')
+
+    def test_a_newer_installed_service_is_kept(self):
+        self.put_service('0.10.0', b'newer service', users=('other',))
+        out = self.run_script('install')
+        self.assertIn('left as it is', out)
+        self.assertEqual(self.home('libclusterhud-svc.so').read_bytes(), b'newer service')
+        self.assertEqual(self.home('version').read_text(), '0.10.0\n')                # numbers, not text: 0.10.0 > 0.1.0
+        self.assertTrue(self.home('users', 'carplay').is_file())
+        self.assertTrue(self.home('users', 'other').is_file())
+
+    def test_the_same_version_is_left_alone(self):
+        self.put_service('0.1.0', b'same version')
+        self.run_script('install')
+        self.assertEqual(self.home('libclusterhud-svc.so').read_bytes(), b'same version')
+
+    def test_an_older_service_is_replaced_and_prefs_survive(self):
+        self.put_service('0.0.9', users=('other',))
+        (self.home('prefs') / 'hud_fill').write_text('3')
+        out = self.run_script('install')
+        self.assertIn('clusterhud service 0.1.0 installed', out)
+        self.assertEqual(self.home('libclusterhud-svc.so').read_bytes(), (self.pl / 'libclusterhud-svc.so').read_bytes())
+        self.assertEqual(self.home('version').read_text(), '0.1.0\n')
+        self.assertEqual((self.home('prefs') / 'hud_fill').read_text(), '3')
+        self.assertTrue(self.home('users', 'other').is_file())
+        (b,) = self.backups('install')
+        self.assertEqual((b / 'libclusterhud-svc.so.replaced').read_bytes(), b'old service')
+
+    def test_numbers_are_compared_as_numbers(self):
+        self.svc_version = '0.9.0'
+        self.pl = self.payload()
+        self.put_service('0.10.0', b'newer')
+        self.run_script('install')
+        self.assertEqual(self.home('libclusterhud-svc.so').read_bytes(), b'newer')
+        shutil.rmtree(self.p['CLUSTERHUD_HOME'])
+        self.put_service('0.9.0', b'older')
+        self.svc_version = '1.0.0'
+        self.pl = self.payload()
+        self.run_script('install')
+        self.assertEqual(self.home('version').read_text(), '1.0.0\n')
+
+    def test_an_unreadable_version_counts_as_lower(self):
+        for bad in (None, 'garbage', '1.2', '1.2.3.4', '01.2.3', '', '99999999999.0.0'):
+            self.put_service(bad)
+            self.run_script('install')
+            self.assertEqual(self.home('libclusterhud-svc.so').read_bytes(), (self.pl / 'libclusterhud-svc.so').read_bytes(), repr(bad))
+            shutil.rmtree(self.p['CLUSTERHUD_HOME'])
+            self.run_script('uninstall', rc=None)
+
+    def test_an_unsafe_shipped_version_is_refused(self):
+        (self.pl / 'clusterhud.version').write_text('1.2.$(touch x)\n')
+        out = self.run_script('install', rc=1)
+        self.assertIn('must hold major.minor.patch', out)
+        self.assertFalse(self.p['CLUSTERHUD_HOME'].exists())
+
+    def test_the_service_is_a_hard_dependency(self):
+        for f in ('libclusterhud-svc.so', 'clusterhud.version'):
+            (self.pl / f).unlink()
+            out = self.run_script('install', rc=1)
+            self.assertIn('No complete plugin', out)
+            self.assertFalse(self.p['CLUSTERHUD_HOME'].exists())
+            self.assertFalse(self.p['PLUGIN'].exists())
+            self.payload()
+
+    def test_dry_run_writes_nothing(self):
+        out = self.run_script('install', '--dry-run')
+        self.assertIn('clusterhud service 0.1.0', out)
+        self.assertFalse(self.p['CLUSTERHUD_HOME'].exists())
+
+    def test_replacing_stops_the_running_old_service_only(self):
+        self.put_service('0.0.1')
+        svc = self.fake_process('cat', True)
+        other = self.fake_process('cat', False)
+        out = self.run_script('install')
+        self.assertIn('Stopped the running clusterhud service (pid %d)' % svc.pid, out)
+        self.assertIsNotNone(svc.wait(timeout=10))
+        self.assertIsNone(other.poll())
+
+    def test_a_service_that_stays_is_not_stopped(self):
+        self.put_service('5.0.0')
+        svc = self.fake_process('cat', True)
+        self.run_script('install')
+        self.assertIsNone(svc.poll())
+
+    def test_replacing_without_a_found_service_says_so(self):
+        self.put_service('0.0.1')
+        self.assertIn('No running clusterhud service was found', self.run_script('install'))
+
+    def test_uninstall_with_another_app_leaves_the_service(self):
+        self.put_service('0.0.1', users=('other',))
+        (self.home('prefs') / 'hud_colour').write_text('5')
+        self.run_script('install')
+        svc = self.fake_process('cat', True)
+        out = self.run_script('uninstall')
+        self.assertIn('clusterhud service kept: still used by other', out)
+        self.assertFalse(self.home('users', 'carplay').exists())
+        self.assertTrue(self.home('users', 'other').is_file())
+        self.assertTrue(self.home('libclusterhud-svc.so').is_file())
+        self.assertEqual((self.home('prefs') / 'hud_colour').read_text(), '5')
+        self.assertIsNone(svc.poll())
+
+    def test_uninstall_as_the_last_app_removes_the_home_and_stops_the_service(self):
+        self.run_script('install')
+        (self.home('prefs') / 'hud_fill').write_text('3')
+        svc = self.fake_process('cat', True)
+        out = self.run_script('uninstall')
+        self.assertIn('clusterhud service removed', out)
+        self.assertFalse(self.p['CLUSTERHUD_HOME'].exists())
+        self.assertIsNotNone(svc.wait(timeout=10))
+
+    def test_uninstall_of_an_install_that_never_registered_leaves_a_shared_home(self):
+        self.run_script('install')
+        self.home('users', 'carplay').unlink()
+        self.put_users = (self.home('users') / 'other').write_text('')
+        self.run_script('uninstall')
+        self.assertTrue(self.home('users', 'other').is_file())
+        self.assertTrue(self.home('libclusterhud-svc.so').is_file())
+
+    def test_uninstall_without_anything_changes_nothing(self):
+        self.put_service('0.1.0', users=('other',))
+        self.assertIn('Already uninstalled', self.run_script('uninstall'))
+        self.assertTrue(self.home('users', 'other').is_file())
+
+    def test_status_shows_version_and_users(self):
+        self.assertIn('clusterhud service: not installed', self.run_script('status'))
+        self.put_service('0.0.1', users=('other',))
+        self.run_script('install')
+        out = self.run_script('status')
+        self.assertIn('clusterhud service: version 0.1.0 in %s; apps: carplay other' % self.p['CLUSTERHUD_HOME'], out)
 
 def hmi_patterns(script=SOURCE):
     s = Path(script).read_text()
@@ -1642,7 +1849,8 @@ globals().update(per_shell(InstallTest))
 globals().update(per_shell(UninstallStatusTest))
 globals().update(per_shell(FromComputerTest))
 globals().update(per_shell(ClusterTest))
-del InstallTest, UninstallStatusTest, FromComputerTest, ClusterTest
+globals().update(per_shell(ServiceTest))
+del InstallTest, UninstallStatusTest, FromComputerTest, ClusterTest, ServiceTest
 
 if __name__ == '__main__':
     unittest.main()

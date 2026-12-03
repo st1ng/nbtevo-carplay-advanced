@@ -78,7 +78,8 @@ full install.
 ### On iDrive 5 and 6: CarPlay turn-by-turn in the cluster and the HUD
 
 The plugin reads the guidance the iPhone sends to the car (the maneuver, the distance, the street, the lanes) and shows it where the
-BMW navigation would. How it gets there depends on the car's cluster; the installer finds out which one the car has.
+BMW navigation would. By default the installer hands the directions to **clusterhud** (below), which draws them on whatever the car has.
+The table is the app's own senders, chosen with `--cluster most|kombi|both`; they are also the way back from clusterhud.
 
 | | F-series (MOST cluster, e.g. MINI F54/F55/F56, BMW 6WA and 6WB clusters, analog clusters with a HUD) | G-series and J29 (Ethernet KOMBI) |
 |---|---|---|
@@ -131,12 +132,23 @@ The pictures as the plugin draws them (white = the way to go, grey = context). T
 
 The BMW navigation always wins: while it guides, the CarPlay directions step aside.
 
-### Experimental: directions through clusterhud
+### Directions through clusterhud (the default)
 
-`librghook-chs.so` (`./carplay-advanced.sh install --hud --cluster chs`) does not draw the directions itself: it hands them as
-semantic content (turn, roundabout exit, lanes, distance, road) to clusterhud, a separate service
-that owns every output to the cluster and the HUD and decides who is shown where. It needs that service on the head unit and does
-nothing without it. Experimental: tested on a computer only, never on a car. Developer notes: AGENTS.md, "The clusterhud client".
+An install without `--cluster` (full or `--hud`) installs `librghook-chs.so`: it does not draw the directions itself, it hands them as
+semantic content (turn, roundabout exit, lanes, distance, road) to [clusterhud](https://github.com/st1ng/clusterhud), a separate
+service that owns every output to the cluster and the HUD and decides who is shown where. The full plugin's own MOST drawing stays
+quiet in this case (as it does for `kombi`), so there is one sender only.
+
+**Tested so far on a computer and in emulation only, never on a car.** The way back to this app's own senders (as in 1.5.3) is
+`install --cluster most`, `--cluster kombi` or `--cluster both`. An install without `--cluster` over an earlier one moves to clusterhud
+(the installer does not know whether the earlier choice was forced): add `--cluster` again to keep it.
+
+clusterhud is a hard dependency: **every install, whatever `--cluster` says, puts its service on the head unit**, in
+`/var/opt/hmi/data/rw/clusterhud` (`libclusterhud-svc.so`, `version`, `prefs/`, `users/carplay`). An installed newer service is kept; an
+older one is replaced and a running old one is stopped; its `prefs/` are never touched. uninstall removes `users/carplay` and takes
+the service and its folder away only when no other app is using it. `status` shows its version and the apps. The menu's HUD options
+(fill, blink, colour, hide, ...) act on this app's own drawing; with clusterhud as the sender they have no effect (see AGENTS.md).
+Developer notes: AGENTS.md, "The clusterhud client".
 
 ## Supported software
 
@@ -220,8 +232,8 @@ sh carplay-advanced.sh hud-probe              # HUD shows nothing? asks the clus
                                               # and asks which ones you see; saved in BACKUP/ for an issue
 ```
 
-Options: `--hud` / `--full` (turn-by-turn only, or everything), `--cluster most|kombi|both` (where the directions go, instead of
-what the installer detects), `--yes` (no questions), `--host user@address`, `--help`.
+Options: `--hud` / `--full` (turn-by-turn only, or everything), `--cluster most|kombi|both|chs` (where the directions go; the default is
+chs, clusterhud), `--yes` (no questions), `--host user@address`, `--help`.
 
 What changes on the head unit: the plugin folder, the settings folder, and **one line** in the boot script (removed again by
 uninstall). Everything else happens at run time and is gone after a restart once the plugin is removed.
@@ -257,7 +269,8 @@ The short version. [AGENTS.md](AGENTS.md) has everything: every hook, address, f
 - **Knob and touchpad** reach CarPlay as real CarPlay input devices: `libcppinch.so`, preloaded into the head unit's Connectivity
   process, adds directions to the knob and turns rotation into a pinch on a hidden touchscreen.
 - **Directions**: `librghook.so`, preloaded into the iPod/CarPlay process, decodes the iPhone's iAP2 route guidance. The plugin draws
-  it on the MOST `HUDTerminal`, or `librghook-kombi.so` sends it to the Ethernet KOMBI.
+  it on the MOST `HUDTerminal`, `librghook-kombi.so` sends it to the Ethernet KOMBI, or (default) `librghook-chs.so` hands it to the
+  clusterhud service.
 
 ## Build and test
 
@@ -268,9 +281,9 @@ python3 tools/hud_previews.py                 # docs/hud-*.svg, after a change t
 ```
 
 Building needs only `clang` and `ld.lld`, and no BMW files: the libraries link against empty stand-ins that carry only the names of
-the head unit's libraries. `plugin/` is committed prebuilt, so installing needs no build. The experimental `librghook-chs.so` also needs
-a clusterhud checkout (`CLUSTERHUD_SRC=../clusterhud`, compiled in, not copied); without it that one
-file is skipped and the rest builds as always.
+the head unit's libraries. `plugin/` is committed prebuilt, so installing needs no build. `librghook-chs.so` and the clusterhud service need
+a clusterhud checkout (`CLUSTERHUD_SRC=../clusterhud`, built there with its `./build.sh`: the client is compiled in, the service and its
+`clusterhud.version` are copied into `plugin/`); without it `plugin/` keeps the committed files, and a build with no service at all fails.
 
 The tests run the real code on the computer: the menu's file patches, the HUD pictures, the iAP2 decoder, the KOMBI client against a
 fake KOMBI, and the installer against a simulated head unit (its shell, file system and tools).

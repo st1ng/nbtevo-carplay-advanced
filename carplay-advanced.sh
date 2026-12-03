@@ -40,6 +40,11 @@ ISSUES_URL=https://github.com/st1ng/nbtevo-carplay-advanced/issues/new
 PLUGIN=/var/opt/hmi/data/rw/Plugins/CarPlayMenu
 PLUGIN_DISK=/fs/sda1/opt/hmi/data/ID5/Plugins/CarPlayMenu   # the same folder on the disk: /var is a link the launcher makes later
 SETTINGS=/var/opt/hmi/data/rw/carplaymenu
+# The clusterhud service (a hard dependency: every install puts it in, docs/ARCHITECTURE.md of clusterhud, "Installing the service").
+# It lands on hu-omap, where mm-ipod (the client, librghook) runs: the same /var/opt/hmi/data/rw as $PLUGIN, which is where the client
+# looks by default (CLUSTERHUD_HOME unset in mm-ipod's environment = this path). Nothing here sets that variable for mm-ipod.
+CLUSTERHUD_HOME=/var/opt/hmi/data/rw/clusterhud
+CHS_APP=carplay                                       # the app id the client gives chs_open() (src/rgchs.c); users/<app id> is ours
 START_SCREEN=/bin/start_screen.sh
 LAYOUT=/opt/hmi/data/ro/mini/id5/widget/generated/Spec_State_Merged.pbw
 LAYOUT_ID5=/opt/hmi/ID5/data/ro/mini/id5/widget/generated/Spec_State_Merged.pbw
@@ -79,12 +84,12 @@ KIND=id5
 MODE=
 MODE_REQ=
 RGHOOKS='librghook.so librghook-kombi.so librghook-most.so librghook-both.so librghook-chs.so'   # one goes in as librghook.so (see "the cluster")
-FILES_FULL="CarPlayMenu.manifest CarPlayMenu.xml CarPlayMenu_ALL_Texts.zip CarPlayMenu_ALL_Images.zip libCarPlayMenu.so $RGHOOKS libcppinch.so libcpreboot.so libcpprobe.so boot.sh restart.sh"
-LIBS_FULL="libCarPlayMenu.so $RGHOOKS libcppinch.so libcpreboot.so libcpprobe.so"
+FILES_FULL="CarPlayMenu.manifest CarPlayMenu.xml CarPlayMenu_ALL_Texts.zip CarPlayMenu_ALL_Images.zip libCarPlayMenu.so $RGHOOKS libcppinch.so libcpreboot.so libcpprobe.so boot.sh restart.sh libclusterhud-svc.so clusterhud.version"
+LIBS_FULL="libCarPlayMenu.so $RGHOOKS libcppinch.so libcpreboot.so libcpprobe.so libclusterhud-svc.so"
 # HUD-only: the route guidance, and the HUD-only menu (libCarPlayMenu-hud.so / CarPlayMenu-hud.xml, installed as libCarPlayMenu.so /
 # CarPlayMenu.xml; the HMI shows it where the car is coded for apps). The mm-ipod wrapper is built on the unit.
-FILES_HUD="$RGHOOKS libcpprobe.so libcpreboot.so boot.sh restart.sh CarPlayMenu.manifest CarPlayMenu-hud.xml CarPlayMenu_ALL_Texts.zip CarPlayMenu_ALL_Images.zip libCarPlayMenu-hud.so"
-LIBS_HUD="$RGHOOKS libcpprobe.so libcpreboot.so libCarPlayMenu-hud.so"     # libcpreboot.so: "restart" where there is no OnOffDSICommander
+FILES_HUD="$RGHOOKS libcpprobe.so libcpreboot.so boot.sh restart.sh CarPlayMenu.manifest CarPlayMenu-hud.xml CarPlayMenu_ALL_Texts.zip CarPlayMenu_ALL_Images.zip libCarPlayMenu-hud.so libclusterhud-svc.so clusterhud.version"
+LIBS_HUD="$RGHOOKS libcpprobe.so libcpreboot.so libCarPlayMenu-hud.so libclusterhud-svc.so"     # libcpreboot.so: "restart" where there is no OnOffDSICommander
 FILES=$FILES_FULL
 LIBS=$LIBS_FULL
 apply_mode() {    # set FILES/LIBS from $MODE (default full)
@@ -92,13 +97,6 @@ apply_mode() {    # set FILES/LIBS from $MODE (default full)
 }
 default_mode() {  # the recommended mode for the detected generation
     if [ "$KIND" = id6 ]; then echo hud; else echo full; fi
-}
-# --cluster chs (EXPERIMENTAL, librghook-chs.so): the directions go to the clusterhud service, which is then the one sender. The full
-# plugin's own MOST drawing (hud.h) would draw them as well, and it stays quiet only for "kombi" (carplaymenu/cluster), so chs is
-# for the HUD-only install, whose plugin does not draw. AGENTS.md ("clusterhud client") says what the full plugin would need.
-chs_needs_hud() {
-    [ "$CLUSTER_FORCE" = chs ] || return 0
-    [ "$MODE" = hud ] || die '--cluster chs needs the HUD-only install (--hud): the full plugin draws on MOST itself, and two MOST senders flicker (AGENTS.md, "clusterhud client").'
 }
 MARK='CarPlayMenu boot hook'
 SPACE_MARGIN_KB=2048
@@ -493,10 +491,12 @@ Usage: sh carplay-advanced.sh install|uninstall|status|restart|check|hud-probe [
   --restart-hmi         Reboot the head unit after a successful change (OnOffDSICommander appreset, or the plugin's libcpreboot.so)
   --keep-config         Uninstall, but leave the switches in /var/opt/hmi/data/rw/carplaymenu
   --cluster most|kombi|both|chs
-                        Where CarPlay directions go, instead of what the probe finds: most = the MOST HUDTerminal (F-series),
-                        kombi = the Ethernet KOMBI (G-series, J29), both = the two (a car with a KOMBI and a MOST HUDTerminal),
-                        chs = EXPERIMENTAL: to the clusterhud service, which draws on every display the car has (needs the service
-                        installed on the head unit, and --hud: the full plugin would draw on MOST as well)
+                        Where CarPlay directions go. Default: chs = the clusterhud service, which draws on every display the car
+                        has (full and --hud installs; so far tried on a computer and in emulation, never on a car).
+                        The way back to the app's own senders: most = the MOST HUDTerminal (F-series), kombi = the Ethernet
+                        KOMBI (G-series, J29), both = the two (a car with a KOMBI and a MOST HUDTerminal).
+                        Every install puts the clusterhud service on the head unit (/var/opt/hmi/data/rw/clusterhud), whatever
+                        is chosen here; with most, kombi or both it receives nothing from this app.
   --help                Show this help
 
 check (from a computer, read only: nothing is uploaded, written or restarted on the head unit) reports what decides full-screen
@@ -507,7 +507,10 @@ and 6, and whether the HMI's layouts switch the CarPlay slot on IsCarPlayFullscr
 The computer detects the generation from HmiMain3D: iDrive 6 has the native CarPlay knob-tilt handlers, iDrive 5 does not.
 iDrive 6 does fullscreen, knob tilts and the touchpad itself (HMI variant 0x9c71, coded on the car), so the HUD is all the
 plugin adds there; on iDrive 5 the plugin provides everything. The default follows the generation; --full / --hud override it.
-install also updates an existing installation and keeps its switches.
+install also updates an existing installation and keeps its switches. An install without --cluster
+chooses chs, also over an earlier install that recorded most, kombi or both (the installer does not know whether that was
+forced): add --cluster to keep it. uninstall takes this app out of the clusterhud service; the service and its settings
+stay while another app uses it.
 Every file that is replaced or changed is backed up first, in /var/opt/carplay-advanced-backups.
 Default: no automatic restart; restart the head unit afterwards.
 From a computer it connects with ssh (extra ssh options: CPA_SSH_OPTS). On the head unit, execution is forwarded from
@@ -1075,7 +1078,6 @@ Result: (what the cluster / HUD shows: arrow, distance, street, lanes)"
         omap "/bin/cat $hmi_path" < /dev/null > "$WORK/HmiMain3D" && [ -s "$WORK/HmiMain3D" ] || die "Cannot read $hmi_path on hu-omap."
         if is_id6 "$WORK/HmiMain3D"; then KIND=id6; else KIND=id5; fi
         MODE=${MODE_REQ:-$(default_mode)}; apply_mode
-        chs_needs_hud
         gen=$([ "$KIND" = id6 ] && echo 'iDrive 6' || echo 'iDrive 5')
         ok "Head unit: $gen, ${hmi_version:-unknown}"
         # (until 1.5.0 the second expansion was ${MODE_REQ:-...}, which printed the chosen mode again: "hud (chosen)hud", issue #27)
@@ -1238,7 +1240,7 @@ Result: (what the cluster / HUD shows: arrow, distance, street, lanes)"
 
     # -------- summary: what is on the head unit now, and the restart it needs
     if [ "$rc" -eq 0 ] && [ -n "$done_line" ]; then
-        cluster_line=$(grep -E '^  (most|kombi|both): ' "$WORK/out" | sed -n 1p | sed -e 's/^  [a-z]*: //' -e 's/\.$//')
+        cluster_line=$(grep -E '^  (most|kombi|both|chs): ' "$WORK/out" | sed -n 1p | sed -e 's/^  [a-z]*: //' -e 's/\.$//')
         if [ "$ACTION" = install ]; then
             step "${C_G}Done: CarPlay Advanced Settings is installed${C_N}"
             # no case inside $(...): macOS /bin/sh (bash 3.2) misreads its ")" patterns there (issue #9)
@@ -1257,6 +1259,8 @@ Result: (what the cluster / HUD shows: arrow, distance, street, lanes)"
             row 'Plugin' "$PLUGIN ($(echo $FILES | wc -w | tr -d ' ') files)"
             [ "$MODE" != full ] || row 'Boot hook' "$START_SCREEN (one line, removed again by uninstall)"
             [ -z "$cluster_line" ] || row 'Directions' "$cluster_line"
+            svc_line=$(grep -E '^clusterhud service ' "$WORK/out" | sed -n 1p | sed 's/^clusterhud service //')
+            [ -z "$svc_line" ] || row 'clusterhud' "$svc_line"
             row 'Settings' "$SETTINGS (kept as they were; new options start off)"
         else
             step "${C_G}Done: CarPlay Advanced Settings is uninstalled${C_N}"
@@ -1540,6 +1544,113 @@ if [ "$ACTION" = restart ]; then
     exit 0                                          # restart only: never on into the install / uninstall below
 fi
 
+# ---------------------------------------------------------------------------------------------------------------- the clusterhud service
+# The rule of clusterhud's docs/ARCHITECTURE.md ("Installing the service"): home with prefs/ and users/, users/<app> written, the
+# service copied only when none is there or the installed version is lower, never an older one over a newer one, prefs never touched;
+# uninstall removes users/<app>, and the service and the home only when no other app is left. The version numbers are checked to be
+# digits (no leading zero, at most nine) before any arithmetic.
+chs_num() { case "$1" in 0) return 0 ;; ''|*[!0-9]*|0*|??????????*) return 1 ;; esac; }
+chs_split() {       # chs_split x.y.z: V1 V2 V3; fails on anything else
+    case "$1" in *.*.*) ;; *) return 1 ;; esac
+    V1=${1%%.*}; vr=${1#*.}; V2=${vr%%.*}; V3=${vr#*.}
+    case "$V3" in *.*) return 1 ;; esac
+    chs_num "$V1" && chs_num "$V2" && chs_num "$V3"
+}
+chs_older() {       # chs_older <installed> <shipped>: true when the installed one is lower or cannot be read
+    chs_split "$2" || return 1
+    S1=$V1; S2=$V2; S3=$V3
+    chs_split "$1" || return 0
+    if [ "$V1" -ne "$S1" ]; then [ "$V1" -lt "$S1" ]; return; fi
+    if [ "$V2" -ne "$S2" ]; then [ "$V2" -lt "$S2" ]; return; fi
+    [ "$V3" -lt "$S3" ]
+}
+chs_version_of() {  # chs_version_of <file>: its first line, or nothing
+    cv=
+    if [ -f "$1" ] && [ ! -L "$1" ]; then { read -r cv || :; } < "$1"; fi
+    echo "$cv"
+}
+chs_users() {       # the app ids in users/ (names only)
+    cu=
+    if [ -d "$CLUSTERHUD_HOME/users" ]; then
+        for cf in "$CLUSTERHUD_HOME/users"/*; do if [ -e "$cf" ]; then cu="$cu ${cf##*/}"; fi; done
+    fi
+    echo "$cu"
+}
+# The running service is the /bin/cat process with libclusterhud-svc.so preloaded: its arguments are those of any cat, so it is
+# found by the libraries pidin lists for each cat (pidin -p <pid> mem). NOT verified on a unit: if pidin shows no libraries there, no
+# service is found, and a restart of the head unit is what ends the old one (said in the output). Stopped with kill (SIGTERM).
+CHS_STOPPED=0
+chs_stop_service() {
+    CHS_STOPPED=0
+    for sp in $(pids_of cat); do
+        sm=$(pidin -p "$sp" mem 2>/dev/null) || continue
+        case "$sm" in *libclusterhud-svc.so*) ;; *) continue ;; esac
+        if kill "$sp" 2>/dev/null; then
+            CHS_STOPPED=$((CHS_STOPPED + 1))
+            say "Stopped the running clusterhud service (pid $sp)."
+        else
+            say "Warning: cannot stop the clusterhud service (pid $sp): restart the head unit to start the new one."
+        fi
+    done
+}
+chs_plan() {
+    case "$ACTION" in
+    install)
+        sv=$(chs_version_of "$PAYLOAD/clusterhud.version")
+        chs_split "$sv" || die "$PAYLOAD/clusterhud.version must hold major.minor.patch (the clusterhud service is a hard dependency)."
+        iv=$(chs_version_of "$CLUSTERHUD_HOME/version")
+        if [ ! -f "$CLUSTERHUD_HOME/libclusterhud-svc.so" ]; then
+            say "  clusterhud service $sv -> $CLUSTERHUD_HOME (new; users/$CHS_APP written)"
+        elif chs_older "$iv" "$sv"; then
+            say "  clusterhud service ${iv:-unreadable} -> $sv in $CLUSTERHUD_HOME (replaced, the old file goes to the backup, a running service is stopped; users/$CHS_APP written)"
+        else
+            say "  clusterhud service $iv in $CLUSTERHUD_HOME stays (shipped $sv is not newer; users/$CHS_APP written, prefs untouched)"
+        fi ;;
+    uninstall)
+        if [ -e "$CLUSTERHUD_HOME/users/$CHS_APP" ]; then
+            say "  clusterhud: remove users/$CHS_APP; the service and $CLUSTERHUD_HOME go only when no other app is left in users/"
+        fi ;;
+    esac
+}
+chs_install() {
+    sv=$(chs_version_of "$PAYLOAD/clusterhud.version")
+    chs_split "$sv" || die "$PAYLOAD/clusterhud.version must hold major.minor.patch."
+    make_dirs "$CLUSTERHUD_HOME/prefs" && make_dirs "$CLUSTERHUD_HOME/users" || die "Cannot create $CLUSTERHUD_HOME (prefs/, users/) on this node: the clusterhud service is a hard dependency."
+    : > "$CLUSTERHUD_HOME/users/$CHS_APP" || die "Cannot write $CLUSTERHUD_HOME/users/$CHS_APP."
+    iv=$(chs_version_of "$CLUSTERHUD_HOME/version")
+    had=0
+    if [ -f "$CLUSTERHUD_HOME/libclusterhud-svc.so" ]; then had=1; fi
+    if [ "$had" -eq 0 ] || chs_older "$iv" "$sv"; then
+        if [ "$had" -eq 1 ]; then cp "$CLUSTERHUD_HOME/libclusterhud-svc.so" "$BACKUP/libclusterhud-svc.so.replaced" 2>/dev/null || :; fi
+        cp "$PAYLOAD/libclusterhud-svc.so" "$CLUSTERHUD_HOME/libclusterhud-svc.so.new" || die "Cannot copy the clusterhud service to $CLUSTERHUD_HOME."
+        diff "$PAYLOAD/libclusterhud-svc.so" "$CLUSTERHUD_HOME/libclusterhud-svc.so.new" >/dev/null 2>&1 || die 'Copy verification of the clusterhud service failed.'
+        chmod 755 "$CLUSTERHUD_HOME/libclusterhud-svc.so.new"
+        mv -f "$CLUSTERHUD_HOME/libclusterhud-svc.so.new" "$CLUSTERHUD_HOME/libclusterhud-svc.so" || die 'Cannot put the clusterhud service in place.'
+        echo "$sv" > "$CLUSTERHUD_HOME/version" || die "Cannot write $CLUSTERHUD_HOME/version."
+        say "clusterhud service $sv installed in $CLUSTERHUD_HOME (users:$(chs_users))."
+        if [ "$had" -eq 1 ]; then
+            chs_stop_service
+            if [ "$CHS_STOPPED" -eq 0 ]; then
+                say 'No running clusterhud service was found (pidin lists none). If one is running anyway, it is the old one until the head unit restarts.'
+            fi
+        fi
+    else
+        say "clusterhud service $iv in $CLUSTERHUD_HOME is not older than the shipped $sv: left as it is (users:$(chs_users))."
+    fi
+}
+chs_uninstall() {
+    [ -e "$CLUSTERHUD_HOME/users/$CHS_APP" ] || return 0
+    rm -f "$CLUSTERHUD_HOME/users/$CHS_APP" || die "Cannot remove $CLUSTERHUD_HOME/users/$CHS_APP."
+    left=$(chs_users)
+    if [ -n "$left" ]; then
+        say "clusterhud service kept: still used by$left."
+    else
+        chs_stop_service
+        rm -rf "$CLUSTERHUD_HOME" || die "Cannot remove $CLUSTERHUD_HOME."
+        say "clusterhud service removed ($CLUSTERHUD_HOME; no other app was using it)."
+    fi
+}
+
 # ---------------------------------------------------------------------------------------------------------------- the cluster
 # Where CarPlay directions go: the KOMBI's route-guidance service over Ethernet (SOME/IP 0xB006 at 160.48.199.96:30502; G-series, J29)
 # or the MOST HUDTerminal (F-series), or both. One of four librghook builds goes in as librghook.so:
@@ -1590,6 +1701,11 @@ if [ "$ACTION" = status ]; then
     say "$CARPLAY_INI: $(link_state "$CARPLAY_INI")"
     if [ -f "$PLUGIN/libcpprobe.so" ]; then cluster_say "$(cluster_probe "$PLUGIN/libcpprobe.so")"; fi
     if [ -f "$SETTINGS/cluster" ]; then say "CarPlay directions (recorded at install): $(cat "$SETTINGS/cluster")"; fi
+    if [ -f "$CLUSTERHUD_HOME/libclusterhud-svc.so" ]; then
+        say "clusterhud service: version $(chs_version_of "$CLUSTERHUD_HOME/version" | sed 's/^$/unreadable/') in $CLUSTERHUD_HOME; apps:$(chs_users | sed 's/^$/ none/')"
+    else
+        say "clusterhud service: not installed ($CLUSTERHUD_HOME); apps:$(chs_users | sed 's/^$/ none/')"
+    fi
     for p in HmiMain3D Connectivity mm-ipod; do
         pids=$(pids_of "$p") || exit 1
         say "$p PID(s): $(echo ${pids:-none})"
@@ -1720,7 +1836,8 @@ need=0
 add_need() { s=$(size_of "$1") || die "Cannot read the size of $1"; need=$((need + s)); }
 
 if [ "$ACTION" = uninstall ] && ! exists "$PLUGIN" && ! exists "$SETTINGS" && [ "$HOOKS" -eq 0 ] \
-    && [ ! -L "$MMIPOD" ] && [ ! -L "$CONNECTIVITY" ] && [ ! -L "$CARPLAY_INI" ] && ! layout_linked; then
+    && [ ! -L "$MMIPOD" ] && [ ! -L "$CONNECTIVITY" ] && [ ! -L "$CARPLAY_INI" ] && ! layout_linked \
+    && [ ! -e "$CLUSTERHUD_HOME/users/$CHS_APP" ]; then
     say 'Already uninstalled. No changes.'
     exit 0
 fi
@@ -1793,30 +1910,36 @@ if [ "$ACTION" = install ]; then
     if [ "$HOOK_OLD" -eq 1 ]; then say "  $START_SCREEN: replace the older boot-hook line with the current one"
     elif [ "$HOOKS" -eq 1 ]; then say "  $START_SCREEN: boot hook already present, left as it is"; else say "  $START_SCREEN: add the boot-hook line after the shebang"; fi
     say '  relink the switched-on system files with the new boot.sh'
+    chs_plan
 else
     if [ -d "$PLUGIN" ]; then say "  remove $PLUGIN (moved to the backup)"; fi
     if [ "$HOOKS" -eq 1 ]; then say "  $START_SCREEN: remove the boot-hook line"; fi
     say '  remove the plugin path-manager links (only links, never a file), so the originals are used again'
+    chs_plan
 fi
 if exists "$NBT_AAD_PLUGIN"; then say "Note: NBT-AAD is installed too ($NBT_AAD_PLUGIN); this script does not touch it."; fi
 CLUSTER_KIND=
 RGHOOK=librghook.so
 if [ "$ACTION" = install ]; then
+    # The default is chs, the clusterhud service (no probe any more). The installer does not remember whether an earlier choice was
+    # forced with --cluster or found by the probe (the file "cluster" holds the kind only), so an install without --cluster moves an
+    # earlier most / kombi / both to chs and says so.
+    CLUSTER_PREV=
+    if [ -f "$SETTINGS/cluster" ] && [ ! -L "$SETTINGS/cluster" ]; then { read -r CLUSTER_PREV || :; } < "$SETTINGS/cluster"; fi
     if [ -n "$CLUSTER_FORCE" ]; then
         CLUSTER_KIND=$CLUSTER_FORCE
         say "Cluster: $CLUSTER_KIND (--cluster)"
     else
-        CLUSTER_LINE=$(cluster_probe "$PAYLOAD/libcpprobe.so")
-        cluster_say "$CLUSTER_LINE"
-        CLUSTER_KIND=$(cluster_kind "$CLUSTER_LINE")
+        CLUSTER_KIND=chs
+        say 'Cluster: chs (the default: the clusterhud service draws the directions).'
+        case "$CLUSTER_PREV" in
+            most|kombi|both)
+                say "  Note: the earlier install recorded '$CLUSTER_PREV'. The installer cannot tell whether that was chosen with --cluster or found"
+                say "  automatically, so this install moves to chs. To keep the app's own sender: run install again with --cluster $CLUSTER_PREV." ;;
+        esac
     fi
-    if [ -z "$CLUSTER_KIND" ]; then
-        CLUSTER_KIND=most
-        say '  A car with an Ethernet KOMBI (G-series, J29): run install again with --cluster kombi (or both).'
-    fi
-    chs_needs_hud
     case "$MODE:$CLUSTER_KIND" in
-        hud:chs)   RGHOOK=librghook-chs.so ;;
+        full:chs|hud:chs) RGHOOK=librghook-chs.so ;;
         full:most) RGHOOK=librghook.so ;;
         hud:most)  RGHOOK=librghook-most.so ;;
         hud:both)  RGHOOK=librghook-both.so ;;
@@ -1825,7 +1948,7 @@ if [ "$ACTION" = install ]; then
     case "$CLUSTER_KIND" in
         kombi) say "  kombi: CarPlay directions to the KOMBI over SOME/IP from mm-ipod ($RGHOOK; not car-verified with CarPlay yet)." ;;
         both)  say "  both: the KOMBI over SOME/IP and the MOST HUDTerminal ($RGHOOK)." ;;
-        chs)   say "  chs: CarPlay directions to the clusterhud service ($RGHOOK; EXPERIMENTAL, nothing is drawn if the service is not installed)." ;;
+        chs)   say "  chs: CarPlay directions to the clusterhud service ($RGHOOK; tried on a computer and in emulation only, never on a car; the way back: --cluster most, kombi or both)." ;;
         *)     say "  most: CarPlay directions on the MOST HUDTerminal ($RGHOOK)." ;;
     esac
     if [ "$MODE" = hud ] && [ "$CLUSTER_KIND" != kombi ] && [ "$CLUSTER_KIND" != chs ]; then
@@ -2191,6 +2314,9 @@ if [ "$ACTION" = install ]; then
     say 'Links for the switched-on options made with the new boot.sh.'
     { make_dirs "$SETTINGS" && echo "$CLUSTER_KIND" > "$SETTINGS/cluster"; } \
         || say "Note: $SETTINGS/cluster not written: the menu plugin draws on MOST (as with most)."
+    chs_install
+elif [ "$ACTION" = uninstall ]; then
+    chs_uninstall
 
 fi
 say "SUCCESS: $ACTION completed. Previous files: $BACKUP ; system originals: $ORIG"

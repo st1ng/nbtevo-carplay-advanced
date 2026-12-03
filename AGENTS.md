@@ -17,7 +17,7 @@ was found in the car, and the rules for changing it. README.md is the short user
 10. [Route guidance from the iPhone (`src/rghook.c`)](#route-guidance-from-the-iphone-srcrghookc)
 11. [Directions on a MOST HUDTerminal (`src/hud.h`, `src/hudshapes.h`)](#directions-on-a-most-hudterminal-srchudh-srchudshapesh)
 12. [Directions on an Ethernet KOMBI (`src/kombi.h`, `src/rgkombi.cpp`)](#directions-on-an-ethernet-kombi-srckombih-srcrgkombicpp)
-13. [librghook variants, the cluster choice and left-over arrows](#librghook-variants-the-cluster-choice-and-left-over-arrows) (incl. the experimental clusterhud client, `librghook-chs.so`)
+13. [librghook variants, the cluster choice and left-over arrows](#librghook-variants-the-cluster-choice-and-left-over-arrows) (incl. the clusterhud client, `librghook-chs.so`, the default sender, and the clusterhud service every install brings)
 14. [Boot, restart and the bootloop guard](#boot-restart-and-the-bootloop-guard)
 15. [Installer (`carplay-advanced.sh`)](#installer-carplay-advancedsh)
 16. [Supported software](#supported-software)
@@ -62,7 +62,7 @@ was found in the car, and the rules for changing it. README.md is the short user
 | `src/rghook.c` | `librghook.so`, preloaded into mm-ipod: iAP2 route guidance (identification patch, decode, routeguidance file). |
 | `src/rgview.h` | The C interface between `rghook.c` and the C++ senders in mm-ipod (state snapshot, file helpers, kicks, markers, watcher). |
 | `src/rgkombi.cpp` | The KOMBI sender in mm-ipod (`librghook-kombi.so`, `-both`): worker thread, BMW-route yield, marker. |
-| `src/rgchs.c` | EXPERIMENTAL: the clusterhud client in mm-ipod (`librghook-chs.so`): `rg_view` -> `struct chs_guidance`, worker thread, events. The client library is compiled in from a clusterhud checkout (`CLUSTERHUD_SRC`), never copied here. |
+| `src/rgchs.c` | The clusterhud client (the default sender; tried on a computer and in emulation only, never on a car) in mm-ipod (`librghook-chs.so`): `rg_view` -> `struct chs_guidance`, worker thread, events. The client library is compiled in from a clusterhud checkout (`CLUSTERHUD_SRC`), never copied here. |
 | `src/rghud.cpp` | The MOST drawing in mm-ipod (`librghook-most.so`, `-both`): `hud.h` hosted there, marker. |
 | `src/pinch.c` | `libcppinch.so`, preloaded into Connectivity: knob directions, two-finger touchpad HID, rotation as zoom. |
 | `src/probe.cpp` | `libcpprobe.so`: the installer's KOMBI probe, and the clear of an arrow a finished mm-ipod left. |
@@ -865,7 +865,7 @@ display layer does; it is now fitted to the HUD's width, `fitRoad` below).
 
 ## librghook variants, the cluster choice and left-over arrows
 
-- Five builds (four, and the experimental `-chs`); one of them is installed as `librghook.so` (same soname: the mm-ipod wrapper preloads that name).
+- Five builds (four, and `-chs`, the default); one of them is installed as `librghook.so` (same soname: the mm-ipod wrapper preloads that name).
 
 | Build | `rghook.c` defines | + | Does |
 |---|---|---|---|
@@ -873,7 +873,7 @@ display layer does; it is now fitted to the HUD's width, `fitRoad` below).
 | `librghook-kombi.so` | `RGHOOK_KOMBI` | `rgkombi.cpp` | + KOMBI sender |
 | `librghook-most.so` | `RGHOOK_MOST` | `rghud.cpp` (`hud.h`) | + MOST drawing in mm-ipod |
 | `librghook-both.so` | both | both | + both |
-| `librghook-chs.so` | `RGHOOK_CHS` | `rgchs.c` + clusterhud's client | EXPERIMENTAL: guidance to the clusterhud service; draws nothing itself (below) |
+| `librghook-chs.so` | `RGHOOK_CHS` | `rgchs.c` + clusterhud's client | The default: guidance to the clusterhud service; draws nothing itself (below) |
 
 - **Cluster choice** (`carplaymenu/cluster`, written by the installer; **chosen at install time, nothing probes at run time**):
 
@@ -882,18 +882,25 @@ display layer does; it is now fitted to the HUD's width, `fitRoad` below).
 | `most` | `librghook.so`; the plugin draws on MOST | `librghook-most.so` |
 | `kombi` | `librghook-kombi.so`; the plugin draws nothing (`hud.h kombiOnly`) | `librghook-kombi.so` |
 | `both` | `librghook-kombi.so`; the plugin draws on MOST too | `librghook-both.so` |
+| `chs` (default) | `librghook-chs.so`; the plugin draws nothing (`hud.h kombiOnly`, "ch...") | `librghook-chs.so` |
 
-  The default comes from the installer's probe (`libcpprobe.so`: a TCP connect to 160.48.199.96:30502, closed at once, nothing
-  sent): KOMBI found = `kombi`, else `most` (also when the probe gives no answer). The probe cannot see a MOST HUDTerminal, so `both`
-  is only available with `--cluster both`. There is one MOST sender either way (the plugin or `librghook-most/-both`, never both).
-- **`--cluster chs`** (EXPERIMENTAL): `librghook-chs.so`, HUD-only install only (`--hud`; the installer stops with a message on a full
-  install: `chs_needs_hud`). Recorded as `chs` in `carplaymenu/cluster`. Why not with the full plugin: hud.h's `kombiOnly()` stays
-  quiet only for `kombi`, so the plugin would draw on MOST as well as the service (two MOST senders flicker). What it needs, not done
-  because it changes the car-verified plugin and nothing can be tried here: (1) `kombiOnly()` also true for `cluster` = `chs`
-  (`b[0] == 'k' || b[0] == 'c'`), so the plugin draws nothing; (2) to keep today's behaviour when no service is installed, the
-  plugin's worker should instead check `RG_CHS_MARKER` (`/dev/shmem/carplaymenu-chs.active`, below) every cycle and stay quiet only
-  while it exists (and clear its own picture when it appears); then `chs_needs_hud` can go and `full:chs) RGHOOK=librghook-chs.so`
-  joins the installer's case.
+  Until 1.5.3 the default came from the installer's probe (`libcpprobe.so`: a TCP connect to 160.48.199.96:30502, closed at once, nothing
+  sent): KOMBI found = `kombi`, else `most`; `status` still runs it. The probe cannot see a MOST HUDTerminal, so `both` is only
+  available with `--cluster both`. There is one MOST sender whatever is chosen (the plugin, `librghook-most/-both`, or the service).
+- **`chs` is the default** (no `--cluster`, full and `--hud`): `librghook-chs.so` is installed as `librghook.so`, and nothing probes any
+  more (`libcpprobe.so` stays for `status`). `--cluster most|kombi|both` give the 1.5.3 senders (the table above); they are also the way
+  back. The installer does not remember whether an earlier `cluster` value was forced or found by the probe (the file holds the kind
+  only), so an install without `--cluster` over `most`, `kombi` or `both` moves to chs and prints that, with the option to keep it.
+  Tried on a computer and in emulation only, never on a car.
+- **How hud.h learns that chs is chosen**: `kombiOnly()` (src/hud.h) reads the first bytes of `carplaymenu/cluster`: `k...` (kombi) or `ch...`
+  (chs) = the full plugin draws nothing on MOST, so the service is the one MOST sender (two flicker). The file is written after the commit
+  (`echo $CLUSTER_KIND`), as before. `test_full_chs_is_recorded_for_the_plugin` checks the recorded value and that hud.h has the test.
+  `RG_CHS_MARKER` (below) is not read by anyone: with the service installed unconditionally the plugin needs no run-time check.
+- **Menu options that act on the app's own drawing only** (nothing reads them when chs is the sender): "Fill toward the turn" (`hud_fill`),
+  "Blink near the turn" (`hud_blink`), "Car and HUD type" (`hud_car`), the file switches `hud_layout`, `hud_box*`, `hud_inst`, `hud_hide`,
+  `hud_text_handles`, `hud_comma`, `hud_colour_day`, `hud_handles*` and the HUD debug log (`hud_debug`); `kombi_*`. "CarPlay directions in the HUD"
+  (`hud_guidance`) still matters: it makes mm-ipod load librghook at all. clusterhud has no preference for fill, blink or colour; its
+  switches are `off_<app>`, `off_cluster`, `off_hud`, `order_<display>_<area>`, `urgent_off_<app>` (its ARCHITECTURE.md, "Switches").
 - **Left-over arrows**: mm-ipod lives for one CarPlay session, and a session ending with an arrow up would leave it on the cluster.
   - While an arrow is shown, `RG_KOMBI_MARKER` (`/dev/shmem/carplaymenu-kombi.shown`) or `RG_MOST_MARKER`
     (`/dev/shmem/carplaymenu-most.shown`) holds mm-ipod's pid.
@@ -904,14 +911,17 @@ display layer does; it is now fitted to the HUD's width, `fitRoad` below).
     cancel; for MOST it uses its own `hud.h` client (`dsiOpen`, wait up to 8 s for registration and the 82/00 host, `drawClear`).
   - A new KOMBI worker also clears any marker it finds before it draws.
 
-## The clusterhud client (`src/rgchs.c`, `librghook-chs.so`; EXPERIMENTAL)
+## The clusterhud client (`src/rgchs.c`, `librghook-chs.so`) and the service
 
 clusterhud (MIT) is a service that owns every output to the cluster and the HUD and takes
 semantic content from apps (its `docs/INTEGRATION.md`). This build makes mm-ipod such an app; nothing in it draws.
 
 - **Build** (`build.sh`): `rghook.c -DRGHOOK_CHS` + `rgchs.c` + clusterhud's `src/client/*.c`, `src/maneuver/maneuver.c`,
-  `src/port/chs_aeabi.c`, compiled from `$CLUSTERHUD_SRC` (default `../clusterhud` next to this repository). Nothing is copied here.
-  Without that checkout the variant is skipped with a message and `plugin/` keeps the committed `librghook-chs.so`. Exactly one set of
+  `src/port/chs_aeabi.c`, compiled from `$CLUSTERHUD_SRC` (default `../clusterhud` next to this repository; a worktree needs the variable).
+  The client's sources are not copied here; the service is: `build.sh` copies the checkout's `plugin/libclusterhud-svc.so` and
+  `plugin/clusterhud.version` into `plugin/` (built there with its `./build.sh`; the build stops if the checkout has no built service, and
+  fails when neither the checkout nor `plugin/` has the two). Without the checkout `plugin/` keeps the committed `librghook-chs.so` and the
+  two service files. Exactly one set of
   hidden `__aeabi_mem*` helpers is in the object (clusterhud's `chs_aeabi.c`; `rghook.c` has none, and no C++ sender is linked, so
   no `--allow-multiple-definition`); the build checks that no `aeabi` symbol is undefined and that there is one `__aeabi_memcpy`.
   The other four outputs are byte for byte what they were: the extra `rg_view` fields exist only under `RGHOOK_CHS`.
@@ -934,6 +944,21 @@ semantic content from apps (its `docs/INTEGRATION.md`). This build makes mm-ipod
   picture stays and is repeated) sends `CHS_NAV_INACTIVE`; "arrived" stays 10 s first. When mm-ipod ends (one CarPlay session) the
   library's destructor sends `INACTIVE` and `chs_close`; whether QNX 6.5 runs it is **not verified** - the service drops a session whose
   pid is gone within a second (3 s without a datagram at the latest) either way.
+- **The service on the unit** (installer: `chs_plan` / `chs_install` / `chs_uninstall` / `chs_stop_service`; the rule is clusterhud's
+  docs/ARCHITECTURE.md, "Installing the service"; a hard dependency: the two files are in `FILES` / `LIBS`, a package without them stops
+  `install` with "No complete plugin"). Every `install` mode and `--cluster` value, after the commit: `$CLUSTERHUD_HOME` =
+  `/var/opt/hmi/data/rw/clusterhud` with `prefs/`, `users/carplay` (the app id of `chs_open("carplay")`), the service when none is there or
+  `version` is lower (three numbers compared as numbers after a digits-only check; unreadable = lower; never an older over a newer; the
+  replaced file goes to `<backup>/libclusterhud-svc.so.replaced`; prefs untouched). **Node and filesystem**: the installer's file work runs
+  on hu-omap (the script forwards itself there), where mm-ipod, the client and `$PLUGIN` are; `/var/opt/hmi/data/rw` is the same
+  (writable, as the plugin is written there) place the plugin lives in, and the client's default home is that path, so the hook finds it
+  without the environment (`CLUSTERHUD_HOME` is not set for mm-ipod anywhere; the wrapper's fallback `/fs/sda1/opt/hmi/data/ID5` would
+  be the same disk). A running old service is the `/bin/cat` with the service preloaded: the installer lists the cats (`pids_of cat`),
+  asks `pidin -p <pid> mem` for the libraries and `kill`s (SIGTERM) the one that shows `libclusterhud-svc.so`; the next client call starts
+  the new one. **Not verified on a unit**: whether `pidin mem` lists the libraries of a process; when it finds none the installer says the
+  old service runs until the head unit restarts. Uninstall removes `users/carplay`; the service is stopped and the home removed only when
+  `users/` is then empty (keyed on `users/carplay`, not on the recorded cluster: an install that never registered touches nothing).
+  `status` always prints version and users. Tests: `ServiceTest` in `tests/test_installer.py`.
 - **No service**: `chs_open` starts it from `$CLUSTERHUD_HOME` when installed; `chs_poll` reporting `CHS_E_NOSVC` for over 10 s stops
   the worker quietly (one log line). `/dev/shmem/carplaymenu-routeguidance` is written as in every build.
   `RG_CHS_MARKER` (`/dev/shmem/carplaymenu-chs.active`, mm-ipod's pid) exists while the service has answered a claim: it is for a plugin
@@ -1179,7 +1204,7 @@ as an argument (macOS's sh brace-expands it inside `-c`).
 | `test_builds.py` | `kBuilds` and `src/tilt_*.json` without firmware: the same 19 places and new code in every build, every branch lands where meant, the 1607 entry and its installer rows; with `CPA_HMI_1607` (the plain HmiMain3D of 1607 Build 153) every 1607 value against the file: tilt originals, hook entries, `CTouchData` loads, the controller send's call and proxy, the playback call; with `CPA_HMI_1903` (1903-490 Build 41) the 1903 entry the same way, the seven flag-code words included |
 | `test_layout.py` | `pbwpatch.h` and `iniwide.h`: synthetic layouts and carplay.ini files; with `CPA_LAYOUTS` (a folder with the package's files, e.g. IDEmu's `cache/bmw-layouts/<build>/...`) the real MINI and common layouts of both builds and carplay.ini, outputs pinned by SHA-256; `hasFullscreenNamed` on a synthetic 1903-like layout, and with `CPA_LAYOUTS/1903/...` the car's common layout of issue #10; `patchCommon1607` (1607, names as indices): synthetic CarPlay state widened (+1 byte, only that state, refused again), A4A's 819 slot / another panel index / two states refused, and with `CPA_LAYOUTS/1607/...` the car's file (`ee50dd54...` -> `62ba4c59...`) |
 | `test_kombi.py` | `kombi.h` against a fake KOMBI on 127.0.0.1: headers, sequences, rejection, cookies, reconnect, probe, the clear's pid check, mappings, the lane row kept through a short gap and sent on its second tick; the street by width (the width table, USPS's list as ghackt sent it, each stage, exits on every exit maneuver, the ruler) |
-| `test_rgchs.py` | `librghook-chs` (experimental, needs a clusterhud checkout in `CLUSTERHUD_SRC`): `rgchs_map` for snapshots of the iPhone's guidance (turns, roundabout exit, arrival, rerouting, lanes and their angle ranges, units, no route); end to end through `rghook.c`, the compiled-in client and clusterhud's host service (null back end log), the session end, and no service |
+| `test_rgchs.py` | `librghook-chs` (needs a clusterhud checkout in `CLUSTERHUD_SRC`): `rgchs_map` for snapshots of the iPhone's guidance (turns, roundabout exit, arrival, rerouting, lanes and their angle ranges, units, no route); end to end through `rghook.c`, the compiled-in client and clusterhud's host service (null back end log), the session end, and no service |
 | `test_rgkombi.py` | `librghook-kombi` end to end: iAP2 messages in, KOMBI frames out, marker, switch off, left-over arrow, BMW-route yield (a log file in place of `sloginfo`), a route-state-0 gap kept and one over 8 s cleared, a maneuver's data waited for, `kombi_road_max` and `kombi_road_ruler` |
 | `test_rghook_reroute.py` | `rghook.c` (issue #9): the start marker skipped after a reroute, the distance in each unit, `keep_start_marker`, the cases left as before |
 

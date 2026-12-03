@@ -9,6 +9,7 @@ The clusterhud client library is compiled in from a clusterhud checkout, as buil
    service with the null back end; its log ($CHS_SHM_DIR/clusterhud-null.log) shows the maneuvers. A service that is not there ends
    the worker quietly after 10 s.
 """
+import re
 import os
 import shutil
 import socket
@@ -368,14 +369,14 @@ class EndToEnd(unittest.TestCase):
         self.start_client()
         self.msg(0x5202, maneuver(0, 1, 'Main Street', -90, 800))                          # left turn
         self.msg(0x5201, update(idx=0, metres=450, text='450 m'))
-        text = self.wait_log(lambda t: 'dist=450 road="Main Street"' in t)
-        self.assertIn('show_guidance d=1 man=3 dir=1 dist=450 road="Main Street"', text)    # TURN, LEFT, 450 m
+        text = self.wait_log(lambda t: re.search(r'dist=450 .*road=\"Main Street\"', t))
+        self.assertRegex(text, r'show_guidance d=1 .*man=3 dir=1 dist=450 .*road=\"Main Street\"')    # TURN, LEFT, 450 m
         self.msg(0x5201, update(idx=0, metres=400, text='400 m'))
-        self.wait_log(lambda t: 'dist=400 road="Main Street"' in t)
+        self.wait_log(lambda t: re.search(r'dist=400 .*road=\"Main Street\"', t))
         self.msg(0x5202, maneuver(1, 30, 'Ring Road', 150))                                 # roundabout, exit 3
         self.msg(0x5201, update(idx=1, metres=300, text='300 m'))
-        text = self.wait_log(lambda t: 'dist=300 road="Ring Road"' in t)
-        self.assertIn('show_guidance d=1 man=10 dir=2 dist=300 road="Ring Road"', text)
+        text = self.wait_log(lambda t: re.search(r'dist=300 .*road=\"Ring Road\"', t))
+        self.assertRegex(text, r'show_guidance d=1 .*man=10 dir=2 dist=300 .*road=\"Ring Road\"')
         self.assertIn('OWNED', self.rglog())                                                # the events go to rghook.log
         self.assertTrue((self.shm / 'clusterhud-state').exists())
         self.msg(0x5201, update(state=2, idx=1, metres=0, text='0 m'))                      # arrived: shown, then taken back
@@ -386,10 +387,10 @@ class EndToEnd(unittest.TestCase):
         self.start_client()
         self.msg(0x5202, maneuver(0, 2, 'Oak Avenue', 90))
         self.msg(0x5201, update(idx=0, metres=200, text='200 m'))
-        self.wait_log(lambda t: 'dist=200 road="Oak Avenue"' in t)
+        self.wait_log(lambda t: re.search(r'dist=200 .*road=\"Oak Avenue\"', t))
         self.send('exit')                                                                   # the destructor: INACTIVE, chs_close
         self.client.wait(timeout=10)
-        text = self.wait_log(lambda t: 'clear' in t.split('dist=200 road="Oak Avenue"')[-1])
+        text = self.wait_log(lambda t: 'clear' in re.split(r'dist=200 .*road="Oak Avenue"', t)[-1])
         self.assertIn('clear', text)
 
     def test_no_service_ends_the_worker_quietly(self):

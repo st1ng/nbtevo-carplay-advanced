@@ -1821,8 +1821,9 @@ void runCmds() {
   logf1("CarPlayMenu: HUD: test channel ran %u calls", ran);
 }
 
-// The installer's choice (carplaymenu/cluster: most / kombi / both). "kombi": librghook-kombi.so sends the directions to the Ethernet
-// KOMBI and nothing is drawn here, even on a car that also has a MOST HUDTerminal; "most", "both" or no file: drawn here as before.
+// The installer's choice (carplaymenu/cluster: most / kombi / both / chs). "kombi": librghook-kombi.so sends the directions to the
+// Ethernet KOMBI and nothing is drawn here, even on a car that also has a MOST HUDTerminal; "chs": librghook-chs.so hands them to the
+// clusterhud service, which is then the one MOST sender, so nothing is drawn here either; "most", "both" or no file: drawn here as before.
 bool kombiOnly() {
   int fd = open("/var/opt/hmi/data/rw/carplaymenu/cluster", 0);
   if (fd < 0)
@@ -1831,7 +1832,7 @@ bool kombiOnly() {
   long n = read(fd, b, sizeof b - 1);
   close(fd);
   (void)n;
-  return b[0] == 'k';
+  return b[0] == 'k' || (b[0] == 'c' && b[1] == 'h');
 }
 
 // ---- set-up: terminals, handles, picture size -----------------------------------------------------------------------------------
@@ -2301,7 +2302,7 @@ void *worker(void *) {
   u32 navLogs = 0, lastLive = 0;
   const u32 kGuideGapMs = 8000;
   if (kombi && g_log)
-    g_log("CarPlayMenu: HUD: cluster 'kombi': the directions go to the KOMBI from librghook-kombi.so, nothing drawn on MOST");
+    g_log("CarPlayMenu: HUD: cluster 'kombi' or 'chs': the directions go out from the librghook in mm-ipod, nothing drawn on MOST");
   for (;;) {
     // without a route every 1 s (the file only exists in a session with guidance); 300 ms while an effect runs (the blink's 600 ms phase)
     usleep(g_noFile && !g_shown ? 1000000 : g_shown && (g_fillOn || g_blinkOn) ? 300000 : 500000);
