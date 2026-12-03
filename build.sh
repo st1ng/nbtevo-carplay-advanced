@@ -118,7 +118,28 @@ for f in $H264/common/src/*.cpp $H264/decoder/core/src/*.cpp $H264/decoder/plus/
   [ -f $o ] && [ $o -nt $f ] || clang "${HCF[@]}" -c $f -o $o
   H264O+=($o)
 done
-"${LD[@]}" -soname libcppip.so -o $OUT/libcppip.so out/pipplayer.o "${H264O[@]}" "${LIBS[@]}"
+# with a clusterhud checkout (CLUSTERHUD_SRC, as librghook-chs.so below) the player also has the clusterhud client (hud_video sender 1):
+# its sources without chs_aeabi.c (pipplayer.cpp has hidden __aeabi_mem* copies of its own)
+CHS=${CLUSTERHUD_SRC:-../clusterhud}
+PIP_CHS_O=()
+if [ -f "$CHS/include/clusterhud.h" ] && [ -f "$CHS/src/client/clusterhud_client.c" ]; then
+  mkdir -p out/chs-pip
+  for f in $CHS/src/client/*.c; do
+    o=out/chs-pip/$(basename $f .c).o
+    clang -target armv7-none-eabi -march=armv7-a -mfloat-abi=soft -ffreestanding -fPIC -Os -mno-unaligned-access -nostdlib -std=gnu99 \
+          -fvisibility=hidden -Wall -Wextra -I$CHS/include -I$CHS/src/proto -I$CHS/src/port -c $f -o $o
+    PIP_CHS_O+=($o)
+  done
+  clang "${CF[@]}" -DCPPIP_CHS -I$CHS/include -c src/pipplayer.cpp -o out/pipplayer.o
+  echo "libcppip.so: with the clusterhud client from $CHS (hud_video sender 1)"
+else
+  echo "build.sh: libcppip.so without the clusterhud client (no checkout at $CHS): hud_video sender 1 falls back to the test channel"
+fi
+"${LD[@]}" -soname libcppip.so -o $OUT/libcppip.so out/pipplayer.o "${PIP_CHS_O[@]}" "${H264O[@]}" "${LIBS[@]}"
+OBJDUMP=${OBJDUMP:-$(command -v llvm-objdump || command -v /opt/homebrew/opt/llvm/bin/llvm-objdump || command -v objdump)}
+if [ -n "$OBJDUMP" ] && "$OBJDUMP" -T $OUT/libcppip.so | grep UND | grep aeabi; then
+  echo "build.sh: libcppip.so leaves the EABI helpers above undefined" >&2; exit 1
+fi
 # "Add route guidance to HUD": preloaded into mm-ipod
 clang -target armv7-none-eabi -march=armv7-a -mfloat-abi=soft -ffreestanding -fPIC -Os -mno-unaligned-access \
       -Wno-incompatible-library-redeclaration -Wno-builtin-requires-header -c src/rghook.c -o out/rghook.o

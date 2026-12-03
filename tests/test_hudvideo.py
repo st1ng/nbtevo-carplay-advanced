@@ -120,6 +120,16 @@ static bool put(const char *t, unsigned n) { pthread_mutex_lock(&pm); tick(); if
 static bool pending() { pthread_mutex_lock(&pm); tick(); bool r = cmd; pthread_mutex_unlock(&pm); return r; }
 static bool done() { pthread_mutex_lock(&pm); tick(); bool r = doneMark; pthread_mutex_unlock(&pm); return r; }
 static void clearDone() { pthread_mutex_lock(&pm); doneMark = false; pthread_mutex_unlock(&pm); }
+// the fake clusterhud service (sender 1): a picture is "going out" for 200 ms; chs_bitmap meanwhile says busy
+static unsigned long long chsFreeAt = 0;
+static int chsTaken = 0, chsBusy = 0, chsIdle = 0, chsEnd = 0, chsBadSize = 0;
+static int picture(const unsigned char *bgra, unsigned w, unsigned h, int x, int y) {
+  if (w != 248 || h != 116 || x != 0 || y != 0 || bgra[3] != 255) chsBadSize++;
+  unsigned long long n = nowUs();
+  if (n < chsFreeAt) { chsBusy++; return 0; }
+  chsFreeAt = n + 200000; chsTaken++; return 1; }
+static void idle() { chsIdle++; }
+static void end() { chsEnd++; }
 static Fake A;
 static pip::HudVideo<Fake> V;
 static int feedListen;
@@ -153,12 +163,14 @@ int main(int argc, char **argv) {
                                          atoi(argv[6]), atoi(argv[7]))
                          : pip::hvBatch(b.data(), (unsigned)b.size(), atoi(argv[2]), atoi(argv[3]), atoi(argv[4]) != 0, out, sizeof out - 1);
     printf("%u\n%s", n, n ? out : ""); return 0; }
-  if (mode == "parse") { pip::HvConfig c; c.defaults(); c.parse(argv[2]); printf("%u %u %u %d %d %u %u\n", c.w, c.h, c.colours, c.x, c.y, c.seg, c.tx); return 0; }
+  if (mode == "parse") { pip::HvConfig c; c.defaults(); c.parse(argv[2]); printf("%u %u %u %d %d %u %u %u\n", c.w, c.h, c.colours, c.x, c.y, c.seg, c.tx, c.sender); return 0; }
   // loop <access units file>
   auFile = argv[2];
   pip::g_log = say;
   pip::HvConfig c; c.defaults();
-  pip::HvIo io = { put, pending, done, clearDone, 0 };
+  pip::HvIo io = { put, pending, done, clearDone, 0, 0, 0, 0 };
+  bool chs = argc > 3 && !strcmp(argv[3], "chs");
+  if (chs) { c.parse("248 116 8 0 0 438 0 1"); io.picture = picture; io.idle = idle; io.end = end; }
   feedListen = socket(AF_INET, SOCK_STREAM, 0);
   struct sockaddr_in a = {0}; a.sin_family = AF_INET; a.sin_addr.s_addr = htonl(0x7f000001);
   bind(feedListen, (struct sockaddr *)&a, sizeof a); listen(feedListen, 1);
@@ -171,6 +183,7 @@ int main(int argc, char **argv) {
   V.stop();
   pthread_join(ft, 0);
   printf("taken %u dropped %u drawn %u batches %zu overlap %d reads %d\n", taken, dropped, drawn, batches.size(), (int)overlap, A.reads);
+  if (chs) printf("chs taken %d busy %d idle %d end %d badsize %d\n", chsTaken, chsBusy, chsIdle, chsEnd, chsBadSize);
   for (auto &s : batches) { printf("BATCH %zu ", s.size()); for (char ch : s) putchar(ch == '\n' ? '|' : ch); printf("\n"); }
   return 0;
 }
@@ -319,11 +332,26 @@ class HudVideo(unittest.TestCase):
         self.assertEqual(self.run_exe('batch', 0, 0, 0, f, 2003, 1), '0\n')      # more than one block: refused
 
     def test_parse(self):
-        self.assertEqual(self.run_exe('parse', ''), '248 116 8 0 0 438 0\n')
-        self.assertEqual(self.run_exe('parse', '408 120 6 -158 0\n'), '408 120 6 -158 0 438 0\n')
-        self.assertEqual(self.run_exe('parse', '250 116 40'), '248 116 8 0 0 438 0\n')
-        self.assertEqual(self.run_exe('parse', '248 116 8 0 0 2002 1'), '248 116 8 0 0 2002 1\n')
-        self.assertEqual(self.run_exe('parse', '248 116 8 0 0 2003 2'), '248 116 8 0 0 438 0\n')  # too long a call, no type 2  # width not a multiple of 4, too many colours
+        self.assertEqual(self.run_exe('parse', ''), '248 116 8 0 0 438 0 0\n')
+        self.assertEqual(self.run_exe('parse', '408 120 6 -158 0\n'), '408 120 6 -158 0 438 0 0\n')
+        self.assertEqual(self.run_exe('parse', '250 116 40'), '248 116 8 0 0 438 0 0\n')
+        self.assertEqual(self.run_exe('parse', '248 116 8 0 0 2002 1'), '248 116 8 0 0 2002 1 0\n')
+        self.assertEqual(self.run_exe('parse', '408 119 8 -158 0 438 0 1'), '408 119 8 -158 0 438 0 1\n')
+        self.assertEqual(self.run_exe('parse', '248 116 8 0 0 2003 2'), '248 116 8 0 0 438 0 0\n')  # too long a call, no type 2
+
+    def test_loop_clusterhud_sender(self):
+        out = self.run_exe('loop', self.aus, 'chs')
+        self.assertIn('video 1', out)
+        chs = [l for l in out.splitlines() if l.startswith('chs ')][0].split()
+        taken, busy, idle, end, bad = (int(chs[i]) for i in (2, 4, 6, 8, 10))
+        stats = [l for l in out.splitlines() if l.startswith('taken ')][0].split()
+        self.assertEqual(int(stats[7]), 0, 'no test channel batch with sender 1')
+        self.assertGreaterEqual(taken, 3)
+        self.assertEqual(int(stats[5]), taken)                       # drawn = pictures the service took
+        self.assertGreater(busy, 0)                                  # the service was busy at times: pictures dropped, not queued
+        self.assertGreater(idle, taken)                              # the heartbeat every turn
+        self.assertEqual((end, bad), (1, 0), out)
+        self.assertIn('to clusterhud', out)
 
     def test_loop_one_batch_at_a_time_dropping_between(self):
         out = self.run_exe('loop', self.aus)

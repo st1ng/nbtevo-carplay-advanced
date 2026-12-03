@@ -20,12 +20,14 @@ steps; `tools/speedprobe.py` the timings of step 4; `tools/altscreen_car.sh` the
 | 1 | install the combined build (clusterhud = sender), probe on with the cluster map 248 x 116, URL live; one reboot | `CPA_ALT_LIVE=1 sh tools/altscreen_car.sh try "248 116 2 1 2 16 1"` |
 | 2 | clusterhud prefs; first look (before the iPhone) | `python3 tools/car_session.py prefs log=2 keep=1` then `python3 tools/car_session.py snap installed` |
 | 3 | connect the iPhone, Apple Maps route, "CarPlay directions in HUD" on; the service started? | `python3 tools/car_session.py snap started` (pid, exefile, pidin mem, home, prefs, kept state, state text, log) |
+| 3a | the service's own view (items 2, 11): caps, area info, palette, bitmap probe | `python3 tools/car_session.py caps` (clusterhud's chs_tool, run from /dev/shmem; nothing installed) |
 | 4 | guidance through clusterhud (First 4, items 4 / 5 / 10); photos | `python3 tools/car_session.py log 60`; menu: Fill, Blink, colours, comma, street, mono, convex |
 | 5 | transmission types (First 5, item 3) | `python3 tools/car_session.py tx 4` / `tx 0` / `tx 1` / `tx auto`, reconnect between, `snap tx4` etc. |
 | 6 | factory take-over (First 6) | BMW route guidance on and off; `python3 tools/car_session.py snap factory` |
 | 7 | stop / kill (First 7, item 7) | `python3 tools/car_session.py term`, then `python3 tools/car_session.py kill9` |
 | 8 | mm-ipod alive all session (item 9) | `python3 tools/car_session.py mmipod` now and then (a new pid = a reset) |
-| 9 | HUD video (step 2; the app's test channel, not clusterhud: decide in the car) | on hu-omap `echo "248 116 8" > /var/opt/hmi/data/rw/carplaymenu/hud_video`, reconnect; `/dev/shmem/cppip.log` |
+| 9 | HUD video (step 2) THROUGH CLUSTERHUD (the order rule): the player sends chs_bitmap (app id carplay-video, HUD map area) | on hu-omap `echo "248 116 8 0 0 438 0 1" > /var/opt/hmi/data/rw/carplaymenu/hud_video`, reconnect; `/dev/shmem/cppip.log` ("to clusterhud", refusals with their limit) and `car_session.py log`; full HUD: `"408 119 8 -158 0 438 0 1"` (the service's extended box is 410 x 119: 120 rows are refused). Does the video push the guidance off (extended covers GUIDANCE)? Then the test channel for comparison: `"248 116 8"` (sender 0) |
+| 9a | bitmaps through the service (items 3 / 11, steps 4.2 / 4.6), `hud_video` off | `python3 tools/car_session.py bitmap bands`, `bitmap checker 408x119 -158,0`, a PNG; each with `tx 4` / `tx 0` / `tx 1` (reconnect between): the log's times per picture |
 | 10 | dpi (step 3), one reboot each | `CPA_ALT_LIVE=1 sh tools/altscreen_car.sh try "248 116 2 1 2 16 1 100"` (then 200, 300) |
 | 11 | timings (step 4.1 / 4.2 / 4.6a), `hud_video` off; the HUD shows each picture | `python3 tools/speedprobe.py <picture> --table --out BACKUP/session-<date>/speed.log` (picture: `BACKUP/session-20261202/crop.png` from the altscreen-pip-stub worktree, or any PNG) |
 | 12 | 4.6b if type 1 draws: the HUD video with 2 KB calls | `echo "248 116 8 0 0 2002 1" > .../carplaymenu/hud_video`, reconnect |
@@ -44,8 +46,12 @@ Built for this (2026-12-03, on `car-session-next`, not run in a car):
   4.2 and 4.6a in a row.
 - `tools/car_session.py` (above); `altscreen_car.sh try` keeps the installer's sender (clusterhud) instead of forcing `--cluster most`
   (`CPA_CLUSTER=most` for the old one), `CPA_ALT_LIVE=1` writes `alt_screen_url_live`.
-- Not built: a clusterhud client for the HUD video (step 2 and the bitmap rows of the table go through the app's test channel or
-  not at all: decide in the car); a car-side `chs_caps` (the state file's text part is read instead).
+- `hud_video`'s 8th number = sender: 1 sends each picture to clusterhud (`chs_bitmap`, app id `carplay-video`, the HUD's map area,
+  the extended box when x < 0; dropped while the service is busy); `libcppip.so` has the clusterhud client compiled in.
+- clusterhud branch `car-tools` (worktree `~/Trees/clusterhud-car`, from main b886949): `tools/target/chs_tool.c` ->
+  `plugin/libchs-tool.so`, a preload tool for the unit (`caps`, `bitmap`); `car_session.py caps` / `bitmap` copy it to /dev/shmem
+  and run it. Checked on the computer against the service with its null back end (mini-f5x-hud): caps as the profile says,
+  248 x 116 pictures taken, 408 x 120 extended refused (height limit 119).
 
 ## Where things stand (2026-12-02, end of the session)
 
@@ -122,7 +128,7 @@ Built for this (2026-12-03, on `car-session-next`, not run in a car):
      log from `/dev/shmem/clusterhud.log` (pref `log` 2). If a car-side `chs_caps` is wanted, build it for the target first.
    - **For step 2 through clusterhud** (see the table): the player needs a clusterhud client: decode as now (OpenH264) and send
      `chs_video` with `CHS_CODEC_RAW_BGRA` (the service has no decoder: `src/render/h264_stub.c`) or `chs_bitmap` ARGB8888 frames to
-     `CHS_AREA_MAP` on the HUD, dropping on `CHS_E_BUSY`. Not written yet: decide whether to build it before the session.
+     `CHS_AREA_MAP` on the HUD, dropping on `CHS_E_BUSY`. Built 2026-12-03: `hud_video` sender 1 (chs_bitmap; see the run sheet).
 
 ## First: clusterhud on the F54 (30 min, needs step 0.6)
 
@@ -193,7 +199,7 @@ BT addresses, street names), the kept state (`most_tx_00`, handles), photo paths
 | 8 | installer: home with `version` and `users/carplay`; `/proc/<pid>/exefile` readable and `/bin/cat`; `pidin -p <pid> mem` lists preloaded libraries (fall-back path); upgrade over 1.5.3 moves the sender to `chs`; `--cluster most` gives the old sender back; uninstall as last user removes the home | (1), (8a); the `--cluster most` and uninstall checks at the end of the session, then reinstall what stays in the car |
 | 9 | worker stack in mm-ipod (hook's shape temporary ~9 KB): any crash or reset of mm-ipod | whole session: `pidin` start times of mm-ipod, `sloginfo` |
 | 10 | text: 32 characters per line, long road names shortened correctly; UTF-16 / fall-back coding; comma rule | (4); a route with a long road name; comma on and off |
-| 11 | bitmaps (if time): `chs_bitmap_probe` figures for the junction view (250 x 116 nominal, extended ~410 x 119 at x = -158) | no bitmap client exists: only if one is built before the session |
+| 11 | bitmaps (if time): `chs_bitmap_probe` figures for the junction view (250 x 116 nominal, extended ~410 x 119 at x = -158) | `car_session.py caps` (probe figures), `car_session.py bitmap` (pictures), HUD video with sender 1 |
 
 Not testable on the F54 (for the record only): the 6WB palette table, MINI digital tone mapping, SOME/IP guidance and "no
 distance" on G-series / Supra, H.264 and PiP output (stubs).
@@ -203,14 +209,14 @@ distance" on G-series / Supra, H.264 and PiP output (stubs).
 | step | through clusterhud? | what is missing / how |
 |---|---|---|
 | 1 install | yes (it is the install of the First step) | the combined build |
-| 2 HUD video (software decoder) | **not yet** | the player has no clusterhud client (step 0.6, last item); the service has no H.264 decoder: the player sends BGRA / ARGB frames as `chs_video` RAW_BGRA or `chs_bitmap`; the CarPlay-drop question (reason 248) does not depend on the sender |
+| 2 HUD video (software decoder) | yes: `hud_video` sender 1 (chs_bitmap of the decoded picture) | the CarPlay-drop question (reason 248) does not depend on the sender |
 | 3 cluster map scale (dpi) | yes for the iPhone side (alt-screen probe, independent of the sender); the HUD picture needs step 2's client | |
 | 4.1 pacing (ack 300 / 70 / 50) | **no** | clusterhud has no raw call or pacing setting; its own pacing is internal (log times only). Run on the test channel only if decided so in the car |
-| 4.2 tx 4 batches | yes: `prefs/most_tx` 4 vs 0 with a bitmap (`chs_bitmap` needs a client: step 2's, or a test client) | |
+| 4.2 tx 4 batches | yes: `car_session.py tx 4` / `tx 0` with `car_session.py bitmap` | |
 | 4.4 partial redraw (patch, 21F, pile-up, 0x14 swap) | **no** | no raw calls; the service replaces the whole picture (one drawing / bitmap per area). The answers would change how the service sends |
 | 4.5 ImageGetSize | yes | the service asks C04 itself: caps / `chs_bitmap_probe` answer (`source` MEASURED) in `clusterhud-state` and the log |
-| 4.6 C05 over MOST High (type 1, ~2 KB calls) | yes, with a bitmap client | `prefs/most_tx` 1: the service then sends C05 in segments of up to 2002 bytes (`src/backend/most_hudterm/draw.c` `bmp_seg_bytes`); the log's times against `most_tx` 0. Needs step 2's client or a test client for `chs_bitmap` |
-| 5 cluster scene URLs | yes (alt-screen probe, independent of the sender) | the HUD view of each URL needs step 2's client |
+| 4.6 C05 over MOST High (type 1, ~2 KB calls) | yes | `car_session.py tx 1` then `car_session.py bitmap ...`: the service sends C05 in segments of up to 2002 bytes (`src/backend/most_hudterm/draw.c` `bmp_seg_bytes`); the log's times against `tx 0` |
+| 5 cluster scene URLs | yes (alt-screen probe, independent of the sender) | the HUD view of each URL with `hud_video` sender 1 |
 | KI list, Tf2 / Tf3 texts, raw `vis` / `raw` probes (`/var/hud_probe.sh`) | **no** | test channel only |
 
 ## Step 1: install and check (10 min)

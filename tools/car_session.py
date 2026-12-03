@@ -17,6 +17,13 @@ Everything it copies lands in BACKUP/session-<YYYYMMDD>/ (car data: gitignored, 
                                                               client's new service (new pid file) and its first drawing
     python3 tools/car_session.py log [n]                      the last n (40) lines of /dev/shmem/clusterhud.log
     python3 tools/car_session.py mmipod                       mm-ipod's pid and start (item 9: a reset shows as a new pid)
+    python3 tools/car_session.py caps                         clusterhud's chs_tool on the unit: chs_caps, area_info and
+                                                              chs_bitmap_probe for the HUD (libchs-tool.so into /dev/shmem, run as
+                                                              CHS_TOOL=caps LD_PRELOAD=... /bin/cat; app id chs-tool)
+    python3 tools/car_session.py bitmap <pattern|picture.png> [WxH] [x,y] [ext] [count] [hold s] [map|side]
+                                                              test pictures through the service (items 3 / 11, steps 4.2 / 4.6 with
+                                                              `tx`): bands, checker, ramp, frame, or a PNG (converted to BGRA here);
+                                                              default 248x116 at 0,0, 3 pictures, 10 s up; the service log's times
   cluster scene URLs (step 5; needs alt_screen_url_live, set by: CPA_ALT_LIVE=1 sh tools/altscreen_car.sh try ...):
     python3 tools/car_session.py url list                     the numbered URLs
     python3 tools/car_session.py url <nr | next | URL>        write alt_screen_url, wait for the probe's showUI line and 10 s of
@@ -236,6 +243,53 @@ def cmd_kill9(car, args):
     snapshot(car, 'after-kill9')
 
 
+TOOL_LIB = os.environ.get('CHS_TOOL_LIB', os.path.expanduser('~/Trees/clusterhud-car/plugin/libchs-tool.so'))
+
+
+def run_tool(car, cmd, secs):
+    if not os.path.exists(TOOL_LIB):
+        sys.exit('no %s: build it (clusterhud branch car-tools: ./build.sh) or set CHS_TOOL_LIB' % TOOL_LIB)
+    car.hu.omap('cat > %s/libchs-tool.so && chmod 755 %s/libchs-tool.so' % (SHM, SHM), open(TOOL_LIB, 'rb').read())
+    t0 = time.time()
+    out = car.sh('CHS_TOOL=%s LD_PRELOAD=%s/libchs-tool.so /bin/cat </dev/null 2>&1; echo "exit $?"' % (shlex.quote(cmd), SHM))
+    if not out.strip():
+        out = car.sh('cat %s/chs-tool.out' % SHM)
+    print(out.rstrip())
+    print('(%.1f s)' % (time.time() - t0))
+    return out
+
+
+def cmd_caps(car, args):
+    out = run_tool(car, 'caps', 30)
+    print('saved:', save('chs', '%02d-caps.txt' % next_no('chs'), out))
+
+
+def cmd_bitmap(car, args):
+    if not args:
+        sys.exit('bitmap <bands|checker|ramp|frame|picture.png> [WxH] [x,y] [ext 0|1] [count] [hold s] [map|side]')
+    src = args[0]
+    w, h = (int(v) for v in (args[1] if len(args) > 1 else '248x116').lower().split('x'))
+    x, y = (int(v) for v in (args[2] if len(args) > 2 else '0,0').split(','))
+    ext = args[3] if len(args) > 3 else ('1' if x < 0 or y < 0 else '0')
+    count = args[4] if len(args) > 4 else '3'
+    hold = args[5] if len(args) > 5 else '10'
+    area = args[6] if len(args) > 6 else 'map'
+    if os.path.exists(src):
+        C.need_pil()
+        from PIL import Image
+        im = Image.open(src).convert('RGBA').resize((w, h))
+        r, g, b, a = im.split()
+        car.hu.omap('cat > %s/chs-tool.bgra' % SHM, Image.merge('RGBA', (b, g, r, a)).tobytes())
+        src = SHM + '/chs-tool.bgra'
+    cmd = ' '.join(['bitmap', src, str(w), str(h), str(x), str(y), ext, count, hold, area])
+    start = len(car.raw(SHM + '/clusterhud.log').splitlines())
+    out = run_tool(car, cmd, int(hold) + 40)
+    log = car.raw(SHM + '/clusterhud.log').decode('latin1').splitlines()[start:]
+    print('--- clusterhud.log meanwhile (%d lines):' % len(log))
+    print('\n'.join(log[-40:]))
+    print('saved:', save('chs', '%02d-bitmap-%dx%d.txt' % (next_no('chs'), w, h), out + '\n--- clusterhud.log\n' + '\n'.join(log) + '\n'))
+
+
 def cmd_log(car, args):
     n = int(args[0]) if args else 40
     print('\n'.join(car.raw(SHM + '/clusterhud.log').decode('latin1').splitlines()[-n:]))
@@ -352,7 +406,7 @@ def cmd_report(car, args):
 
 
 CMDS = {'prefs': cmd_prefs, 'snap': cmd_snap, 'tx': cmd_tx, 'term': cmd_term, 'kill9': cmd_kill9, 'log': cmd_log,
-        'mmipod': cmd_mmipod, 'url': cmd_url, 'offers': cmd_offers, 'fetch': cmd_fetch, 'report': cmd_report}
+        'mmipod': cmd_mmipod, 'caps': cmd_caps, 'bitmap': cmd_bitmap, 'url': cmd_url, 'offers': cmd_offers, 'fetch': cmd_fetch, 'report': cmd_report}
 
 
 def main(argv):

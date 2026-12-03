@@ -22,6 +22,9 @@ void _exit(int);
 #include "pipapi.h"
 #include "pipplayer.h"
 #include "hudvideo.h"
+#ifdef CPPIP_CHS
+#include "clusterhud.h"
+#endif
 
 extern "C" {
 __attribute__((visibility("hidden"))) void __aeabi_memcpy8(void *d, const void *s, __SIZE_TYPE__ n) {
@@ -145,6 +148,107 @@ void hvClearDone() {
   unlink(kHvDone);
 }
 pip::UnitApi g_api;
+#ifdef CPPIP_CHS
+// hud_video sender 1: the pictures go to the clusterhud service as chs_bitmap (app id "carplay-video", the HUD's map area; the
+// extended box when x < 0). The client is compiled in from a clusterhud checkout (build.sh, CLUSTERHUD_SRC), as librghook-chs.so's.
+chs_t *g_chs;
+bool g_chsClaimed, g_chsExt;
+unsigned long long g_chsPoll;
+void chsLog(const char *pre, int code, const char *post) {
+  char m[160], t[24];
+  unsigned k = 0;
+  for (const char *x = pre; *x && k + 1 < sizeof m; x++)
+    m[k++] = *x;
+  pip::fmtU(t, code < 0 ? "-" : "", (unsigned long)(code < 0 ? -code : code));
+  for (const char *x = t; *x && k + 1 < sizeof m; x++)
+    m[k++] = *x;
+  for (const char *x = post; *x && k + 1 < sizeof m; x++)
+    m[k++] = *x;
+  m[k] = 0;
+  logLine(m);
+}
+void chsIdle() {
+  if (!g_chs)
+    return;
+  struct chs_event ev;
+  int r;
+  while ((r = chs_poll(g_chs, &ev)) == 1) {
+    if (ev.display != CHS_DISPLAY_HUD && ev.type != CHS_EV_REFUSED)
+      continue;
+    static const char *const T[] = { "none", "owned", "preempted", "resumed", "factory", "caps changed", "restarted", "refused" };
+    char m[96];
+    unsigned k = 0;
+    for (const char *x = "hud video: clusterhud event "; *x; x++)
+      m[k++] = *x;
+    for (const char *x = ev.type < 8 ? T[ev.type] : "?"; *x && k + 1 < sizeof m; x++)
+      m[k++] = *x;
+    m[k] = 0;
+    logLine(m);
+    if (ev.type == CHS_EV_REFUSED) {
+      struct chs_limit l;
+      if (chs_last_limit(g_chs, &l) == 0) {
+        chsLog("hud video: clusterhud limit ", l.what, "");
+        chsLog("  limit ", l.limit, "");
+        chsLog("  asked ", l.asked, "");
+      }
+    }
+  }
+}
+int chsPicture(const unsigned char *bgra, unsigned w, unsigned h, int x, int y) {
+  if (!g_chs) {
+    g_chs = chs_open("carplay-video", CHS_ABI);
+    if (!g_chs) {
+      logLine("hud video: chs_open failed");
+      return -1;
+    }
+    logLine("hud video: clusterhud session opened (carplay-video)");
+  }
+  if (!g_chsClaimed) {
+    g_chsExt = x < 0 || y < 0;
+    int r = chs_claim(g_chs, CHS_DISPLAY_HUD, CHS_AREA_MAP, CHS_KIND_BITMAP, g_chsExt ? CHS_CLAIM_EXTENDED : 0);
+    chsLog("hud video: claim of the HUD map area: ", r, g_chsExt ? " (extended)" : "");
+    if (r && r != CHS_E_PENDING)
+      return -1;
+    g_chsClaimed = true;
+  }
+  struct chs_bitmap b;
+  memset(&b, 0, sizeof b);
+  b.x = (short)x, b.y = (short)y, b.w = (unsigned short)w, b.h = (unsigned short)h;
+  b.format = CHS_PIX_ARGB8888;  // BGRA bytes = little-endian 0xAARRGGBB words
+  b.flags = g_chsExt ? CHS_BMP_EXTENDED : 0;
+  b.pixels = bgra;
+  int r = chs_bitmap(g_chs, CHS_DISPLAY_HUD, CHS_AREA_MAP, &b);
+  if (r == 0)
+    return 1;
+  if (r == CHS_E_BUSY || r == CHS_E_PENDING)
+    return 0;
+  chsLog("hud video: chs_bitmap: ", r, "");
+  if (r == CHS_E_TOO_BIG) {
+    struct chs_limit l;
+    if (chs_last_limit(g_chs, &l) == 0) {
+      chsLog("  limit ", l.what, "");
+      chsLog("  is ", l.limit, "");
+      chsLog("  asked ", l.asked, "");
+    }
+  }
+  return r == CHS_E_NOSVC ? 0 : -1;
+}
+void chsEnd() {
+  if (!g_chs)
+    return;
+  struct chs_bitmap b;
+  memset(&b, 0, sizeof b);
+  chs_bitmap(g_chs, CHS_DISPLAY_HUD, CHS_AREA_MAP, &b);  // pixels 0: the picture removed
+  chs_release(g_chs, CHS_DISPLAY_HUD, CHS_AREA_MAP);
+  for (int i = 0; i < 5; i++) {  // the datagrams out before the session ends
+    chsIdle();
+    g_api.sleep_ms(20);
+  }
+  chs_close(g_chs);
+  g_chs = 0;
+  logLine("hud video: clusterhud session closed");
+}
+#endif
 pip::Player<pip::UnitApi> g_player;
 pip::HudVideo<pip::UnitApi> g_hud;
 }  // namespace
@@ -166,7 +270,13 @@ __attribute__((constructor)) void cpPip() {
     char s[64];
     switchText("hud_video", s, sizeof s);
     hc.parse(s);
-    pip::HvIo io = { hvPut, hvPending, hvDone, hvClearDone, hvDump };
+#ifdef CPPIP_CHS
+    pip::HvIo io = { hvPut, hvPending, hvDone, hvClearDone, hvDump, chsPicture, chsIdle, chsEnd };
+#else
+    pip::HvIo io = { hvPut, hvPending, hvDone, hvClearDone, hvDump, 0, 0, 0 };
+    if (hc.sender == 1)
+      logLine("hud video: sender 1 (clusterhud) asked for, but this build has no clusterhud client: the test channel instead");
+#endif
     char m[96];
     unsigned k = 0;
     const char *head = "hud video: started, picture ";

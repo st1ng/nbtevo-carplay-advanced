@@ -16,9 +16,11 @@
 //     (written beside the command file and renamed into place); every picture decoded meanwhile is dropped;
 //   - the first batch (and every 30th) also shows frame 3 and the junction view (hides frame 1, as hud_c05.py --visible); at the
 //     end of the stream a last batch hides them and shows frame 1 again.
-// Switch file hud_video: "[w] [h] [colours] [x] [y] [seg] [tx]" (all optional; default 248 116 8 0 0 438 0; w a multiple of 4; x, y
-// signed; seg: C05 picture bytes a call, 1..2002 (more than 438 needs the plugin's 2048-byte test channel calls); tx: the calls' DSI
-// transmission type 0, 1 (one MOST High message a call: 2002 bytes = one block) or 4).
+// Switch file hud_video: "[w] [h] [colours] [x] [y] [seg] [tx] [sender]" (all optional; default 248 116 8 0 0 438 0 0; w a multiple of
+// 4; x, y signed; seg: C05 picture bytes a call, 1..2002 (more than 438 needs the plugin's 2048-byte test channel calls); tx: the calls'
+// DSI transmission type 0, 1 (one MOST High message a call: 2002 bytes = one block) or 4). sender 1: the picture goes to the clusterhud
+// service instead (HvIo.picture: chs_bitmap of the w x h BGRA picture at x, y into the HUD's map area, the extended box when x < 0;
+// the service reduces the colours, codes C05 and paces it; colours, seg and tx are then the service's, see its prefs most_tx).
 // Log: /dev/shmem/cppip.log ("hud video: ...").
 #pragma once
 #include "pipdecoder.h"
@@ -293,19 +295,24 @@ struct HvIo {
   bool (*done)();                        // the plugin's done mark after its last batch
   void (*clearDone)();
   void (*dump)(const u8 *bgra, u32 n);  // optional: the picture read back (/dev/shmem/hudvideo.bgra), the 1st and every 100th
+  // sender 1 (clusterhud): the BGRA picture to the service; 1 taken, 0 busy (the last one still going out: try a newer one later),
+  // -1 refused (logged by the callee). idle: every turn (the session's heartbeat); end: release at the end. All three or none.
+  int (*picture)(const u8 *bgra, u32 w, u32 h, int x, int y);
+  void (*idle)();
+  void (*end)();
 };
 
 struct HvConfig {
-  u32 w, h, colours, seg, tx;
+  u32 w, h, colours, seg, tx, sender;
   int x, y;
   void defaults() {
-    w = 248, h = 116, colours = 8, x = 0, y = 0, seg = kHvSeg, tx = 0;
+    w = 248, h = 116, colours = 8, x = 0, y = 0, seg = kHvSeg, tx = 0, sender = 0;
   }
-  // "[w] [h] [colours] [x] [y] [seg] [tx]"
+  // "[w] [h] [colours] [x] [y] [seg] [tx] [sender]"
   void parse(const char *s) {
-    long v[7];
+    long v[8];
     int k = 0;
-    while (*s && k < 7) {
+    while (*s && k < 8) {
       while (*s == ' ' || *s == '\t' || *s == '\n' || *s == '\r')
         s++;
       if (!*s)
@@ -332,6 +339,8 @@ struct HvConfig {
       seg = (u32)v[5];
     if (k >= 7 && (v[6] == 0 || v[6] == 1 || v[6] == 4))
       tx = (u32)v[6];
+    if (k >= 8 && (v[7] == 0 || v[7] == 1))
+      sender = (u32)v[7];
   }
 };
 
@@ -349,7 +358,8 @@ struct HudVideo {
   int feedFd;
   bool decOpen, busy, fresh, everShown;
   u32 drawn, dropped, taken;
-  unsigned long long sentAt, startedAt;
+  unsigned long long sentAt, startedAt, triedAt;
+  u32 refused;
   u8 *pic, *au, *data;
   u16 *px;
   char *batch;
@@ -367,7 +377,10 @@ struct HudVideo {
     feedFd = -1;
     decOpen = busy = fresh = everShown = false;
     drawn = dropped = taken = 0;
-    sentAt = startedAt = 0;
+    sentAt = startedAt = triedAt = 0;
+    refused = 0;
+    if (cfg.sender == 1 && (!io.picture || !io.idle || !io.end))
+      cfg.sender = 0;
     auHave = auWant = lenHave = 0;
     pic = (u8 *)a->malloc_(c.w * c.h * 4);
     au = (u8 *)a->malloc_(kMaxPayload);
@@ -563,6 +576,27 @@ struct HudVideo {
         logNum("hud video: first picture decoded on the unit, ", yw, " x ", yh, "");
     }
     unsigned long long now = api->now_us();
+    if (cfg.sender == 1) {  // clusterhud: the newest picture whenever the service has taken the last one
+      io.idle();
+      if (fresh && now - triedAt >= 50000ull) {
+        triedAt = now;
+        toBgra();
+        if (io.dump && (drawn == 0 || drawn % 100 == 0))
+          io.dump(pic, cfg.w * cfg.h * 4);
+        int k = io.picture(pic, cfg.w, cfg.h, cfg.x, cfg.y);
+        if (k > 0) {
+          fresh = false;
+          drawn++;
+          if (drawn <= 5 || drawn % 50 == 0)
+            logNum("hud video: picture ", drawn, " to clusterhud, ", (u32)(now - startedAt) / 1000u, " ms since the start");
+        } else if (k < 0) {
+          fresh = false;
+          if (refused++ < 3 && g_log)
+            g_log("hud video: clusterhud refused the picture (its size or place: see the line before)");
+        }
+      }
+      return true;
+    }
     if (busy) {
       if (!io.pending() && io.done()) {
         io.clearDone();
@@ -595,7 +629,9 @@ struct HudVideo {
     if (feedFd >= 0)
       close(feedFd);
     feedFd = -1;
-    if (everShown) {  // frame 1 back (the guidance), once the plugin has drawn the last picture
+    if (cfg.sender == 1)
+      io.end();
+    else if (everShown) {  // frame 1 back (the guidance), once the plugin has drawn the last picture
       unsigned long long until = api->now_us() + 15000000ull;
       while ((io.pending() || (busy && !io.done())) && api->now_us() < until)
         api->sleep_ms(50);
