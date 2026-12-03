@@ -11,9 +11,9 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parents[1]
 SOURCE = HERE / 'carplay-advanced.sh'
 FILES = ('CarPlayMenu.manifest', 'CarPlayMenu.xml', 'CarPlayMenu_ALL_Texts.zip', 'CarPlayMenu_ALL_Images.zip', 'libCarPlayMenu.so', 'librghook.so',
-         'librghook-kombi.so', 'librghook-most.so', 'librghook-both.so', 'libcppinch.so', 'libcpreboot.so', 'libcpprobe.so', 'boot.sh',
+         'librghook-kombi.so', 'librghook-most.so', 'librghook-both.so', 'librghook-chs.so', 'libcppinch.so', 'libcpreboot.so', 'libcpprobe.so', 'boot.sh',
          'restart.sh')
-LIBS = ('libCarPlayMenu.so', 'librghook.so', 'librghook-kombi.so', 'librghook-most.so', 'librghook-both.so', 'libcppinch.so',
+LIBS = ('libCarPlayMenu.so', 'librghook.so', 'librghook-kombi.so', 'librghook-most.so', 'librghook-both.so', 'librghook-chs.so', 'libcppinch.so',
         'libcpreboot.so', 'libcpprobe.so', 'libCarPlayMenu-hud.so')
 HMI_VERSION = b'NBTevo_ID5_1803_Release ID5_1803-510-1749MA Build 71'          # no trailing newline, as in the firmware
 START_SCREEN = b'#!/bin/sh \n\n# Start QNX screen resource manager\nCONFIGFILE=${GRAPHICS_ROOT}/graphics.conf\nscreen -c $CONFIGFILE &\n'
@@ -1283,7 +1283,7 @@ class ClusterTest(Base):
 
     def rghook(self):
         got = (self.p['PLUGIN'] / 'librghook.so').read_bytes()
-        for name in ('librghook.so', 'librghook-kombi.so', 'librghook-most.so', 'librghook-both.so'):
+        for name in ('librghook.so', 'librghook-kombi.so', 'librghook-most.so', 'librghook-both.so', 'librghook-chs.so'):
             if got == (self.pl / name).read_bytes():
                 return name
         return None
@@ -1321,7 +1321,7 @@ class ClusterTest(Base):
         self.assertIn('both: the KOMBI over SOME/IP and the MOST HUDTerminal (librghook-kombi.so)', out)
         self.assertEqual(self.rghook(), 'librghook-kombi.so')
         self.assertEqual(self.cluster(), 'both')
-        self.assertIn('--cluster needs most, kombi or both', self.run_script('install', '--cluster', 'x', rc=1))
+        self.assertIn('--cluster needs most, kombi, both or chs', self.run_script('install', '--cluster', 'x', rc=1))
 
     def hud_only(self, probe, *extra):
         return self.run_script('install', '--kind', 'id6', '--mode', 'hud', *extra, TEST_PROBE=probe)
@@ -1345,6 +1345,20 @@ class ClusterTest(Base):
         self.hud_only('kombi=1', '--cluster', 'both')
         self.assertEqual(self.rghook(), 'librghook-both.so')
         self.assertEqual(self.cluster(), 'both')
+
+    # --cluster chs (experimental): librghook-chs.so, only for the HUD-only install (the full plugin would draw on MOST as well)
+    def test_hud_only_chs(self):
+        out = self.hud_only('kombi=0 refused or unreachable', '--cluster', 'chs')
+        self.assertIn('chs: CarPlay directions to the clusterhud service (librghook-chs.so; EXPERIMENTAL', out)
+        self.assertNotIn('Drawn on MOST', out)
+        self.assertEqual(self.rghook(), 'librghook-chs.so')
+        self.assertEqual(self.cluster(), 'chs')
+
+    def test_chs_needs_the_hud_only_install(self):
+        out = self.run_script('install', '--cluster', 'chs', rc=1)                   # the full plugin: refused before anything changes
+        self.assertIn('--cluster chs needs the HUD-only install', out)
+        self.assertFalse((self.p['PLUGIN'] / 'librghook.so').exists())
+        self.assertIsNone(self.cluster())
 
     def test_dry_run_writes_nothing(self):
         out = self.run_script('install', '--dry-run', TEST_PROBE='kombi=1')

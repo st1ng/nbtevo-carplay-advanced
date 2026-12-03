@@ -119,6 +119,38 @@ for v in kombi most both; do
         -Wno-incompatible-library-redeclaration -Wno-builtin-requires-header -c src/rghook.c -o out/rghook-$v.o
   "${LD[@]}" --allow-multiple-definition -soname librghook.so -o $OUT/librghook-$v.so out/rghook-$v.o "${O[@]}" "${LIBS[@]}"
 done
+# -chs (EXPERIMENTAL): the directions go to the clusterhud service (src/rgchs.c, a client of github.com/st1ng/clusterhud) instead of
+# being drawn here. The client library is compiled in from a clusterhud checkout, nothing of it is copied into this repository:
+# CLUSTERHUD_SRC (default ../clusterhud next to this repository). Without the checkout the variant is skipped and the rest is unaffected
+# (the installer then keeps the librghook-chs.so already in plugin/). rghook.c has no __aeabi_mem* copies of its own and the C++ senders
+# are not linked, so the only set in this object is clusterhud's src/port/chs_aeabi.c (hidden): no --allow-multiple-definition here.
+CHS=${CLUSTERHUD_SRC:-../clusterhud}
+if [ -f "$CHS/include/clusterhud.h" ] && [ -f "$CHS/src/client/clusterhud_client.c" ] && [ -f "$CHS/src/maneuver/maneuver.c" ] && [ -f "$CHS/src/port/chs_aeabi.c" ]; then
+  CHSF=(-target armv7-none-eabi -march=armv7-a -mfloat-abi=soft -ffreestanding -fPIC -Os -mno-unaligned-access -fno-exceptions -fno-rtti
+        -nostdlib -std=gnu99 -Wall -Wextra -DRGHOOK_CHS -I$CHS/include -I$CHS/src/proto -I$CHS/src/port -Isrc)
+  mkdir -p out/chs
+  CHS_O=()
+  for f in $CHS/src/client/*.c $CHS/src/maneuver/maneuver.c $CHS/src/port/chs_aeabi.c; do
+    o=out/chs/$(basename $f .c).o
+    clang "${CHSF[@]}" -c $f -o $o
+    CHS_O+=($o)
+  done
+  clang "${CHSF[@]}" -c src/rgchs.c -o out/chs/rgchs.o
+  clang -target armv7-none-eabi -march=armv7-a -mfloat-abi=soft -ffreestanding -fPIC -Os -mno-unaligned-access -DRGHOOK_CHS \
+        -Wno-incompatible-library-redeclaration -Wno-builtin-requires-header -c src/rghook.c -o out/rghook-chs.o
+  "${LD[@]}" -soname librghook.so -o $OUT/librghook-chs.so out/rghook-chs.o out/chs/rgchs.o "${CHS_O[@]}" "${LIBS[@]}"
+  # the hooks of this directory must not leave an EABI helper undefined (QNX's libc.so.3 has none), and exactly one set is defined
+  OBJDUMP=${OBJDUMP:-$(command -v llvm-objdump || command -v /opt/homebrew/opt/llvm/bin/llvm-objdump || command -v objdump)}
+  if [ -n "$OBJDUMP" ] && "$OBJDUMP" -T $OUT/librghook-chs.so > /dev/null 2>&1; then
+    if "$OBJDUMP" -T $OUT/librghook-chs.so | grep UND | grep aeabi; then echo "build.sh: librghook-chs.so leaves the EABI helpers above undefined" >&2; exit 1; fi
+    "$OBJDUMP" -t $OUT/librghook-chs.so | grep -c ' __aeabi_memcpy$' | grep -qx 1 || { echo "build.sh: librghook-chs.so: not exactly one __aeabi_memcpy" >&2; exit 1; }
+    echo "librghook-chs.so: no undefined aeabi symbols, one set of __aeabi_mem* helpers"
+  else
+    echo "build.sh: no objdump that reads ARM ELF (set OBJDUMP=): the aeabi check of librghook-chs.so was NOT run" >&2
+  fi
+else
+  echo "build.sh: no clusterhud checkout at $CHS (set CLUSTERHUD_SRC=): librghook-chs.so is not built; plugin/ keeps the one it has"
+fi
 # menu texts and the entry row's icon
 python3 src/texts.py $OUT/CarPlayMenu_ALL_Texts.zip $OUT/CarPlayMenu_ALL_Images.zip
 ls -l $OUT

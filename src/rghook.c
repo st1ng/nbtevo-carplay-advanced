@@ -15,6 +15,9 @@
    kombi     librghook-kombi.so only (built with RGHOOK_KOMBI, installed as librghook.so on cars with an Ethernet KOMBI: G-series,
              J29): the same guidance also goes to the KOMBI's route-guidance service, from a worker thread (rgkombi.cpp, kombi.h);
              rg_view_get() below hands it the state under st_lock. The plain librghook.so (MOST cars) has no network code.
+   chs       librghook-chs.so only (built with RGHOOK_CHS, EXPERIMENTAL): the guidance goes to the clusterhud service as semantic
+             content (rgchs.c, with the clusterhud client library compiled in), which draws it on every display the car has;
+             this build draws nothing itself. The routeguidance file is written as in every build.
 
    Parameter layout: same as the community implementation for VW/Audi MIB2 (github.com/WaylandAce/mib2q-carplay-rgi, rgd_tlv.h). */
 #include "rgview.h"
@@ -726,6 +729,9 @@ static void kick(void) {
 #ifdef RGHOOK_MOST
   rgh_kick();
 #endif
+#ifdef RGHOOK_CHS
+  rgc_kick();
+#endif
 }
 static void on_rg(u32 mid, const u8 *p, u32 n) {
   st_lock();
@@ -1299,6 +1305,15 @@ int rg_view_get(struct rg_view *v) {
     else
       exit_no(M->desc, v->exitno, sizeof v->exitno);
     v->roadfb = M->road[0] ? 0 : 1;
+#ifdef RGHOOK_CHS
+    v->jtype = M->jtype;
+    v->nang = M->nang < 8 ? M->nang : 8;
+    for (u32 q = 0; q < v->nang; q++)
+      v->ang[q] = M->ang[q];
+    v->step_m = M->dist;
+    v->rem = st.rem;
+    copy_z(v->curroad, sizeof v->curroad, st.road);
+#endif
     v->dist = dist;
     v->units = st.dist_units;
     copy_z(v->road, sizeof v->road, M->road[0] ? M->road : st.road);

@@ -78,7 +78,7 @@ PROBE_HOST=/bin/cat                                   # runs libcpprobe.so as LD
 KIND=id5
 MODE=
 MODE_REQ=
-RGHOOKS='librghook.so librghook-kombi.so librghook-most.so librghook-both.so'   # one goes in as librghook.so (see "the cluster")
+RGHOOKS='librghook.so librghook-kombi.so librghook-most.so librghook-both.so librghook-chs.so'   # one goes in as librghook.so (see "the cluster")
 FILES_FULL="CarPlayMenu.manifest CarPlayMenu.xml CarPlayMenu_ALL_Texts.zip CarPlayMenu_ALL_Images.zip libCarPlayMenu.so $RGHOOKS libcppinch.so libcpreboot.so libcpprobe.so boot.sh restart.sh"
 LIBS_FULL="libCarPlayMenu.so $RGHOOKS libcppinch.so libcpreboot.so libcpprobe.so"
 # HUD-only: the route guidance, and the HUD-only menu (libCarPlayMenu-hud.so / CarPlayMenu-hud.xml, installed as libCarPlayMenu.so /
@@ -92,6 +92,13 @@ apply_mode() {    # set FILES/LIBS from $MODE (default full)
 }
 default_mode() {  # the recommended mode for the detected generation
     if [ "$KIND" = id6 ]; then echo hud; else echo full; fi
+}
+# --cluster chs (EXPERIMENTAL, librghook-chs.so): the directions go to the clusterhud service, which is then the one sender. The full
+# plugin's own MOST drawing (hud.h) would draw them as well, and it stays quiet only for "kombi" (carplaymenu/cluster), so chs is
+# for the HUD-only install, whose plugin does not draw. AGENTS.md ("clusterhud client") says what the full plugin would need.
+chs_needs_hud() {
+    [ "$CLUSTER_FORCE" = chs ] || return 0
+    [ "$MODE" = hud ] || die '--cluster chs needs the HUD-only install (--hud): the full plugin draws on MOST itself, and two MOST senders flicker (AGENTS.md, "clusterhud client").'
 }
 MARK='CarPlayMenu boot hook'
 SPACE_MARGIN_KB=2048
@@ -485,9 +492,11 @@ Usage: sh carplay-advanced.sh install|uninstall|status|restart|check|hud-probe [
   --yes, -y             Do not ask before installing or restarting (asked only on a terminal)
   --restart-hmi         Reboot the head unit after a successful change (OnOffDSICommander appreset, or the plugin's libcpreboot.so)
   --keep-config         Uninstall, but leave the switches in /var/opt/hmi/data/rw/carplaymenu
-  --cluster most|kombi|both
+  --cluster most|kombi|both|chs
                         Where CarPlay directions go, instead of what the probe finds: most = the MOST HUDTerminal (F-series),
-                        kombi = the Ethernet KOMBI (G-series, J29), both = the two (a car with a KOMBI and a MOST HUDTerminal)
+                        kombi = the Ethernet KOMBI (G-series, J29), both = the two (a car with a KOMBI and a MOST HUDTerminal),
+                        chs = EXPERIMENTAL: to the clusterhud service, which draws on every display the car has (needs the service
+                        installed on the head unit, and --hud: the full plugin would draw on MOST as well)
   --help                Show this help
 
 check (from a computer, read only: nothing is uploaded, written or restarted on the head unit) reports what decides full-screen
@@ -540,8 +549,8 @@ parse_args() {
         --restart-hmi) RESTART=1 ;;
         --keep-config) KEEP_CONFIG=1 ;;
         --cluster)
-            [ "$#" -ge 2 ] || die '--cluster needs most, kombi or both.'
-            case "$2" in most|kombi|both) CLUSTER_FORCE=$2 ;; *) die "--cluster needs most, kombi or both, not '$2'." ;; esac
+            [ "$#" -ge 2 ] || die '--cluster needs most, kombi, both or chs.'
+            case "$2" in most|kombi|both|chs) CLUSTER_FORCE=$2 ;; *) die "--cluster needs most, kombi, both or chs, not '$2'." ;; esac
             shift ;;
         --help|-h) usage; exit 0 ;;
         *) die "Unknown argument: $1" ;;
@@ -1066,6 +1075,7 @@ Result: (what the cluster / HUD shows: arrow, distance, street, lanes)"
         omap "/bin/cat $hmi_path" < /dev/null > "$WORK/HmiMain3D" && [ -s "$WORK/HmiMain3D" ] || die "Cannot read $hmi_path on hu-omap."
         if is_id6 "$WORK/HmiMain3D"; then KIND=id6; else KIND=id5; fi
         MODE=${MODE_REQ:-$(default_mode)}; apply_mode
+        chs_needs_hud
         gen=$([ "$KIND" = id6 ] && echo 'iDrive 6' || echo 'iDrive 5')
         ok "Head unit: $gen, ${hmi_version:-unknown}"
         # (until 1.5.0 the second expansion was ${MODE_REQ:-...}, which printed the chosen mode again: "hud (chosen)hud", issue #27)
@@ -1804,7 +1814,9 @@ if [ "$ACTION" = install ]; then
         CLUSTER_KIND=most
         say '  A car with an Ethernet KOMBI (G-series, J29): run install again with --cluster kombi (or both).'
     fi
+    chs_needs_hud
     case "$MODE:$CLUSTER_KIND" in
+        hud:chs)   RGHOOK=librghook-chs.so ;;
         full:most) RGHOOK=librghook.so ;;
         hud:most)  RGHOOK=librghook-most.so ;;
         hud:both)  RGHOOK=librghook-both.so ;;
@@ -1813,9 +1825,10 @@ if [ "$ACTION" = install ]; then
     case "$CLUSTER_KIND" in
         kombi) say "  kombi: CarPlay directions to the KOMBI over SOME/IP from mm-ipod ($RGHOOK; not car-verified with CarPlay yet)." ;;
         both)  say "  both: the KOMBI over SOME/IP and the MOST HUDTerminal ($RGHOOK)." ;;
+        chs)   say "  chs: CarPlay directions to the clusterhud service ($RGHOOK; EXPERIMENTAL, nothing is drawn if the service is not installed)." ;;
         *)     say "  most: CarPlay directions on the MOST HUDTerminal ($RGHOOK)." ;;
     esac
-    if [ "$MODE" = hud ] && [ "$CLUSTER_KIND" != kombi ]; then
+    if [ "$MODE" = hud ] && [ "$CLUSTER_KIND" != kombi ] && [ "$CLUSTER_KIND" != chs ]; then
         say '  Drawn on MOST from mm-ipod (without the full plugin): seen working on 6WA clusters (BMW F25 X3, F31), not yet on a 6WB.'
         say '  If nothing shows: /var/iap/rghook.log after a CarPlay route (menu HUD effects > HUD debug log on), or the hud-probe action.'
     fi

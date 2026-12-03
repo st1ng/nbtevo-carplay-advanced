@@ -17,7 +17,7 @@ was found in the car, and the rules for changing it. README.md is the short user
 10. [Route guidance from the iPhone (`src/rghook.c`)](#route-guidance-from-the-iphone-srcrghookc)
 11. [Directions on a MOST HUDTerminal (`src/hud.h`, `src/hudshapes.h`)](#directions-on-a-most-hudterminal-srchudh-srchudshapesh)
 12. [Directions on an Ethernet KOMBI (`src/kombi.h`, `src/rgkombi.cpp`)](#directions-on-an-ethernet-kombi-srckombih-srcrgkombicpp)
-13. [librghook variants, the cluster choice and left-over arrows](#librghook-variants-the-cluster-choice-and-left-over-arrows)
+13. [librghook variants, the cluster choice and left-over arrows](#librghook-variants-the-cluster-choice-and-left-over-arrows) (incl. the experimental clusterhud client, `librghook-chs.so`)
 14. [Boot, restart and the bootloop guard](#boot-restart-and-the-bootloop-guard)
 15. [Installer (`carplay-advanced.sh`)](#installer-carplay-advancedsh)
 16. [Supported software](#supported-software)
@@ -62,6 +62,7 @@ was found in the car, and the rules for changing it. README.md is the short user
 | `src/rghook.c` | `librghook.so`, preloaded into mm-ipod: iAP2 route guidance (identification patch, decode, routeguidance file). |
 | `src/rgview.h` | The C interface between `rghook.c` and the C++ senders in mm-ipod (state snapshot, file helpers, kicks, markers, watcher). |
 | `src/rgkombi.cpp` | The KOMBI sender in mm-ipod (`librghook-kombi.so`, `-both`): worker thread, BMW-route yield, marker. |
+| `src/rgchs.c` | EXPERIMENTAL: the clusterhud client in mm-ipod (`librghook-chs.so`): `rg_view` -> `struct chs_guidance`, worker thread, events. The client library is compiled in from a clusterhud checkout (`CLUSTERHUD_SRC`), never copied here. |
 | `src/rghud.cpp` | The MOST drawing in mm-ipod (`librghook-most.so`, `-both`): `hud.h` hosted there, marker. |
 | `src/pinch.c` | `libcppinch.so`, preloaded into Connectivity: knob directions, two-finger touchpad HID, rotation as zoom. |
 | `src/probe.cpp` | `libcpprobe.so`: the installer's KOMBI probe, and the clear of an arrow a finished mm-ipod left. |
@@ -864,7 +865,7 @@ display layer does; it is now fitted to the HUD's width, `fitRoad` below).
 
 ## librghook variants, the cluster choice and left-over arrows
 
-- Four builds; one of them is installed as `librghook.so` (same soname: the mm-ipod wrapper preloads that name).
+- Five builds (four, and the experimental `-chs`); one of them is installed as `librghook.so` (same soname: the mm-ipod wrapper preloads that name).
 
 | Build | `rghook.c` defines | + | Does |
 |---|---|---|---|
@@ -872,6 +873,7 @@ display layer does; it is now fitted to the HUD's width, `fitRoad` below).
 | `librghook-kombi.so` | `RGHOOK_KOMBI` | `rgkombi.cpp` | + KOMBI sender |
 | `librghook-most.so` | `RGHOOK_MOST` | `rghud.cpp` (`hud.h`) | + MOST drawing in mm-ipod |
 | `librghook-both.so` | both | both | + both |
+| `librghook-chs.so` | `RGHOOK_CHS` | `rgchs.c` + clusterhud's client | EXPERIMENTAL: guidance to the clusterhud service; draws nothing itself (below) |
 
 - **Cluster choice** (`carplaymenu/cluster`, written by the installer; **chosen at install time, nothing probes at run time**):
 
@@ -884,6 +886,14 @@ display layer does; it is now fitted to the HUD's width, `fitRoad` below).
   The default comes from the installer's probe (`libcpprobe.so`: a TCP connect to 160.48.199.96:30502, closed at once, nothing
   sent): KOMBI found = `kombi`, else `most` (also when the probe gives no answer). The probe cannot see a MOST HUDTerminal, so `both`
   is only available with `--cluster both`. There is one MOST sender either way (the plugin or `librghook-most/-both`, never both).
+- **`--cluster chs`** (EXPERIMENTAL): `librghook-chs.so`, HUD-only install only (`--hud`; the installer stops with a message on a full
+  install: `chs_needs_hud`). Recorded as `chs` in `carplaymenu/cluster`. Why not with the full plugin: hud.h's `kombiOnly()` stays
+  quiet only for `kombi`, so the plugin would draw on MOST as well as the service (two MOST senders flicker). What it needs, not done
+  because it changes the car-verified plugin and nothing can be tried here: (1) `kombiOnly()` also true for `cluster` = `chs`
+  (`b[0] == 'k' || b[0] == 'c'`), so the plugin draws nothing; (2) to keep today's behaviour when no service is installed, the
+  plugin's worker should instead check `RG_CHS_MARKER` (`/dev/shmem/carplaymenu-chs.active`, below) every cycle and stay quiet only
+  while it exists (and clear its own picture when it appears); then `chs_needs_hud` can go and `full:chs) RGHOOK=librghook-chs.so`
+  joins the installer's case.
 - **Left-over arrows**: mm-ipod lives for one CarPlay session, and a session ending with an arrow up would leave it on the cluster.
   - While an arrow is shown, `RG_KOMBI_MARKER` (`/dev/shmem/carplaymenu-kombi.shown`) or `RG_MOST_MARKER`
     (`/dev/shmem/carplaymenu-most.shown`) holds mm-ipod's pid.
@@ -893,6 +903,45 @@ display layer does; it is now fitted to the HUD's width, `fitRoad` below).
   - The probe clears each marker that **still names that pid**; a newer session's arrow is left alone. For the KOMBI it sends the
     cancel; for MOST it uses its own `hud.h` client (`dsiOpen`, wait up to 8 s for registration and the 82/00 host, `drawClear`).
   - A new KOMBI worker also clears any marker it finds before it draws.
+
+## The clusterhud client (`src/rgchs.c`, `librghook-chs.so`; EXPERIMENTAL)
+
+clusterhud (MIT) is a service that owns every output to the cluster and the HUD and takes
+semantic content from apps (its `docs/INTEGRATION.md`). This build makes mm-ipod such an app; nothing in it draws.
+
+- **Build** (`build.sh`): `rghook.c -DRGHOOK_CHS` + `rgchs.c` + clusterhud's `src/client/*.c`, `src/maneuver/maneuver.c`,
+  `src/port/chs_aeabi.c`, compiled from `$CLUSTERHUD_SRC` (default `../clusterhud` next to this repository). Nothing is copied here.
+  Without that checkout the variant is skipped with a message and `plugin/` keeps the committed `librghook-chs.so`. Exactly one set of
+  hidden `__aeabi_mem*` helpers is in the object (clusterhud's `chs_aeabi.c`; `rghook.c` has none, and no C++ sender is linked, so
+  no `--allow-multiple-definition`); the build checks that no `aeabi` symbol is undefined and that there is one `__aeabi_memcpy`.
+  The other four outputs are byte for byte what they were: the extra `rg_view` fields exist only under `RGHOOK_CHS`.
+- **Worker** (`rgc_kick()` from `rghook.c`'s `kick()`, first route message): one thread at priority 10 at most. `chs_open("carplay")`
+  once, GUIDANCE claimed on both displays (retried every second until answered; again after `CAPS_CHANGED`). Every 250 ms:
+  `rg_view_get()` -> `rgchs_map()` -> `chs_guidance()` when the struct changed or once a second, `chs_poll()` every cycle.
+  `OWNED` / `PREEMPTED` / `RESUMED` / `FACTORY` / `RESTARTED` / `REFUSED` go to `rghook.log` (`chs: event ...`).
+- **Mapping** (`rgchs_map`, host-tested): state from the route state (2 `ARRIVED`, 5 `REROUTING`, 3 / 4 keep the held maneuver as
+  `ACTIVE`, 0 or nothing current = `INACTIVE`); `chs_from_iap2(type, exit angle, driving side)` for maneuver / direction / sharpness /
+  exit number (only once the maneuver's own data, 0x5202, has arrived: before that `CHS_MAN_NONE`); `junction` 1 for a roundabout type or
+  JunctionType 1, `angles[]` = the junction's roads; `distance_m`; `step_m` = the maneuver's step length; `dest_m` = distance remaining
+  (0x5201 field 7); `dist_text` = the leading number of the phone's text ("450 m" -> "450"), `dist_unit` from the phone's units (0 km,
+  1 mi, 2 m, 3 yd, 4 ft); `road` = the maneuver's road (when it names none: the current road, as the HUD shows it) and `now_road` =
+  the road driven now; `index` is counted by the worker (a new maneuver = a new picture), not the iPhone's number.
+- **Lanes**: angles as the exit angle (0 straight, positive right), the ranges of the HUD drawing (`hudshapes.h laneKind`): `|a| <= 20`
+  `STRAIGHT`; 21..59 `SLIGHT_*`; 60..119 `LEFT` / `RIGHT`; 120..159 `SHARP_*`; >= 160 `UTURN_*` (exactly +-180: the driving side's
+  U-turn side). `shapes` = every angle of the lane and its highlighted angle; `take` = the highlighted angle's shape, else (lane good
+  or preferred) the angle nearest the maneuver's exit angle, 0 for a lane that is not good; at most 8 lanes, 4 angles each.
+- **Ending**: route state 0 / nothing current for 8 s (shorter gaps are the iPhone's reset between a reroute and the new route: the
+  picture stays and is repeated) sends `CHS_NAV_INACTIVE`; "arrived" stays 10 s first. When mm-ipod ends (one CarPlay session) the
+  library's destructor sends `INACTIVE` and `chs_close`; whether QNX 6.5 runs it is **not verified** - the service drops a session whose
+  pid is gone within a second (3 s without a datagram at the latest) either way.
+- **No service**: `chs_open` starts it from `$CLUSTERHUD_HOME` when installed; `chs_poll` reporting `CHS_E_NOSVC` for over 10 s stops
+  the worker quietly (one log line). `/dev/shmem/carplaymenu-routeguidance` is written as in every build.
+  `RG_CHS_MARKER` (`/dev/shmem/carplaymenu-chs.active`, mm-ipod's pid) exists while the service has answered a claim: it is for a plugin
+  that draws itself to stay quiet (see `--cluster chs` above); nothing reads it yet.
+- **Tests**: `tests/test_rgchs.py` (needs `CLUSTERHUD_SRC`; skipped without): the mapping (left turn, roundabout exit 3 with junction
+  angles, arrive, rerouting / loading, inactive, units, road fallback, lanes and every range edge) and end to end: iAP2 messages
+  through the real `rghook.c`, the worker, the client library and clusterhud's host service on the null back end (its
+  `clusterhud-null.log` shows the maneuvers; the session end takes the picture back; no service ends the worker). Not tried on a unit.
 
 ## Boot, restart and the bootloop guard
 
@@ -1130,6 +1179,7 @@ as an argument (macOS's sh brace-expands it inside `-c`).
 | `test_builds.py` | `kBuilds` and `src/tilt_*.json` without firmware: the same 19 places and new code in every build, every branch lands where meant, the 1607 entry and its installer rows; with `CPA_HMI_1607` (the plain HmiMain3D of 1607 Build 153) every 1607 value against the file: tilt originals, hook entries, `CTouchData` loads, the controller send's call and proxy, the playback call; with `CPA_HMI_1903` (1903-490 Build 41) the 1903 entry the same way, the seven flag-code words included |
 | `test_layout.py` | `pbwpatch.h` and `iniwide.h`: synthetic layouts and carplay.ini files; with `CPA_LAYOUTS` (a folder with the package's files, e.g. IDEmu's `cache/bmw-layouts/<build>/...`) the real MINI and common layouts of both builds and carplay.ini, outputs pinned by SHA-256; `hasFullscreenNamed` on a synthetic 1903-like layout, and with `CPA_LAYOUTS/1903/...` the car's common layout of issue #10; `patchCommon1607` (1607, names as indices): synthetic CarPlay state widened (+1 byte, only that state, refused again), A4A's 819 slot / another panel index / two states refused, and with `CPA_LAYOUTS/1607/...` the car's file (`ee50dd54...` -> `62ba4c59...`) |
 | `test_kombi.py` | `kombi.h` against a fake KOMBI on 127.0.0.1: headers, sequences, rejection, cookies, reconnect, probe, the clear's pid check, mappings, the lane row kept through a short gap and sent on its second tick; the street by width (the width table, USPS's list as ghackt sent it, each stage, exits on every exit maneuver, the ruler) |
+| `test_rgchs.py` | `librghook-chs` (experimental, needs a clusterhud checkout in `CLUSTERHUD_SRC`): `rgchs_map` for snapshots of the iPhone's guidance (turns, roundabout exit, arrival, rerouting, lanes and their angle ranges, units, no route); end to end through `rghook.c`, the compiled-in client and clusterhud's host service (null back end log), the session end, and no service |
 | `test_rgkombi.py` | `librghook-kombi` end to end: iAP2 messages in, KOMBI frames out, marker, switch off, left-over arrow, BMW-route yield (a log file in place of `sloginfo`), a route-state-0 gap kept and one over 8 s cleared, a maneuver's data waited for, `kombi_road_max` and `kombi_road_ruler` |
 | `test_rghook_reroute.py` | `rghook.c` (issue #9): the start marker skipped after a reroute, the distance in each unit, `keep_start_marker`, the cases left as before |
 

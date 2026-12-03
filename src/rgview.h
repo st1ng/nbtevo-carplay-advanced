@@ -1,5 +1,6 @@
 /* rgview.h — the iPhone's current route guidance as librghook.so (src/rghook.c, C) hands it to its KOMBI sender
-   (src/rgkombi.cpp, kombi.h): the same fields hud.h reads from the routeguidance file, taken under rghook's lock. */
+   (src/rgkombi.cpp, kombi.h) and to the clusterhud client (src/rgchs.c): the same fields hud.h reads from the routeguidance file,
+   taken under rghook's lock. */
 #ifndef RGVIEW_H
 #define RGVIEW_H
 
@@ -22,6 +23,13 @@ struct rg_view {
                                     6 proceed to route) */
   unsigned known;                /* 1 = the current maneuver's own data (0x5202) arrived */
   unsigned lane_index;           /* the iPhone's current lane guidance index */
+#ifdef RGHOOK_CHS /* appended for the clusterhud client (src/rgchs.c); only that build has them, so the other builds stay byte for byte as they were */
+  unsigned jtype, nang;          /* the maneuver's JunctionType (0 intersection, 1 roundabout), roads of the junction in ang[] */
+  int ang[8];                    /* the junction's roads, degrees, as the exit angle (positive = right) */
+  unsigned step_m;               /* the maneuver's step length in metres (0x5202 field 5), 0 = unknown */
+  unsigned rem;                  /* distance remaining to the destination in metres (0x5201 field 7), 0 = unknown */
+  char curroad[128];             /* the road driven now (0x5201 field 3), "" = unknown */
+#endif
 };
 
 int rg_view_get(struct rg_view *v);                        /* rghook.c: 1 = guidance state filled in, 0 = none yet */
@@ -34,11 +42,15 @@ int rg_lower_priority(int max);                            /* rghook.c: the call
 int rg_debug_log(void);                                    /* rghook.c: 1 = switch debug_log set (per-event lines), read once */
 void rgk_kick(void);                                       /* rgkombi.cpp: guidance arrived; starts the KOMBI worker once */
 void rgh_kick(void);                                       /* rghud.cpp: guidance arrived; starts the MOST HUD drawing once */
+void rgc_kick(void);                                       /* rgchs.c: guidance arrived; starts the clusterhud client once */
 /* rghook.c (KOMBI / MOST variants): once per mm-ipod, a watcher that outlives it and, when its pid has ended, runs libcpprobe.so with
    CPM_CLEAR=<pid>: an arrow it left on the KOMBI or the MOST HUDTerminal (markers below, holding that pid) is cleared */
 void rg_watch_once(void);
 #define RG_KOMBI_MARKER "/dev/shmem/carplaymenu-kombi.shown"
 #define RG_MOST_MARKER "/dev/shmem/carplaymenu-most.shown"
+/* rgchs.c (librghook-chs.so): holds mm-ipod's pid while the clusterhud service answers this client; gone when it does not (or the
+   session ended). Nothing in this project reads it yet: it is what a plugin that draws itself would check (AGENTS.md, "clusterhud"). */
+#define RG_CHS_MARKER "/dev/shmem/carplaymenu-chs.active"
 
 #ifdef __cplusplus
 }

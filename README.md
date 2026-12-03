@@ -131,6 +131,13 @@ The pictures as the plugin draws them (white = the way to go, grey = context). T
 
 The BMW navigation always wins: while it guides, the CarPlay directions step aside.
 
+### Experimental: directions through clusterhud
+
+`librghook-chs.so` (`./carplay-advanced.sh install --hud --cluster chs`) does not draw the directions itself: it hands them as
+semantic content (turn, roundabout exit, lanes, distance, road) to clusterhud, a separate service
+that owns every output to the cluster and the HUD and decides who is shown where. It needs that service on the head unit and does
+nothing without it. Experimental: tested on a computer only, never on a car. Developer notes: AGENTS.md, "The clusterhud client".
+
 ## Supported software
 
 Car-tested configurations:
@@ -261,7 +268,9 @@ python3 tools/hud_previews.py                 # docs/hud-*.svg, after a change t
 ```
 
 Building needs only `clang` and `ld.lld`, and no BMW files: the libraries link against empty stand-ins that carry only the names of
-the head unit's libraries. `plugin/` is committed prebuilt, so installing needs no build.
+the head unit's libraries. `plugin/` is committed prebuilt, so installing needs no build. The experimental `librghook-chs.so` also needs
+a clusterhud checkout (`CLUSTERHUD_SRC=../clusterhud`, compiled in, not copied); without it that one
+file is skipped and the rest builds as always.
 
 The tests run the real code on the computer: the menu's file patches, the HUD pictures, the iAP2 decoder, the KOMBI client against a
 fake KOMBI, and the installer against a simulated head unit (its shell, file system and tools).
