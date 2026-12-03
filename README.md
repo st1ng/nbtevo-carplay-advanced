@@ -157,7 +157,7 @@ the service and its folder away only when no other app is using it. `status` sho
 The menu's HUD options with clusterhud, on MOST units: fill toward the turn, blink near the turn, the effect colour (also by day), the
 decimal comma, street names only, one colour, convex pieces, romanized Hangul and the HUD debug log work as in 1.5.x. Car and HUD type,
 layout, boxes, handles, hide and the text codings are how a picture gets to the unit: that is clusterhud's work, and they are not read.
-Outlines are not possible (no MOST unit clusterhud knows takes them). On G-series units the car draws, so none of them apply.
+The test switch `hud_outline` (every polygon also as an outline, as 1.5.1 sent them) works where the unit takes outlines (BMW 6WB, where it draws them grey whatever the colour, and the MINI digital cluster); elsewhere it is ignored (one log line). On G-series units the car draws, so none of them apply.
 Developer notes: AGENTS.md, "The clusterhud client".
 
 ## Supported software

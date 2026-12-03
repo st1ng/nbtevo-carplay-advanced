@@ -102,6 +102,7 @@ MARK='CarPlayMenu boot hook'
 SPACE_MARGIN_KB=2048
 SHELL_TMP=/tmp
 SHMEM=/dev/shmem
+PROCFS=/proc                                          # QNX's process file system: /proc/<pid>/exefile is the program of a process
 
 # QNX ksh writes every here-document to a temporary file in $TMPDIR (default /tmp), and not every image has /tmp (the emulator's
 # minimal boot does not): then the here-documents go to /dev/shmem, which the head unit always has.
@@ -1578,21 +1579,61 @@ chs_users() {       # the app ids in users/ (names only)
     fi
     echo "$cu"
 }
-# The running service is the /bin/cat process with libclusterhud-svc.so preloaded: its arguments are those of any cat, so it is
-# found by the libraries pidin lists for each cat (pidin -p <pid> mem). NOT verified on a unit: if pidin shows no libraries there, no
-# service is found, and a restart of the head unit is what ends the old one (said in the output). Stopped with kill (SIGTERM).
+# Stopping a running service (clusterhud's docs/INTEGRATION.md, "Shipping the service with your app"): the service writes its process id
+# (decimal text) to /dev/shmem/clusterhud-pid and removes the file when it ends; SIGTERM makes it clear the screen and exit. So: read
+# that file, check the number is a living process (and, where the unit shows the program of a process, /proc/<pid>/exefile, that it is
+# /bin/cat, the host process of the service: the number may belong to another program after a crash), kill -TERM it and wait up to five
+# seconds. An OLDER service (before the pid file) is the /bin/cat with libclusterhud-svc.so preloaded: only when the pid file is absent,
+# it is found by the libraries pidin lists for each cat (pidin -p <pid> mem). NOT verified on a unit: if pidin shows no libraries there,
+# no old service is found, and a restart of the head unit is what ends it (said in the output).
+# Result: CHS_STOPPED = services stopped; CHS_STOP_MSG = what to say when none was (the "runs until restart" wording when nothing worked).
 CHS_STOPPED=0
+CHS_STOP_MSG=
+chs_wait_gone() {   # chs_wait_gone <pid>: true when the process is gone within five seconds
+    wg_n=0
+    while kill -0 "$1" 2>/dev/null; do
+        [ "$wg_n" -lt 5 ] || return 1
+        sleep 1
+        wg_n=$((wg_n + 1))
+    done
+    return 0
+}
+chs_stop_pid() {    # chs_stop_pid <pid>: SIGTERM and wait; says what happened
+    if kill -TERM "$1" 2>/dev/null && chs_wait_gone "$1"; then
+        CHS_STOPPED=$((CHS_STOPPED + 1))
+        say "Stopped the running clusterhud service (pid $1)."
+    else
+        say "Warning: cannot stop the clusterhud service (pid $1): restart the head unit to start the new one."
+        CHS_STOP_MSG='The old clusterhud service still runs; it is the old one until the head unit restarts.'
+    fi
+}
 chs_stop_service() {
     CHS_STOPPED=0
+    CHS_STOP_MSG='No running clusterhud service was found (pidin lists none). If one is running anyway, it is the old one until the head unit restarts.'
+    sf=$SHMEM/clusterhud-pid
+    if [ -f "$sf" ] && [ ! -L "$sf" ]; then
+        sp=
+        { read -r sp || :; } < "$sf"
+        case "$sp" in ''|*[!0-9]*) sp=0 ;; esac
+        if [ "$sp" -le 0 ] || ! kill -0 "$sp" 2>/dev/null; then
+            CHS_STOP_MSG='No running clusterhud service was found (its pid file names no running process).'
+            return 0
+        fi
+        if [ -r "$PROCFS/$sp/exefile" ]; then
+            se=
+            { read -r se || :; } < "$PROCFS/$sp/exefile"
+            if [ "$se" != /bin/cat ]; then
+                CHS_STOP_MSG="No running clusterhud service was found (pid $sp of its pid file is $se now: left alone)."
+                return 0
+            fi
+        fi
+        chs_stop_pid "$sp"
+        return 0
+    fi
     for sp in $(pids_of cat); do
         sm=$(pidin -p "$sp" mem 2>/dev/null) || continue
         case "$sm" in *libclusterhud-svc.so*) ;; *) continue ;; esac
-        if kill "$sp" 2>/dev/null; then
-            CHS_STOPPED=$((CHS_STOPPED + 1))
-            say "Stopped the running clusterhud service (pid $sp)."
-        else
-            say "Warning: cannot stop the clusterhud service (pid $sp): restart the head unit to start the new one."
-        fi
+        chs_stop_pid "$sp"
     done
 }
 chs_plan() {
@@ -1633,7 +1674,7 @@ chs_install() {
         if [ "$had" -eq 1 ]; then
             chs_stop_service
             if [ "$CHS_STOPPED" -eq 0 ]; then
-                say 'No running clusterhud service was found (pidin lists none). If one is running anyway, it is the old one until the head unit restarts.'
+                say "$CHS_STOP_MSG"
             fi
         fi
     else

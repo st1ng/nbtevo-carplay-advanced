@@ -203,6 +203,18 @@ bool emit(chs_drawing *out, const Pt *p, u32 k, u32 tone, const rgd_look *l, con
     out->pt[out->n_pt].y = q[i].y;
     out->n_pt++;
   }
+  if (l->outline) {  // hud_outline (1.5.x on a 6WB): the same polygon again as an outline, after the fill; the unit chooses its colour
+    if (out->n_poly >= cap || out->n_pt + k > CHS_DRAW_POINTS)
+      return false;
+    chs_draw_poly &o = out->poly[out->n_poly++];
+    o = out->poly[out->n_poly - 2];
+    o.first = out->n_pt;
+    o.flags = 0;
+    for (u32 i = 0; i < k; i++) {
+      out->pt[out->n_pt] = out->pt[d.first + i];
+      out->n_pt++;
+    }
+  }
   return true;
 }
 

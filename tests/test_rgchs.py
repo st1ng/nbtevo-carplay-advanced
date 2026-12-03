@@ -193,12 +193,12 @@ int main(int argc, char **argv) {
   }
   p.nl = nl;
   struct rgd_look lk; memset(&lk, 0, sizeof lk);
-  lk.mono = (unsigned char)env("MONO", 0); lk.pieces = (unsigned char)env("PIECES", 0); lk.fx_colour = (unsigned char)env("FX", 0);
+  lk.mono = (unsigned char)env("MONO", 0); lk.pieces = (unsigned char)env("PIECES", 0); lk.fx_colour = (unsigned char)env("FX", 0); lk.outline = (unsigned char)env("OUTLINE", 0);
   static struct chs_drawing d; memset(&d, 0, sizeof d);
   unsigned res = rgd_picture(&p, &lk, &ai, &d);
   printf("res %u\n", res);
   for (unsigned i = 0; i < d.n_poly; i++) {
-    printf("got %u %u", d.poly[i].tone, d.poly[i].colour);
+    printf((d.poly[i].flags & CHS_DRAW_FILLED) ? "got %u %u" : "outl %u %u", d.poly[i].tone, d.poly[i].colour);
     for (unsigned j = 0; j < d.poly[i].n; j++) printf(" %d,%d", d.pt[d.poly[i].first + j].x, d.pt[d.poly[i].first + j].y);
     printf("\n");
   }
@@ -324,6 +324,17 @@ class Mapping(unittest.TestCase):
         g = self.map(**dict(self.BASE, known=0, type=0))
         self.assertEqual((g['state'], g['maneuver'], g['raw_type'], g['distance_m']), ('1', '0', '65535', '450'))
 
+    def test_no_distance_is_chs_dist_none(self):
+        # the iPhone's distance (0x5201) has not arrived: no metres and no text is "no distance", never a near maneuver
+        g = self.map(**dict(self.BASE, type=2, dist=0, dist_s=''))
+        self.assertEqual((g['state'], g['distance_m']), ('1', '4294967295'))
+        g = self.map(**dict(self.BASE, type=2, dist=0, dist_s='0 m'))                   # a real 0 m
+        self.assertEqual(g['distance_m'], '0')
+        g = self.map(**dict(self.BASE, rs=5, type=2, dist=0, dist_s=''))                # rerouting: no distance either
+        self.assertEqual(g['distance_m'], '4294967295')
+        g = self.map(**dict(self.BASE, rs=2, active=0, type=12, dist=0, dist_s=''))     # arrival: 0
+        self.assertEqual(g['distance_m'], '0')
+
     def test_unknown_type_keeps_its_number(self):
         g = self.map(**dict(self.BASE, type=99))
         self.assertEqual((g['maneuver'], g['raw_type']), ('0', '99'))
@@ -414,13 +425,16 @@ class Mapping(unittest.TestCase):
 
 
 def parse_pic(out):
-    res, got, ref = 0, [], []
+    res, got, ref, outl = 0, [], [], []
+    parse_pic.outlines = outl
     for line in out.splitlines():
         f = line.split()
         if f[0] == 'res':
             res = int(f[1])
         elif f[0] == 'got':
             got.append((int(f[1]), int(f[2]), [tuple(int(v) for v in x.split(',')) for x in f[3:]]))
+        elif f[0] == 'outl':
+            outl.append((int(f[1]), int(f[2]), [tuple(int(v) for v in x.split(',')) for x in f[3:]]))
         else:
             ref.append((int(f[1]), [tuple(int(v) for v in x.split(',')) for x in f[2:]]))
     return res, got, ref
@@ -480,6 +494,16 @@ class Pictures(unittest.TestCase):
         self.assertIn(1, {t for t, _, _ in got})                                 # context tone (lanes not taken)
         _, got, _ = self.pic('6wa', 2, 90, 0, HUD_LANES=lanes, MONO=1)
         self.assertNotIn(1, {t for t, _, _ in got})                              # hud_mono: drawn in the route colour
+
+    def test_outlines_only_where_asked_and_offered(self):
+        flags = 1 | 2 | 4                                                              # filled, outline, concave: the 6WB's
+        for fam in ('6wb', 'mini'):
+            res, got, _ = self.pic(fam, 2, 90, 0, HUD_FILL=4, FLAGS=flags)
+            self.assertEqual(parse_pic.outlines, [], fam)                              # not asked for: none
+            res, got2, _ = self.pic(fam, 2, 90, 0, HUD_FILL=4, FLAGS=flags, OUTLINE=1)
+            outl = parse_pic.outlines
+            self.assertEqual(got2, got, fam)                                           # the fills are the same ...
+            self.assertEqual([(t, c, p) for t, c, p in outl], got, fam)                # ... and every polygon again as an outline, same tone / points
 
     def test_limits_respected_up_front(self):
         for fam in ('mini', '6wb', '6wa'):
@@ -668,6 +692,111 @@ class EndToEnd(unittest.TestCase):
         self.send('exit')
         self.client.wait(timeout=10)
         self.wait_log(lambda t: 'clear d=1' in t.split('text1="50"')[-1])
+
+    # ---- colours, night, outlines, refusals: the null log's `tones=R#C#E#X#` and `each=` (tone letter + palette index, "o" outline)
+    def drawn(self, d, text=None):
+        """The null log's drawing lines of display d, each as (tones, [(letter, index, outline)]), in order."""
+        out = []
+        for line in (text if text is not None else self.log.read_text()).splitlines():
+            m = re.search(r'show_drawing d=%d a=0 .* tones=(R\d+C\d+E\d+X\d+)(?: each=(\S+))?' % d, line)
+            if m:
+                each = [(e[0], int(re.match(r'\d+', e[1:]).group()), e.endswith('o')) for e in (m.group(2) or '').split(',') if e]
+                out.append((m.group(1), each))
+        return out
+
+    def route_near(self, metres=200, family=None):
+        """6WB-like set-up: night file, fill on, a turn with a step of 800 m and a distance in the fill's range."""
+        (self.dir / 'hud_fill').write_text('300 5\n')
+        self.start_service()
+        self.start_client()
+        self.msg(0x5202, maneuver(0, 2, 'Oak Avenue', 90, 800))
+        self.msg(0x5201, update(idx=0, metres=metres, text='%d m' % metres))
+
+    def wait_last(self, d, pred, timeout=8.0, what=''):
+        t = time.time() + timeout
+        while time.time() < t:
+            dr = self.drawn(d)
+            if dr and pred(dr[-1]):
+                return dr[-1]
+            time.sleep(0.1)
+        self.fail('no such drawing on display %d (%s): %s\nrghook.log: %s' % (d, what, self.drawn(d)[-3:], self.rglog()))
+
+    def test_6wb_orange_follows_the_units_effect_tone_day_and_night(self):
+        # Orange (5) is colour 0 = tone EFFECT; clusterhud maps it: 6WB cluster 11 day and night, 6WB HUD 11 by day and 6 at night (1.5.x)
+        self.env['CHS_NULL_FAMILY'] = 'bmw-6wb'
+        (self.shm / 'clusterhud-null-night').write_text('day\n')
+        self.route_near()
+        has = lambda idx: (lambda dr: any(l == 'E' and i == idx for l, i, _ in dr[1]))
+        hud = self.wait_last(1, has(11), what='HUD effect 11 by day')
+        self.assertRegex(hud[0], r'^R\d+C\d+E[1-9]\d*X0$')                              # effect polygons by tone, none by colour
+        self.wait_last(0, has(11), what='cluster effect 11 by day')
+        (self.shm / 'clusterhud-null-night').write_text('night\n')                    # the car flips; the same picture again is free in the
+        self.wait_log(lambda t: '\nnight night' in t)                                  # service (the MOST back end redraws the tones itself)
+        self.msg(0x5201, update(idx=0, metres=150, text='150 m'))                      # the next picture is mapped with the night tones
+        self.wait_last(1, has(6), what='HUD effect 6 at night')
+        self.wait_last(0, has(11), what='cluster stays 11 at night')
+        self.assertIn('tones day 4/3/11 night 4/3/6', self.rglog())                       # the area info as the client logs it
+
+    def test_6wb_other_colours_are_explicit_palette_colours_by_day_or_night(self):
+        self.env['CHS_NULL_FAMILY'] = 'bmw-6wb'
+        (self.shm / 'clusterhud-null-night').write_text('day\n')
+        (self.dir / 'hud_colour').write_text('3\n')                                    # Grey
+        (self.dir / 'hud_colour_day').write_text('9\n')                                # Black while the car says day
+        self.route_near()
+        x = lambda idx: (lambda dr: any(l == 'X' and i == idx for l, i, _ in dr[1]))
+        dr = self.wait_last(1, x(9), what='Black by day')
+        self.assertRegex(dr[0], r'E0X[1-9]')
+        (self.shm / 'clusterhud-null-night').write_text('night\n')
+        self.wait_last(1, x(3), what='Grey at night: a redraw on the flip alone, no new distance')
+        self.wait_last(0, x(3), what='Grey at night on the cluster')
+
+    def test_colours_outside_the_palette_and_without_one(self):
+        # 6WA reports no palette (colours 0): the index goes as it is below 12 (as 1.5.x), above that it is the unit's own colour
+        self.env['CHS_NULL_FAMILY'] = 'bmw-6wa'
+        (self.dir / 'hud_colour').write_text('3\n')
+        self.route_near()
+        self.wait_last(1, lambda dr: any(l == 'X' and i == 3 for l, i, _ in dr[1]), what='index 3 as it is')
+        self.assertIn('0 colours', self.rglog())
+        self.send('exit')
+        self.client.wait(timeout=10)
+        self.stop_all()
+        self.log.unlink()
+        (self.dir / 'hud_colour').write_text('15\n')
+        (self.dir / 'rghook.log').unlink()
+        self.env['CHS_PORT'] = str(self.port + 1)
+        self.route_near()
+        self.wait_last(1, lambda dr: any(l == 'E' for l, i, _ in dr[1]), what='index 15 is not a colour of the unit')
+        self.wait_rglog(lambda t: 'effect colour 15 is not in the unit' in t)
+
+    def test_hud_outline_where_the_unit_has_outlines_only(self):
+        self.env['CHS_NULL_FAMILY'] = 'bmw-6wb'
+        (self.dir / 'hud_outline').write_text('1\n')
+        self.route_near()
+        dr = self.wait_last(1, lambda dr: any(o for _, _, o in dr[1]), what='outlines on a 6WB')
+        n = len(dr[1])
+        self.assertEqual(n % 2, 0)                                                      # every polygon: its fill, then its outline
+        self.assertEqual([o for _, _, o in dr[1]], [False, True] * (n // 2))
+        self.assertNotIn('hud_outline ignored', self.rglog())
+
+    def test_hud_outline_is_ignored_with_one_line_elsewhere(self):
+        (self.dir / 'hud_outline').write_text('1\n')                                   # MINI HUD: filled polygons only
+        self.route_near()
+        self.wait_last(1, lambda dr: len(dr[1]) > 0, what='a drawing')
+        self.assertFalse(any(o for _, e in self.drawn(1) for _, _, o in e))
+        self.msg(0x5201, update(idx=0, metres=100, text='100 m'))
+        self.wait_last(1, lambda dr: len(dr[1]) > 0)
+        self.assertEqual(self.rglog().count('hud_outline ignored'), 1)
+
+    def test_a_refused_drawing_is_named_by_its_call_and_drawn_again_with_less(self):
+        self.env['CHS_NULL_DRAW_POLYS'] = '1'                                           # the service refuses more than one polygon
+        (self.dir / 'hud_fill').write_text('300 5\n')
+        self.start_service()
+        self.start_client()
+        self.msg(0x5202, maneuver(0, 30, 'Ring Road', 150))                             # a roundabout: several polygons
+        self.msg(0x5201, update(idx=0, metres=450, text='450 m'))
+        rg = self.wait_rglog(lambda t: "REFUSED display 1 area 0 detail" in t and "app 'draw'" in t, timeout=10)
+        self.assertIn('drawing refused', rg)
+        self.assertNotIn('app \'claim\'', rg)
 
     def test_some_ip_family_gets_guidance_data_only(self):
         self.env['CHS_NULL_FAMILY'] = 'g30-high'                                            # draws its own guidance

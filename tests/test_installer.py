@@ -5,7 +5,7 @@ tools (uname, pidin, on, mount, df, sync, OnOffDSICommander) and ssh are simulat
 The ssh stand-in runs the remote command locally, as the head unit would (landing on hu-jacinto unless TEST_LAND says otherwise).
 Every test runs under /bin/sh and under ksh (the head unit's shell is a ksh).
 """
-import hashlib, json, os, re, shlex, shutil, struct, subprocess, tempfile, unittest, urllib.parse, zipfile
+import hashlib, json, os, re, shlex, shutil, signal, struct, subprocess, tempfile, time, unittest, urllib.parse, zipfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parents[1]
@@ -67,6 +67,7 @@ class Base(object):
             'STAGE': r / 'stage',
             'SHELL_TMP': r / 'tmp',
             'SHMEM': r / 'dev/shmem',
+            'PROCFS': r / 'proc',
             'PROBE_HOST': r / 'stubs/probe-host',
         }
         for path in self.p.values():
@@ -1394,6 +1395,26 @@ class ClusterTest(Base):
         self.assertFalse(self.p['PLUGIN'].exists())
 
 
+class Detached:
+    """The few Popen methods the tests use, for a process that is not our child (kill -0 is false once it has ended)."""
+    def __init__(self, pid):
+        self.pid = pid
+
+    def poll(self):
+        try:
+            os.kill(self.pid, 0)
+            return None
+        except OSError:
+            return 0
+
+    def wait(self, timeout=10):
+        for _ in range(int(timeout * 20)):
+            if self.poll() is not None:
+                return 0
+            time.sleep(0.05)
+        raise subprocess.TimeoutExpired('detached', timeout)
+
+
 class ServiceTest(Base):
     """The clusterhud service (a hard dependency): clusterhud's docs/ARCHITECTURE.md, "Installing the service"."""
     def home(self, *p):
@@ -1411,13 +1432,41 @@ class ServiceTest(Base):
 
     def fake_process(self, name, with_lib):
         """A real child (killed by the installer, or by cleanup) listed by the stub pidin as `name`; with_lib: its mem lists the service."""
-        proc = subprocess.Popen(['sleep', '60'])
-        self.addCleanup(lambda: (proc.kill(), proc.wait()))
+        proc = Detached(self.detached())          # nobody's child: a process the installer stopped is reaped, not left a zombie
         (self.root / 'processes').write_text(((self.root / 'processes').read_text() if (self.root / 'processes').exists() else '')
                                               + '%d /bin/%s\n' % (proc.pid, name))
         if with_lib:
             (self.root / ('mem-%d' % proc.pid)).write_text('libc.so.3@0\nlibclusterhud-svc.so@0\n')
         return proc
+
+    def detached(self, trap=False):
+        """A process that is nobody's child here (so it is reaped when it ends, as the service is): its pid."""
+        body = '(trap "" TERM; exec sleep 60)' if trap else 'sleep 60'
+        out = subprocess.run(['sh', '-c', '%s >/dev/null 2>&1 </dev/null & echo $!' % body], capture_output=True, text=True, check=True).stdout
+        pid = int(out.strip())
+
+        def kill():
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+        self.addCleanup(kill)
+        return pid
+
+    def alive(self, pid):
+        try:
+            os.kill(pid, 0)
+            return True
+        except OSError:
+            return False
+
+    def pid_file(self, text):
+        self.p['SHMEM'].mkdir(parents=True, exist_ok=True)
+        (self.p['SHMEM'] / 'clusterhud-pid').write_text(text)
+
+    def exefile(self, pid, exe):
+        (self.p['PROCFS'] / str(pid)).mkdir(parents=True, exist_ok=True)
+        (self.p['PROCFS'] / str(pid) / 'exefile').write_text(exe)       # QNX: no newline
 
     def test_fresh_install_in_both_modes(self):
         for extra in ((), ('--kind', 'id6', '--mode', 'hud')):
@@ -1521,6 +1570,65 @@ class ServiceTest(Base):
         self.assertIn('Stopped the running clusterhud service (pid %d)' % svc.pid, out)
         self.assertIsNotNone(svc.wait(timeout=10))
         self.assertIsNone(other.poll())
+
+    def test_the_pid_file_names_the_service_to_stop(self):
+        self.put_service('0.0.1')
+        pid = self.detached()
+        self.pid_file('%d\n' % pid)
+        self.exefile(pid, '/bin/cat')
+        other = self.fake_process('cat', True)                                      # the old search is not used when the file is there
+        out = self.run_script('install')
+        self.assertIn('Stopped the running clusterhud service (pid %d)' % pid, out)
+        self.assertFalse(self.alive(pid))
+        self.assertIsNone(other.poll())
+
+    def test_the_pid_file_without_exefile_on_the_unit_is_enough(self):
+        self.put_service('0.0.1')
+        pid = self.detached()
+        self.pid_file(str(pid))                                                     # no trailing newline, no /proc entry
+        self.assertIn('Stopped the running clusterhud service (pid %d)' % pid, self.run_script('install'))
+        self.assertFalse(self.alive(pid))
+
+    def test_a_pid_of_another_program_is_left_alone(self):
+        self.put_service('0.0.1')
+        pid = self.detached()
+        self.pid_file('%d\n' % pid)
+        self.exefile(pid, '/usr/bin/other')
+        out = self.run_script('install')
+        self.assertIn('No running clusterhud service was found', out)
+        self.assertIn('/usr/bin/other', out)
+        self.assertTrue(self.alive(pid))
+
+    def test_a_stale_or_bad_pid_file_stops_nothing(self):
+        self.put_service('0.0.1')
+        other = self.fake_process('cat', True)
+        for text in ('999999\n', 'garbage\n', '', '0\n', '-5\n'):
+            self.pid_file(text)
+            out = self.run_script('install')
+            self.assertIn('its pid file names no running process', out, repr(text))
+            self.assertNotIn('Stopped', out)
+            self.assertIsNone(other.poll())                                         # no fall-back to the old search either
+            shutil.rmtree(self.p['CLUSTERHUD_HOME'])
+            self.put_service('0.0.1')
+
+    def test_a_service_that_does_not_end_is_said_to_run_until_restart(self):
+        self.put_service('0.0.1')
+        pid = self.detached(trap=True)
+        self.pid_file('%d\n' % pid)
+        out = self.run_script('install')
+        self.assertIn('Warning: cannot stop the clusterhud service (pid %d)' % pid, out)
+        self.assertIn('until the head unit restarts', out)
+        self.assertTrue(self.alive(pid))
+
+    def test_uninstall_as_the_last_app_stops_the_service_by_its_pid_file(self):
+        self.run_script('install')
+        pid = self.detached()
+        self.pid_file('%d\n' % pid)
+        self.exefile(pid, '/bin/cat')
+        out = self.run_script('uninstall')
+        self.assertIn('Stopped the running clusterhud service (pid %d)' % pid, out)
+        self.assertFalse(self.alive(pid))
+        self.assertFalse(self.p['CLUSTERHUD_HOME'].exists())
 
     def test_a_service_that_stays_is_not_stopped(self):
         self.put_service('5.0.0')

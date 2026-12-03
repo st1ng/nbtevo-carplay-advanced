@@ -904,7 +904,18 @@ display layer does; it is now fitted to the HUD's width, `fitRoad` below).
     `hud_mono`, `hud_convex`, `hud_text_enc roman`, the HUD debug log (`hud_debug`, and `debug_log`: every drawing logged);
   - the service's business (transport; not read): "Car and HUD type" (`hud_car`), `hud_layout`, `hud_box*`, `hud_inst`, `hud_hide`,
     `hud_text_handles`, `hud_texts_seen`, `hud_handles*`, `hud_text_enc utf16/utf8/latin`; `kombi_*` (the KOMBI sender only);
-  - not possible: `hud_outline` (no MOST profile of clusterhud offers `CHS_POLY_OUTLINE`).
+  - `hud_outline` (test switch): every polygon also goes as an outline (flags without `CHS_DRAW_FILLED`, the same tone and colour, after its
+    fill), only where `chs_area_info.poly_flags` has `CHS_POLY_OUTLINE` (6WB GUIDANCE, cluster and HUD: the unit draws outlines grey
+    9C9C9C whatever the colour, which is what the switch is for; mini-digital); on any other area it is ignored with one log line per
+    display. The outlines count against the area's polygon and point limits (lanes go first when over).
+  - **Effect colour, per family** (`rgc_draw`): Orange (5, the default) always goes as colour 0 = tone EFFECT, which clusterhud maps per
+    unit and per day / night (`tone_day` / `tone_night` of the area info; the 6WB cluster 11 day and night, the 6WB HUD 11 by day and 6 at
+    night = what 1.5.x sent; checked through the null back end log, `each=E11` / `E6`). Any other index (Grey 3, Black 9, or the day colour
+    `hud_colour_day`) goes as palette colour `1 + index` when the area reports that index (`colours > index`): the 6WB cluster and HUD
+    (12 colours); an index the palette lacks is dropped to the unit's own effect colour with one log line. Where the palette is empty
+    (`colours` 0: 6WA, L6BO, generic MOST) nothing is known about the unit's colours: the index goes as it is for 0..11 (as 1.5.x), above
+    that it is dropped as above. `hud_colour_day` applies while `chs_caps.night` is 0; unknown (255) counts as night, as before. The
+    frame carries `night`, so a flip redraws (the service maps the tones again only for a drawing it receives).
   - "CarPlay directions in the HUD" (`hud_guidance`) still matters: it makes mm-ipod load librghook at all. clusterhud's own switches are
     `off_<app>`, `off_cluster`, `off_hud`, `order_<display>_<area>`, `urgent_off_<app>` (its ARCHITECTURE.md, "Switches").
   - On units that draw guidance themselves (SOME/IP: G30, Supra, RR) only the data goes: none of the look options apply there.
@@ -984,10 +995,14 @@ data goes. `struct chs_guidance` goes on every update anyway (the service ranks 
   on hu-omap (the script forwards itself there), where mm-ipod, the client and `$PLUGIN` are; `/var/opt/hmi/data/rw` is the same
   (writable, as the plugin is written there) place the plugin lives in, and the client's default home is that path, so the hook finds it
   without the environment (`CLUSTERHUD_HOME` is not set for mm-ipod anywhere; the wrapper's fallback `/fs/sda1/opt/hmi/data/ID5` would
-  be the same disk). A running old service is the `/bin/cat` with the service preloaded: the installer lists the cats (`pids_of cat`),
-  asks `pidin -p <pid> mem` for the libraries and `kill`s (SIGTERM) the one that shows `libclusterhud-svc.so`; the next client call starts
-  the new one. **Not verified on a unit**: whether `pidin mem` lists the libraries of a process; when it finds none the installer says the
-  old service runs until the head unit restarts. Uninstall removes `users/carplay`; the service is stopped and the home removed only when
+  be the same disk). A running service is stopped through its pid file (clusterhud's docs/INTEGRATION.md, "Shipping the service with your app"):
+  the service writes its process id (decimal text) to `/dev/shmem/clusterhud-pid` (`$SHMEM`) and removes it at exit; the installer reads it,
+  checks the number is a living process (`kill -0`) and, where `/proc/<pid>/exefile` is readable (`$PROCFS`), that it is `/bin/cat`, sends
+  SIGTERM (the service clears the screen and exits) and waits up to five seconds; a stale file or another program is left alone (said). Only
+  when the pid file is absent (an older service) the old search runs: the installer lists the cats (`pids_of cat`), asks `pidin -p <pid> mem`
+  for the libraries and `kill`s the one that shows `libclusterhud-svc.so`. The next client call starts the new service. **Not verified on a
+  unit**: that the pid file and `/proc/<pid>/exefile` look as clusterhud's rule says on QNX 6.5, and whether `pidin mem` lists libraries (the
+  fall-back); when nothing is found, or the stop fails, the installer says the old service runs until the head unit restarts. Uninstall removes `users/carplay`; the service is stopped and the home removed only when
   `users/` is then empty (keyed on `users/carplay`, not on the recorded cluster: an install that never registered touches nothing).
   `status` always prints version and users. Tests: `ServiceTest` in `tests/test_installer.py`.
 - **No service**: `chs_open` starts it from `$CLUSTERHUD_HOME` when installed; `chs_poll` reporting `CHS_E_NOSVC` for over 10 s stops

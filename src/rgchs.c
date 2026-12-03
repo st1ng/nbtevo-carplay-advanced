@@ -164,7 +164,8 @@ int rgchs_map(const struct rg_view *v, int have, struct chs_guidance *g) {
   for (i = 0; i < v->nang && i < 8; i++)
     g->angles[i] = (int16_t)v->ang[i];
   g->n_angles = (uint8_t)(v->nang < 8 ? v->nang : 8);
-  g->distance_m = v->dist;
+  /* no distance known yet (0x5201 not arrived: no metres, no text) is no distance, never "near"; at arrival 0 is a real 0 */
+  g->distance_m = (g->state != CHS_NAV_ARRIVED && v->dist == 0 && !v->dist_s[0]) ? CHS_DIST_NONE : v->dist;
   g->step_m = v->step_m;
   g->dest_m = v->rem;
   g->dist_unit = rgc_unit(v->units);
@@ -198,6 +199,7 @@ struct rgc_look {
   unsigned colour;        /* the effect colour index (hud_colour, else hud_fill's second number; 5 Orange) */
   int day;                /* hud_colour_day: the effect colour while the car says day, -1 none */
   int comma, mono, pieces, road_only, roman; /* hud_comma, hud_mono, hud_convex, hud_street "road", hud_text_enc "roman" */
+  int outline;            /* hud_outline: every polygon also as an outline, where the area offers CHS_POLY_OUTLINE */
 };
 
 /* a switch file of the menu's folder ($RGHOOK_CFG in tests; /var may not be linked yet when mm-ipod starts, as rghook.c cfg_switch):
@@ -279,6 +281,7 @@ static void rgc_read_look(struct rgc_look *L) {
   L->day = rgc_switch("hud_colour_day", &day, 0) && day < 20 ? (int)day : -1;
   L->comma = rgc_switch("hud_comma", 0, 0);
   L->mono = rgc_switch("hud_mono", 0, 0);
+  L->outline = rgc_switch("hud_outline", 0, 0);
   rgc_word("hud_street", w, sizeof w);
   L->road_only = w[0] == 'r';
   rgc_word("hud_text_enc", w, sizeof w);
@@ -475,6 +478,7 @@ struct rgc_frame {
   struct rgd_pic pic;
   char road[128], num[12], unit[12];
   unsigned fx;
+  unsigned night; /* chs_caps.night as seen (0 day, 1 night, 255 unknown): a flip is a new picture, the service maps the tones afresh */
 };
 static struct rgc_frame rgc_f;
 static int rgc_verbose;
@@ -606,12 +610,13 @@ static void rgc_infos(void) {
     D->degrade = 0;
     D->said = 0;
     {
-      char b[240];
+      char b[300];
       snprintf(b, sizeof b,
                "chs: display %d: drawing area %u x %u, arrow box (%d,%d) %u x %u, polygons of %u points, %u a picture, flags %x, texts %x "
-               "(%u characters), bar %u, %u colours, refresh %u ms",
+               "(%u characters), bar %u, %u colours, tones day %u/%u/%u night %u/%u/%u, refresh %u ms",
                d, ai.width, ai.height, ai.arrow.x, ai.arrow.y, ai.arrow.w, ai.arrow.h, ai.poly_points, ai.poly_count, ai.poly_flags,
-               ai.text_roles, ai.text_chars, ai.bar, ai.colours, ai.refresh_ms);
+               ai.text_roles, ai.text_chars, ai.bar, ai.colours, ai.tone_day[0], ai.tone_day[1], ai.tone_day[2],
+               ai.tone_night[0], ai.tone_night[1], ai.tone_night[2], ai.refresh_ms);
       rg_log_line(b);
     }
   }
@@ -629,6 +634,7 @@ static void rgc_say(struct rgc_disp *D, int d, unsigned bit, const char *text) {
 #define RGC_SAID_COLOUR 0x1000u
 #define RGC_SAID_FIRST 0x2000u
 #define RGC_SAID_FAIL 0x4000u
+#define RGC_SAID_OUTLINE 0x8000u
 
 /* a drawing refused (at once, or later as CHS_EV_REFUSED): said once per step, and drawn again with less */
 static void rgc_refused(int d, int code) {
@@ -676,21 +682,28 @@ static void rgc_draw(int d, const struct rgc_look *L, unsigned now) {
   int n;
   if (!(D->claimed & CHS_KIND_DRAWING) || D->claim_res != CHS_OK || !D->have_info || D->degrade >= 3)
     return;
-  /* the effect colour: Orange (5) is the unit's own effect colour (the service's, as 1.5.x sent 11 on a 6WB and 6 to its HUD at
-     night); another index (Grey 3, Black 9, hud_colour_day) goes as that palette index, when the unit has it */
+  /* The effect colour. Orange (5, the menu's default) is the unit's own effect colour: colour 0 = tone EFFECT, which the service maps
+     per unit and per day / night (chs_area_info.tone_day / tone_night: the 6WB cluster 11 day and night, the 6WB HUD 11 by day and 6 at
+     night: what 1.5.x sent). Any other index goes as that palette colour (colour = 1 + index) when the unit's reported palette has it
+     (ai->colours > index); the choice between hud_colour and hud_colour_day follows chs_caps.night (rgc_f.fx). Where the palette is
+     empty (colours 0: 6WA, L6BO, generic: no colour table known) the index is sent as it is, as 1.5.x sent it, for the indices below 12
+     (the area's own table size); the unit then takes it as its colour index. */
   ncol = ai->colours ? ai->colours : 12;
   if (rgc_f.fx != 5) {
     if (rgc_f.fx < ncol) {
       fx = rgc_f.fx + 1;
     } else if (!(D->said & RGC_SAID_COLOUR)) {
-      char b[96];
+      char b[110];
       snprintf(b, sizeof b, "effect colour %u is not in the unit's %u colours: its own effect colour instead", rgc_f.fx, ncol);
       rgc_say(D, d, RGC_SAID_COLOUR, b);
     }
   }
+  if (L->outline && !(ai->poly_flags & CHS_POLY_OUTLINE))
+    rgc_say(D, d, RGC_SAID_OUTLINE, "hud_outline ignored: the area draws filled polygons only (no CHS_POLY_OUTLINE)");
   memset(&lk, 0, sizeof lk);
   lk.mono = (unsigned char)L->mono;
   lk.pieces = (unsigned char)L->pieces;
+  lk.outline = (unsigned char)(L->outline && (ai->poly_flags & CHS_POLY_OUTLINE));
   lk.fx_colour = (unsigned char)fx;
   lk.no_lanes = (unsigned char)(D->degrade >= 1);
   key = rgc_fnv(2166136261u, &rgc_f, sizeof rgc_f);
@@ -836,9 +849,16 @@ static void *rgc_worker(void *arg) {
         if (ev.type == CHS_EV_CAPS_CHANGED)
           for (d = 0; d < CHS_DISPLAYS; d++)
             rgc_d[d].claimed = 0; /* a claim refused before may be possible now, the kinds may differ */
-        if (ev.type == CHS_EV_REFUSED && ev.display < CHS_DISPLAYS && ev.area == CHS_AREA_GUIDANCE && rgc_d[ev.display].drawn &&
-            (ev.detail == (uint8_t)-CHS_E_TOO_BIG || ev.detail == (uint8_t)-CHS_E_UNSUPPORTED))
-          rgc_refused(ev.display, -(int)ev.detail); /* the service found the drawing over a limit only it knows */
+        if (ev.type == CHS_EV_REFUSED && ev.display < CHS_DISPLAYS && ev.area == CHS_AREA_GUIDANCE) {
+          /* ev.app names the refused call */
+          if (!strcmp(ev.app, "draw")) {
+            if (rgc_d[ev.display].drawn && (ev.detail == (uint8_t)-CHS_E_TOO_BIG || ev.detail == (uint8_t)-CHS_E_UNSUPPORTED))
+              rgc_refused(ev.display, -(int)ev.detail); /* the service found the drawing over a limit only it knows */
+          } else if (!strcmp(ev.app, "claim")) {
+            rgc_d[ev.display].claim_res = -(int)ev.detail; /* no drawing on this display: not asked again until the caps change */
+            rgc_d[ev.display].drawn = 0;
+          }
+        }
         nosvc = 0;
         continue;
       }
@@ -957,6 +977,7 @@ static void *rgc_worker(void *arg) {
          the maneuver's description (hud_street "road": not that) */
       rgc_copy(rgc_f.road, sizeof rgc_f.road, v.road[0] || L.road_only ? v.road : v.desc);
       rgchs_split_dist(v.dist_s, v.dist, v.units, rgc_f.num, rgc_f.unit);
+      rgc_f.night = night;
       rgc_f.fx = night == 0 && L.day >= 0 ? (unsigned)L.day : L.colour;
       rgchs_effects(v.type, v.dist, v.step_m, L.cap, L.fill, L.blink, &level, &zone_in);
       for (d = 0; d < CHS_DISPLAYS; d++) /* one rhythm for both displays: the slower unit's */
