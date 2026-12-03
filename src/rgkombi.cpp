@@ -225,7 +225,10 @@ struct Slog {
     }
     fcntl(p[0], kombi::kFSetfl, fcntl(p[0], kombi::kFGetfl, 0) | kombi::kNonblock);
     int map[3] = { -1, p[1], -1 };  // the child's stdin and stderr closed, stdout the pipe
-    static u8 inherit[512];         // struct inheritance, all zero: defaults
+    // struct inheritance, all zero: defaults. Word-aligned (issue #38): spawn() reads it as a struct, and a byte array can land on an
+    // odd address, which faults (SIGBUS) in mm-ipod.
+    static unsigned long long inheritWords[64];
+    void *inherit = inheritWords;
     static char a0[] = "sloginfo", a1[] = "-w";
     static char *const argv[] = { a0, a1, 0 };
     static char *const envp[] = { (char *)"PATH=/bin:/usr/bin:/proc/boot", 0 };

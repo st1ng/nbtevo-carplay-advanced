@@ -19,6 +19,8 @@ HARNESS = r'''
 #include <cstdlib>
 #include <cstring>
 #include "kombi.h"
+#include <sys/socket.h>
+#include <unistd.h>
 static void out(const char *s) { printf("LOG %s\n", s); fflush(stdout); }
 // stdin, one command per line:
 //   tick <have> <dir> <unit> <metres> <road>|<dist>|<lanes "kind:arrow,...">   at time <now>
@@ -68,6 +70,14 @@ int main(int argc, char **argv) {
       printf("MAN %d %d [%s] [%s] %u", m.dir, m.unit, m.dist, m.road, m.lanes.n);
       for (unsigned i = 0; i < m.lanes.n; i++) printf(" %d:%d", m.lanes.kind[i], m.lanes.arrow[i]);
       printf("\n"); fflush(stdout);
+    }
+    else if (!strncmp(line, "readlen ", 8)) {   // readlen <length>: one header with that length field on a socket pair, read by readMessage
+      unsigned len = (unsigned)strtoul(line + 8, 0, 0); int sv[2]; socketpair(AF_UNIX, SOCK_STREAM, 0, sv);
+      unsigned char h[16] = {0}; h[4] = len >> 24; h[5] = len >> 16; h[6] = len >> 8; h[7] = len; write(sv[0], h, 16);
+      static unsigned char pad[4096]; if (len >= 8 && len - 8 <= sizeof pad) write(sv[0], pad, len - 8);
+      close(sv[0]);
+      kombi::Client c; c.init(); static unsigned char m[kombi::kMaxReply]; unsigned n = 0;
+      int r = c.readMessage(sv[1], m, n); close(sv[1]); printf("READ %d %u\n", r, r ? 0 : n); fflush(stdout);
     }
     else if (!strncmp(line, "roadmax ", 8)) { kombi::g_roadDigits = (unsigned)atoi(line + 8); printf("ROADMAX ok\n"); fflush(stdout); }
     else if (!strncmp(line, "ruler ", 6)) { kombi::g_ruler = atoi(line + 6) != 0; printf("RULER ok\n"); fflush(stdout); }
@@ -198,6 +208,11 @@ class Harness(object):
 
 
 class KombiTest(Harness, unittest.TestCase):
+
+    def test_read_message_length_bounds(self):
+        """issue #21: a length field near 0xFFFFFFFF is refused (len + 8 used to wrap past the kMaxReply check)"""
+        got = [self.cmd('readlen ' + n, 'READ ')[0] for n in ('8', '4088', '4089', '0xFFFFFFF8', '0xFFFFFFFF')]
+        self.assertEqual(got, ['0 16', '0 4096', '2 0', '2 0', '2 0'])
     @staticmethod
     def fields(r):
         b = r['body']

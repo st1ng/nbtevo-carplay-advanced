@@ -1,0 +1,373 @@
+#!/usr/bin/env python3
+"""car_session.py: the next car session's steps from the computer (docs/NEXT_CAR_SESSION.md), one SSH connection a command.
+
+Everything it copies lands in BACKUP/session-<YYYYMMDD>/ (car data: gitignored, never committed). The head unit as in hud_c05.py
+(root@169.254.199.99, the installer's password; commands on hu-omap).
+
+  clusterhud (section "First: clusterhud on the F54"):
+    python3 tools/car_session.py prefs log=2 keep=1          clusterhud prefs (one file per key); key=- removes it; no args: list
+    python3 tools/car_session.py snap <label>                 the service's state: pid, pid file, exefile, preloaded libraries, home,
+                                                              prefs, kept state (state/), clusterhud-state's text, the log's head and
+                                                              tail, mm-ipod's start; saved as chs/<nn>-<label>.txt, the raw state and
+                                                              log beside it
+    python3 tools/car_session.py tx <0|1|4|auto>              force the transmission type (prefs/most_tx; auto removes it)
+    python3 tools/car_session.py term                         SIGTERM to the pid of /dev/shmem/clusterhud-pid; pid file gone?
+                                                              the log's last lines; then waits up to 20 s for a new service
+    python3 tools/car_session.py kill9                        kill -9 the service (exefile checked: /bin/cat); times until the
+                                                              client's new service (new pid file) and its first drawing
+    python3 tools/car_session.py log [n]                      the last n (40) lines of /dev/shmem/clusterhud.log
+    python3 tools/car_session.py mmipod                       mm-ipod's pid and start (item 9: a reset shows as a new pid)
+  cluster scene URLs (step 5; needs alt_screen_url_live, set by: CPA_ALT_LIVE=1 sh tools/altscreen_car.sh try ...):
+    python3 tools/car_session.py url list                     the numbered URLs
+    python3 tools/car_session.py url <nr | next | URL>        write alt_screen_url, wait for the probe's showUI line and 10 s of
+                                                              stream figures, print them and the photo's file name
+    python3 tools/car_session.py offers                       the iPhone's altScreenURLs / suggestUI lines in the probe log
+  at the end:
+    python3 tools/car_session.py fetch                        the logs (carplaymenu, cppinch, cppip, clusterhud, its state, rghook) and
+                                                              a filtered sloginfo (no Wi-Fi name / passphrase, no BT addresses)
+    python3 tools/car_session.py report                       clusterhud-report.md: the clusterhud session's 11 items to fill in, with
+                                                              the collected lines (check it for street names before sending)
+"""
+import os
+import re
+import shlex
+import sys
+import time
+
+TOOLS = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(TOOLS)
+sys.path.insert(0, TOOLS)
+import hud_c05 as C  # noqa: E402
+
+HOME = '/var/opt/hmi/data/rw/clusterhud'
+SW = '/var/opt/hmi/data/rw/carplaymenu'
+SHM = '/dev/shmem'
+PIDF = SHM + '/clusterhud-pid'
+SESSION = os.path.join(ROOT, 'BACKUP', 'session-' + time.strftime('%Y%m%d'))
+
+M = 'maps:/car/instrumentcluster'
+NG = 'nextGenHostedContent:'
+URLS = [
+    # A. base paths
+    M, M + '/map', M + '/instructioncard', 'maps:/', 'nowplaying://',
+    # C. other projects' variants
+    M + '?showETA=yes&maneuverLayout=leftAligned&showSpeedLimit=no',
+    M + '?showETA=yes&maneuverLayout=topAligned&showSpeedLimit=no',
+    M + '?showETA=yes&maneuverLayout=rightAligned&showSpeedLimit=no',
+    M + '/map?showETA=no&maneuverLayout=topAligned&showSpeedLimit=no',
+    M + '/map?showETA=no&maneuverLayout=no&showSpeedLimit=no',
+    M + '?showETA=no&showSpeedLimit=no&showCompass=no',
+    M + '?showETA=yes&showSpeedLimit=yes&showCompass=yes',
+    M + '/map?showETA=yes&maneuverLayout=topAligned&showSpeedLimit=yes&showCompass=yes',
+    M + '/map?showSpeedLimit=user&showCompass=user&showETA=no&maneuverLayout=',
+    M + '?showSpeedLimit=user&showCompass=user&showETA=no&maneuverLayout=leftaligned',
+    M + '?showSpeedLimit=user&showCompass=user&showETA=no&maneuverLayout=topaligned',
+    M + '?showSpeedLimit=user&showCompass=user&showETA=no&maneuverLayout=rightaligned',
+    # D. nextGenHostedContent (last: may drop the session)
+    NG + '/?altScreenPresentation=',
+    NG + '/?altScreenPresentation=deck',
+    NG + '/?altScreenPresentation=passengerDisplay',
+    NG + '/maps/?altScreenPresentation=dcaCarousel',
+    NG + '/maps/?altScreenPresentation=dcaCarousel&maneuverLayout=topAligned',
+    NG + '/maps/?altScreenPresentation=mapsMediaCarousel&showETA=yes&maneuverLayout=leftAligned',
+]
+URLS += [u + ('&' if '?' in u else '?') + 'mapsPresentation=anyContent' for u in URLS[17:23]]  # 24..29
+URLS += ['altScreenPresentation:/passengerDisplay']                                            # 30
+
+
+def photo_name(nr, url, app='apple'):
+    s = re.sub(r'_+', '_', re.sub(r'[:/?&=]', '_', url)).strip('_')
+    return '%02d_%s_%s.png' % (nr, s, app)
+
+
+def private(text):
+    """drops what must not leave the car: Wi-Fi names / passphrases, BT and MAC addresses, phone names"""
+    out = []
+    for l in text.splitlines():
+        if re.search(r'ssid|passphrase|psk|wpa|password|devicename|device name|iphone', l, re.I):
+            out.append('[line removed: private]')
+            continue
+        out.append(re.sub(r'\b[0-9A-Fa-f]{2}([:-][0-9A-Fa-f]{2}){5}\b', 'xx:xx:xx:xx:xx:xx', l))
+    return '\n'.join(out) + '\n'
+
+
+def text_part(raw):
+    """clusterhud-state: the printable runs (the text part after the struct)"""
+    return '\n'.join(m.decode('latin1') for m in re.findall(rb'[\x20-\x7e\t\n]{4,}', raw))
+
+
+class Car(object):
+    def __init__(self, host=None):
+        self.hu = C.HeadUnit(host or os.environ.get('CPA_HOST', C.DEFAULT_HOST))
+
+    def sh(self, cmd):
+        return self.hu.omap(cmd)
+
+    def raw(self, path):
+        r = C.subprocess.run(['ssh', '-o', 'LogLevel=ERROR', '-o', 'ControlPath=' + self.hu.sock, '-o', 'BatchMode=yes',
+                              self.hu.host, self.hu.on + 'cat ' + shlex.quote(path)], capture_output=True)
+        return r.stdout if r.returncode == 0 else b''
+
+    def pid(self):
+        return self.sh('cat %s 2>/dev/null' % PIDF).strip()
+
+    def close(self):
+        self.hu.close()
+
+
+def save(sub, name, data):
+    d = os.path.join(SESSION, sub)
+    os.makedirs(d, exist_ok=True)
+    p = os.path.join(d, name)
+    with open(p, 'wb' if isinstance(data, bytes) else 'w') as f:
+        f.write(data)
+    return p
+
+
+def next_no(sub):
+    d = os.path.join(SESSION, sub)
+    os.makedirs(d, exist_ok=True)
+    return 1 + len([n for n in os.listdir(d) if n.endswith('.txt')])
+
+
+def cmd_prefs(car, args):
+    for a in args:
+        k, _, v = a.partition('=')
+        if not re.match(r'^[a-z0-9_]+$', k):
+            sys.exit('bad key %r' % k)
+        if v == '-':
+            car.sh('rm -f %s/prefs/%s' % (HOME, k))
+        else:
+            car.sh('echo %s > %s/prefs/%s' % (shlex.quote(v), HOME, k))
+    print(car.sh('cd %s/prefs 2>/dev/null && for f in *; do [ -f "$f" ] && echo "$f=$(cat $f)"; done' % HOME) or '(no prefs)')
+
+
+def snapshot(car, label):
+    pid = car.pid()
+    parts = ['# %s  %s' % (label, time.strftime('%Y-%m-%d %H:%M:%S')),
+             '## pid file: %s' % (pid or '(none)')]
+    if pid:
+        parts.append('## exefile: ' + (car.sh('cat /proc/%s/exefile 2>&1' % pid).strip() or '(empty)'))
+        parts.append('## pidin -p %s mem (clusterhud lines):\n' % pid +
+                     car.sh('pidin -p %s mem 2>&1 | grep -i -e clusterhud -e "^ *%s" ' % (pid, pid)))
+    parts.append('## pidin arg (clusterhud / cat lines):\n' + car.sh('pidin arg 2>/dev/null | grep -i -e clusterhud -e "/bin/cat"'))
+    parts.append('## mm-ipod:\n' + car.sh('pidin -p mm-ipod times 2>&1 | head -5'))
+    parts.append('## home:\n' + car.sh('ls -lR %s 2>&1' % HOME))
+    parts.append('## prefs:\n' + car.sh('cd %s/prefs 2>/dev/null && for f in *; do [ -f "$f" ] && echo "$f=$(cat $f)"; done' % HOME))
+    parts.append('## kept state (state/):\n' + car.sh('cd %s/state 2>/dev/null && for f in *; do [ -f "$f" ] && echo "== $f" && cat "$f" && echo; done' % HOME))
+    parts.append('## carplaymenu/cluster: ' + car.sh('cat %s/cluster 2>&1' % SW).strip())
+    st = car.raw(SHM + '/clusterhud-state')
+    parts.append('## clusterhud-state (%d bytes), text part:\n%s' % (len(st), text_part(st)))
+    log = car.raw(SHM + '/clusterhud.log').decode('latin1')
+    ll = log.splitlines()
+    parts.append('## clusterhud.log: %d lines; first 30:\n%s\n## last 30:\n%s' % (len(ll), '\n'.join(ll[:30]), '\n'.join(ll[-30:])))
+    n = next_no('chs')
+    base = '%02d-%s' % (n, re.sub(r'[^A-Za-z0-9_.-]', '_', label))
+    if st:
+        save('chs', base + '.state', st)
+    save('chs', base + '.log', log)
+    p = save('chs', base + '.txt', private('\n'.join(parts)))
+    return p, '\n'.join(parts)
+
+
+def cmd_snap(car, args):
+    p, text = snapshot(car, args[0] if args else 'snap')
+    print(private(text))
+    print('saved:', p)
+
+
+def cmd_tx(car, args):
+    v = args[0] if args else ''
+    if v == 'auto':
+        cmd_prefs(car, ['most_tx=-'])
+    elif v in ('0', '1', '4'):
+        cmd_prefs(car, ['most_tx=' + v])
+    else:
+        sys.exit('tx 0 | 1 | 4 | auto')
+    print('reconnect CarPlay (or wait for the next drawing) for the service to take it; the log says "forced by the switch most_tx"')
+
+
+def wait_new_service(car, old, limit=20.0):
+    t0 = time.time()
+    while time.time() - t0 < limit:
+        p = car.pid()
+        if p and p != old:
+            return p, time.time() - t0
+        time.sleep(0.5)
+    return '', None
+
+
+def cmd_term(car, args):
+    pid = car.pid()
+    if not pid:
+        sys.exit('no /dev/shmem/clusterhud-pid: no service running')
+    t0 = time.time()
+    car.sh('kill -TERM %s' % pid)
+    gone = None
+    while time.time() - t0 < 5:
+        if car.pid() != pid:
+            gone = time.time() - t0
+            break
+        time.sleep(0.2)
+    print('SIGTERM to %s: pid file %s' % (pid, 'removed after %.1f s' % gone if gone is not None else 'STILL THERE after 5 s'))
+    print('alive?', car.sh('pidin -p %s 2>&1 | tail -1' % pid).strip())
+    print('log tail:\n' + '\n'.join(car.raw(SHM + '/clusterhud.log').decode('latin1').splitlines()[-8:]))
+    print('HUD cleared? (look now)')
+    p, t = wait_new_service(car, pid)
+    print('new service: %s' % ('pid %s after %.1f s' % (p, t) if p else 'none within 20 s'))
+    snapshot(car, 'after-term')
+
+
+def cmd_kill9(car, args):
+    pid = car.pid()
+    if not pid:
+        sys.exit('no /dev/shmem/clusterhud-pid: no service running')
+    exe = car.sh('cat /proc/%s/exefile 2>/dev/null' % pid).strip()
+    if exe and exe != '/bin/cat':
+        sys.exit('pid %s is %s, not /bin/cat: left alone' % (pid, exe))
+    t0 = time.time()
+    car.sh('kill -9 %s' % pid)
+    print('kill -9 %s (exefile %s); HUD cleared? (look now)' % (pid, exe or 'unreadable'))
+    p, t = wait_new_service(car, pid)
+    print('new service: %s' % ('pid %s after %.1f s' % (p, t) if p else 'none within 20 s'))
+    if p:
+        time.sleep(3)
+        print('log tail:\n' + '\n'.join(car.raw(SHM + '/clusterhud.log').decode('latin1').splitlines()[-12:]))
+    snapshot(car, 'after-kill9')
+
+
+def cmd_log(car, args):
+    n = int(args[0]) if args else 40
+    print('\n'.join(car.raw(SHM + '/clusterhud.log').decode('latin1').splitlines()[-n:]))
+
+
+def cmd_mmipod(car, args):
+    print(car.sh('pidin -p mm-ipod times 2>&1; pidin -p mm-ipod 2>&1 | head -3'))
+
+
+def url_state(nr=None):
+    p = os.path.join(SESSION, 'cluster-urls', '.last')
+    if nr is None:
+        try:
+            return int(open(p).read())
+        except (OSError, ValueError):
+            return 0
+    save('cluster-urls', '.last', str(nr))
+
+
+def cmd_url(car, args):
+    if not args or args[0] == 'list':
+        for k, u in enumerate(URLS, 1):
+            print('%2d  %s' % (k, u))
+        return
+    a = args[0]
+    if a == 'next':
+        nr = url_state() + 1
+    elif a.isdigit():
+        nr = int(a)
+    else:
+        nr = 0
+    url = URLS[nr - 1] if 1 <= nr <= len(URLS) else a
+    if nr and nr > len(URLS):
+        sys.exit('no URL %d (1..%d)' % (nr, len(URLS)))
+    if len(url) > 159:
+        sys.exit('longer than the probe takes (159)')
+    start = len(car.raw(SHM + '/cppinch.log').splitlines())
+    car.sh('echo %s > %s/alt_screen_url' % (shlex.quote(url), SW))
+    print('%s -> alt_screen_url' % url)
+    t0, lines = time.time(), []
+    while time.time() - t0 < 16:
+        new = car.raw(SHM + '/cppinch.log').decode('latin1').splitlines()[start:]
+        lines = [l for l in new if 'showUI' in l or 'forceKeyFrame' in l or 'TEARDOWN' in l]
+        if any('+10 s' in l for l in lines) or any('TEARDOWN' in l for l in lines):
+            break
+        time.sleep(1)
+    print('\n'.join(lines) or 'no showUI line: is alt_screen_url_live set (CPA_ALT_LIVE=1 on try) and stream 111 up?')
+    if nr:
+        url_state(nr)
+    save('cluster-urls', '%02d.log' % nr if nr else 'adhoc-%d.log' % int(time.time()), '\n'.join(lines) + '\n')
+    print('photo: BACKUP/session-%s/cluster-urls/%s  (or _google)' % (time.strftime('%Y%m%d'), photo_name(nr, url)))
+
+
+def cmd_offers(car, args):
+    log = car.raw(SHM + '/cppinch.log').decode('latin1')
+    print('\n'.join(l[:220] for l in log.splitlines() if re.search(r'altScreenURLs|suggestUI|altScreen', l))[-6000:])
+
+
+def cmd_fetch(car, args):
+    d = time.strftime('logs-%H%M%S')
+    for f in ('carplaymenu.log', 'cppinch.log', 'cppip.log', 'clusterhud.log', 'clusterhud-state', 'clusterhud-pid'):
+        b = car.raw(SHM + '/' + f)
+        if b:
+            print('saved', save(d, f, b), len(b))
+    b = car.raw('/var/iap/rghook.log')
+    if b:
+        print('saved', save(d, 'rghook.log', b), len(b))
+    sl = car.sh('sloginfo 2>/dev/null | tail -3000')
+    print('saved', save(d, 'sloginfo-filtered.txt', private(sl)))
+    print('saved', save(d, 'cluster', car.sh('cat %s/cluster 2>&1' % SW)))
+
+
+ITEMS = [
+    ('service start from mm-ipod; QNX assumptions (vsnprintf / signal imports, SOCK_DGRAM 2, libsocket.so.3 calls, EAGAIN, '
+     '/dev/shmem write-in-place)', r'start|listen|socket|bind|error|fail'),
+    ('detection: mini-f5x-hud, HUD installed/allowed/available, handles, buffer 120x72 (C04), arrow box (35,15) 50x50, text roles',
+     r'family|profile|measured|c04|handle|caps|role|box'),
+    ('type 4 on the DSI link; fall-back to 0 once, remembered (most_tx_00); points 40 -> 96 with CAPS_CHANGED; most_tx forcing',
+     r'type|batch|most_tx|points|CAPS'),
+    ('picture through chs_draw same as 1.5.3; lanes, roundabouts; time per drawing vs refresh_ms', r'draw|refresh|ms'),
+    ('effects: fill, blink phases, hud_colour / _day, day vs night colour, palette index 0 transparent or white',
+     r'palette|tone|colour|color|blink|fill|night|day'),
+    ('factory take-over: BMW navigation / check-control silence the service; drawing back after', r'factory|FACTORY'),
+    ('lease and recovery: kill mid-route, session end (areas released after 3 s), SIGTERM clears and removes the pid file',
+     r'lease|release|SIGTERM|term|exit|claim'),
+    ('installer: home, version, users/carplay, exefile, pidin mem, upgrade -> chs, --cluster most, uninstall removes the home', None),
+    ('worker stack in mm-ipod: crash or reset of mm-ipod?', None),
+    ('text: 32-character limit, UTF-16 / fall-back coding, comma rule', r'text|210|coding|comma'),
+    ('bitmaps: chs_bitmap_probe (250x116 nominal, ~410x119 extended at x=-158): no bitmap client', r'bitmap'),
+]
+
+
+def cmd_report(car, args):
+    d = os.path.join(SESSION, 'chs')
+    snaps = sorted(n for n in os.listdir(d) if n.endswith('.txt')) if os.path.isdir(d) else []
+    logs = sorted(n for n in os.listdir(d) if n.endswith('.log')) if os.path.isdir(d) else []
+    log = open(os.path.join(d, logs[-1]), encoding='latin1').read() if logs else ''
+    out = ['# clusterhud on the MINI F54 (HU 1703): car results %s' % time.strftime('%Y-%m-%d'), '',
+           'For the "Cluster/HUD service library design" session. Build: branch car-session-next (clusterhud b886949, client '
+           '7d5c151 merged with claude/altscreen-showui). CHECK FOR STREET NAMES before sending.', '',
+           '| # | item | result (pass / fail / not reached) | notes |', '|---|---|---|---|']
+    out += ['| %d | %s | | |' % (k, t) for k, (t, _) in enumerate(ITEMS, 1)]
+    out += ['', 'Differences from 1.5.3:', '', 'Photos (BACKUP/ only):', '']
+    for k, (t, pat) in enumerate(ITEMS, 1):
+        if not pat:
+            continue
+        hits = [l for l in log.splitlines() if re.search(pat, l, re.I)][:25]
+        if hits:
+            out += ['## %d: log lines (%s)' % (k, logs[-1]), '```', private('\n'.join(hits)).rstrip(), '```', '']
+    for s in snaps:
+        out += ['## snapshot %s' % s, '```', open(os.path.join(d, s)).read().rstrip()[:6000], '```', '']
+    p = save('', 'clusterhud-report.md', '\n'.join(out) + '\n')
+    print('written:', p)
+
+
+CMDS = {'prefs': cmd_prefs, 'snap': cmd_snap, 'tx': cmd_tx, 'term': cmd_term, 'kill9': cmd_kill9, 'log': cmd_log,
+        'mmipod': cmd_mmipod, 'url': cmd_url, 'offers': cmd_offers, 'fetch': cmd_fetch, 'report': cmd_report}
+
+
+def main(argv):
+    if not argv or argv[0] not in CMDS:
+        sys.exit(__doc__)
+    if argv[0] == 'url' and (len(argv) < 2 or argv[1] == 'list'):
+        return cmd_url(None, ['list'])
+    if argv[0] == 'report':
+        return cmd_report(None, argv[1:])
+    car = Car()
+    try:
+        CMDS[argv[0]](car, argv[1:])
+    finally:
+        car.close()
+
+
+if __name__ == '__main__':
+    main(sys.argv[1:])

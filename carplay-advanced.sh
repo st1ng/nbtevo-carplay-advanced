@@ -84,8 +84,8 @@ KIND=id5
 MODE=
 MODE_REQ=
 RGHOOKS='librghook.so librghook-kombi.so librghook-most.so librghook-both.so librghook-chs.so'   # one goes in as librghook.so (see "the cluster")
-FILES_FULL="CarPlayMenu.manifest CarPlayMenu.xml CarPlayMenu_ALL_Texts.zip CarPlayMenu_ALL_Images.zip libCarPlayMenu.so $RGHOOKS libcppinch.so libcpreboot.so libcpprobe.so boot.sh restart.sh libclusterhud-svc.so clusterhud.version"
-LIBS_FULL="libCarPlayMenu.so $RGHOOKS libcppinch.so libcpreboot.so libcpprobe.so libclusterhud-svc.so"
+FILES_FULL="CarPlayMenu.manifest CarPlayMenu.xml CarPlayMenu_ALL_Texts.zip CarPlayMenu_ALL_Images.zip libCarPlayMenu.so $RGHOOKS libcppinch.so libcppip.so libcpreboot.so libcpprobe.so boot.sh restart.sh libclusterhud-svc.so clusterhud.version"
+LIBS_FULL="libCarPlayMenu.so $RGHOOKS libcppinch.so libcppip.so libcpreboot.so libcpprobe.so libclusterhud-svc.so"
 # HUD-only: the route guidance, and the HUD-only menu (libCarPlayMenu-hud.so / CarPlayMenu-hud.xml, installed as libCarPlayMenu.so /
 # CarPlayMenu.xml; the HMI shows it where the car is coded for apps). The mm-ipod wrapper is built on the unit.
 FILES_HUD="$RGHOOKS libcpprobe.so libcpreboot.so boot.sh restart.sh CarPlayMenu.manifest CarPlayMenu-hud.xml CarPlayMenu_ALL_Texts.zip CarPlayMenu_ALL_Images.zip libCarPlayMenu-hud.so libclusterhud-svc.so clusterhud.version"
@@ -204,6 +204,7 @@ NBTevo_ID5_1903_Release ID5_1903-490-1837J Build 41    | BMW F25 X3, MOST HUDTer
 NBTevo_ID5_2211_Release ID5_2211-490-2222A Build 13    | BMW F30 (2016), iDrive 6, MOST HUDTerminal, issue #11
 NBTevo_ID5_2403_Release ID5_2403-525-2403A Build 1     | BMW F31 (NBTevo_Y24073J), iDrive 6, MOST HUDTerminal, issue #12
 NBTevo_ID5_1807_Release ID5_1807-490-1809H Build 29    | BMW F11 retrofit, 6WB cluster with HUD, MOST HUDTerminal, ghackt/Carplay-advanced-installer issue #2 (a known build since 1.3.7)
+NBTevo_ID5_2007_Release ID5_2007-510-2013A Build 26    | 6WB cluster and MOST HUD (82/00 and 82/02 both draw arrow and distance; Chinese street names showed as ?), issue #26
 NBTevo_ID5_2207_Release ID5_2207-510-2218A Build 6     | Ethernet KOMBI (G-series / J29), NBT-AAD installed too; installed from the CarPlay Advanced Installer app 1.6.4 (2026-11-19)
 EOF
 }

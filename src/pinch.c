@@ -903,3 +903,5 @@ int _ZN18CCarPlayVirtualHID14touchPadUpdateEiiiiPhiiS0_i(void *vhid, int touch, 
   pinch_report(r, touch, x, y, tip2, x2, y2, len1, data1, q1, len2, data2, q2);
   return post(dev, r, 26) == 0;
 }
+
+#include "altscreen.h"

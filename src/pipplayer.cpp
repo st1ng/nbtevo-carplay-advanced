@@ -1,0 +1,230 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// Required Notice: Copyright (c) 2026 nanaisu - NBT-AAD (https://github.com/Sq00ky/Supra-iDrive6-Android-Auto)
+//
+// libcppip.so — the G30 PiP player (pipplayer.h) as a process of its own, so that the decoder, Screen and the cluster sessions never
+// run inside a factory process: the alt-screen probe in Connectivity starts it with spawnle (as librghook's watcher, without
+// LD_PRELOAD for the rest)
+//   CPM_PIP_PORT=<the probe's feed port> LD_PRELOAD=/fs/sda1/.../libcppip.so /bin/cat
+// The constructor runs the player and exits; cat never runs. Off unless the switch file `pip` exists (the probe checks it before
+// starting this). Two more switch files, both off by default because they change the car beyond what the plugin does otherwise
+// (pip.h Config): `pip_address` (bind to 160.48.199.120, added on vlan73 with ifconfig for the session and deleted at its end) and
+// `pip_controller` (our own Guidance controller instead of the factory instance 0xC8). Log: /dev/shmem/cppip.log. A G30 "IC High"
+// with an NBT EVO only; nothing of this has run on our side in a car.
+extern "C" {
+char *getenv(const char *);
+int open(const char *, int, ...);
+long read(int, void *, unsigned long);
+long write(int, const void *, unsigned long);
+int rename(const char *, const char *);
+int unlink(const char *);
+void _exit(int);
+}
+#include "pipapi.h"
+#include "pipplayer.h"
+#include "hudvideo.h"
+
+extern "C" {
+__attribute__((visibility("hidden"))) void __aeabi_memcpy8(void *d, const void *s, __SIZE_TYPE__ n) {
+  memcpy(d, s, n);
+}
+__attribute__((visibility("hidden"))) void __aeabi_memcpy4(void *d, const void *s, __SIZE_TYPE__ n) {
+  memcpy(d, s, n);
+}
+__attribute__((visibility("hidden"))) void __aeabi_memcpy(void *d, const void *s, __SIZE_TYPE__ n) {
+  memcpy(d, s, n);
+}
+__attribute__((visibility("hidden"))) void __aeabi_memclr8(void *p, __SIZE_TYPE__ n) {
+  memset(p, 0, n);
+}
+__attribute__((visibility("hidden"))) void __aeabi_memclr4(void *p, __SIZE_TYPE__ n) {
+  memset(p, 0, n);
+}
+__attribute__((visibility("hidden"))) void __aeabi_memclr(void *p, __SIZE_TYPE__ n) {
+  memset(p, 0, n);
+}
+}
+
+namespace {
+void logLine(const char *s) {
+  int fd = open("/dev/shmem/cppip.log", 0x109 /* O_WRONLY | O_CREAT | O_APPEND */, 0666);
+  if (fd < 0)
+    return;
+  unsigned long n = 0;
+  while (s[n])
+    n++;
+  write(fd, s, n);
+  write(fd, "\n", 1);
+  close(fd);
+}
+bool switchOn(const char *name) {
+  static const char *const kDirs[2] = { "/var/opt/hmi/data/rw/carplaymenu/", "/fs/sda1/opt/hmi/data/ID5/carplaymenu/" };
+  for (int i = 0; i < 2; i++) {
+    char p[128];
+    unsigned k = 0;
+    for (const char *s = kDirs[i]; *s && k + 1 < sizeof p; s++)
+      p[k++] = *s;
+    for (const char *s = name; *s && k + 1 < sizeof p; s++)
+      p[k++] = *s;
+    p[k] = 0;
+    int fd = open(p, 0);
+    if (fd >= 0) {
+      close(fd);
+      return true;
+    }
+  }
+  return false;
+}
+// the switch file's text (first 63 bytes), "" if none
+void switchText(const char *name, char *out, unsigned cap) {
+  static const char *const kDirs[2] = { "/var/opt/hmi/data/rw/carplaymenu/", "/fs/sda1/opt/hmi/data/ID5/carplaymenu/" };
+  out[0] = 0;
+  for (int i = 0; i < 2; i++) {
+    char p[128];
+    unsigned k = 0;
+    for (const char *s = kDirs[i]; *s && k + 1 < sizeof p; s++)
+      p[k++] = *s;
+    for (const char *s = name; *s && k + 1 < sizeof p; s++)
+      p[k++] = *s;
+    p[k] = 0;
+    int fd = open(p, 0);
+    if (fd < 0)
+      continue;
+    long n = read(fd, out, cap - 1);
+    close(fd);
+    out[n > 0 ? n : 0] = 0;
+    return;
+  }
+}
+// the HUD video's side of the plugin's test channel (hud.h runCmds): the batch beside the command file, then renamed into place (the
+// plugin never sees it half written); the plugin deletes the command file when it takes a batch and writes <file>.done after it
+const char kHvCmd[] = "/dev/shmem/carplaymenu-hudcmd", kHvTmp[] = "/dev/shmem/carplaymenu-hudcmd.hv", kHvDone[] = "/dev/shmem/carplaymenu-hudcmd.done";
+bool exists(const char *p) {
+  int fd = open(p, 0);
+  if (fd < 0)
+    return false;
+  close(fd);
+  return true;
+}
+bool writeAll(const char *path, const char *text, unsigned n) {
+  int fd = open(path, 0x301 /* O_WRONLY | O_CREAT | O_TRUNC */, 0666);
+  if (fd < 0)
+    return false;
+  unsigned at = 0;
+  while (at < n) {
+    long w = write(fd, text + at, n - at);
+    if (w <= 0)
+      break;
+    at += (unsigned)w;
+  }
+  close(fd);
+  return at == n;
+}
+// rename() into place; /dev/shmem on the unit refuses it (car 2026-12-02: the .hv file stayed; the shell's mv copies): then straight
+// into the command file, which the plugin takes only once its "#end" line is there (hud.h runCmds)
+bool hvPut(const char *text, unsigned n) {
+  static bool direct = false;
+  if (!direct) {
+    if (writeAll(kHvTmp, text, n) && rename(kHvTmp, kHvCmd) == 0)
+      return true;
+    unlink(kHvTmp);
+    direct = true;
+    logLine("hud video: rename in /dev/shmem refused: batches go straight into the command file");
+  }
+  return writeAll(kHvCmd, text, n);
+}
+void hvDump(const unsigned char *bgra, unsigned n) {
+  writeAll("/dev/shmem/hudvideo.bgra", (const char *)bgra, n);
+}
+bool hvPending() {
+  return exists(kHvCmd);
+}
+bool hvDone() {
+  return exists(kHvDone);
+}
+void hvClearDone() {
+  unlink(kHvDone);
+}
+pip::UnitApi g_api;
+pip::Player<pip::UnitApi> g_player;
+pip::HudVideo<pip::UnitApi> g_hud;
+}  // namespace
+
+__attribute__((constructor)) void cpPip() {
+  const char *port = getenv("CPM_PIP_PORT");
+  if (!port)
+    return;  // preloaded without the probe: nothing
+  pip::g_log = logLine;
+  unsigned p = 0;
+  for (const char *s = port; *s >= '0' && *s <= '9'; s++)
+    p = p * 10 + (unsigned)(*s - '0');
+  if (switchOn("hud_video") && p && p <= 65535) {  // the F54 HUD video (hudvideo.h) instead of the G30 PiP
+    memset(&g_api, 0, sizeof g_api);
+    if (!g_api.load())
+      _exit(0);
+    pip::HvConfig hc;
+    hc.defaults();
+    char s[64];
+    switchText("hud_video", s, sizeof s);
+    hc.parse(s);
+    pip::HvIo io = { hvPut, hvPending, hvDone, hvClearDone, hvDump };
+    char m[96];
+    unsigned k = 0;
+    const char *head = "hud video: started, picture ";
+    for (const char *t = head; *t; t++)
+      m[k++] = *t;
+    char num[24];
+    const unsigned long vals[3] = { hc.w, hc.h, hc.colours };
+    const char *sep[3] = { "x", ", colours ", "" };
+    for (int i = 0; i < 3; i++) {
+      pip::fmtU(num, "", vals[i]);
+      for (const char *t = num; *t && k + 1 < sizeof m; t++)
+        m[k++] = *t;
+      for (const char *t = sep[i]; *t && k + 1 < sizeof m; t++)
+        m[k++] = *t;
+    }
+    m[k] = 0;
+    logLine(m);
+    if (!g_hud.init(&g_api, hc, io) || !g_hud.connectFeed((unsigned short)p))
+      logLine("hud video: no feed from the probe");
+    else
+      while (g_hud.step()) {
+      }
+    g_hud.stop();
+    _exit(0);
+  }
+  if (!switchOn("pip") || !p || p > 65535) {
+    logLine("pip: switch pip off or no feed port: not started");
+    _exit(0);
+  }
+  memset(&g_api, 0, sizeof g_api);
+  if (!g_api.load())
+    _exit(0);
+  pip::Config c;
+  c.g30();
+  c.producerAddress = switchOn("pip_address");
+  c.ownController = switchOn("pip_controller");
+  logLine(c.producerAddress ? "pip: producer address 160.48.199.120 (pip_address on)"
+                            : "pip: the unit's own address (pip_address off)");
+  logLine(c.ownController ? "pip: own Guidance controller (pip_controller on)"
+                          : "pip: the factory guidance instance 0xC8 (pip_controller off)");
+  if (c.producerAddress) {
+    // QNX ifconfig: an alias with a host mask (no new route); deleted at the end. Not tried in a car.
+    int r = g_api.run("/sbin/ifconfig", "ifconfig", "vlan73", "160.48.199.120", "netmask", "255.255.255.255", "alias");
+    logLine(r == 0 ? "pip: 160.48.199.120 added on vlan73" : "pip: ifconfig failed to add 160.48.199.120 on vlan73");
+    if (r != 0)
+      _exit(0);
+  }
+  if (!g_player.init(&g_api, c) || !g_player.connectFeed((unsigned short)p)) {
+    logLine("pip: no feed from the probe");
+  } else {
+    logLine("pip: player started");
+    while (g_player.step()) {
+    }
+  }
+  g_player.stop();
+  if (c.producerAddress) {
+    int r = g_api.run("/sbin/ifconfig", "ifconfig", "vlan73", "160.48.199.120", "delete", (const char *)0, (const char *)0);
+    logLine(r == 0 ? "pip: 160.48.199.120 removed from vlan73" : "pip: ifconfig failed to remove 160.48.199.120");
+  }
+  _exit(0);
+}

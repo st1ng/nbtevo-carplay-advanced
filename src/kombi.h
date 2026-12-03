@@ -936,7 +936,7 @@ struct Client {
     if (!recvExact(f, m, 16))
       return 1;
     u32 len = getU32(m + 4);
-    if (len < 8 || len + 8 > kMaxReply)
+    if (len < 8 || len > kMaxReply - 8)  // not len + 8 > kMaxReply: that wraps for a length near 0xFFFFFFFF (issue #21)
       return 2;
     n = len + 8;
     return len > 8 && !recvExact(f, m + 16, len - 8) ? 1 : 0;

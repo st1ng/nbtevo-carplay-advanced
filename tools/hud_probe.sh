@@ -40,6 +40,16 @@
 #   ksh hud_probe.sh seen                        what the BMW navigation itself sent to 82/00 (bar 226/227/229, steps c07/c08),
 #                                                as logged by the plugin while the BMW navigation guided (needs debug_log)
 #   ksh hud_probe.sh log [lines=40]              the last HUD lines of the plugin log
+#   ksh hud_probe.sh eta <metres> <hh:mm> [unit=2]   the navigation's distance to destination and arrival for the cluster's own
+#                                                on-board computer items (1.5.1 test channel "msg" lines): NavigationStd 52/00 Status
+#                                                276 = 01 (guidance active) and D10 DistArrivTimeToDest [distance u32][unit][hour][minute]
+#                                                [time format 0][0] (unit 2 = km from metres; 3, 4 unverified). The cluster takes only 9 bytes
+#                                                and shows them only if KombiSelection enables them (ksel) and they are selected (BC button)
+#   ksh hud_probe.sh eta off                     276 = 00 and D10 with no distance (0xFFFFFFFF): the items invalid again
+#   ksh hud_probe.sh ksel get | <hex>            KombiInterface E0/00 KombiSelection (702) Get, or Set: a bit mask of on-board computer
+#                                                items: 0010 distance to destination, 0020 arrival time, 0400 navigation (as found in
+#                                                the 6WB in emulation; get first and OR the bits in, e.g. "ksel get" then "ksel 0430")
+#   ksh hud_probe.sh msg <fb> <inst> <fkt> <op> [hex]   any MOST message to the cluster (all hex), answers to us from the log
 # Handles are decimal or 0x-hex. Copy:  ssh root@<hu> 'cat > /var/hud_probe.sh' < tools/hud_probe.sh
 CMD=/dev/shmem/carplaymenu-hudcmd
 PLUGIN=/var/opt/hmi/data/rw/Plugins/CarPlayMenu
@@ -252,10 +262,34 @@ seen)
   grep 'HUD seen' $LOG | grep -e 'fkt 226 ' -e 'fkt 227 ' -e 'fkt 229 ' -e 'fkt c07 ' -e 'fkt c08 ' -e 'fkt c04 ' -e 'fkt 200 ' -e 'fkt 22b ' | sed -n 1,60p
   echo "(with debug_log the plugin logs 600 HUD lines per boot / per test batch: guide with the BMW navigation soon after the HMI starts)"
   ;;
+eta)
+  if [ "$2" = off ]; then
+    b="msg 52 0 276 c 00
+msg 52 0 d10 c ffffffff02ffff0000"
+  else
+    [ $# -ge 3 ] || { echo "usage: $0 eta <metres> <hh:mm> [unit=2] | eta off"; exit 1; }
+    h=${3%%:*}; m=${3##*:}; h=${h#0}; m=${m#0}             # "08" would be octal in ksh
+    typeset -i hh=${h:-0} mm=${m:-0}
+    b="msg 52 0 276 c 01
+msg 52 0 d10 c $(hex8 $2)$(hexn ${4:-2} 2)$(hexn $hh 2)$(hexn $mm 2)0000"
+  fi
+  start=$(lines); run "$b"; sleep 2; since $start
+  ;;
+ksel)
+  case "$2" in
+    get|"") b="msg e0 0 702 1" ;;
+    *) b="msg e0 0 702 0 $(hex4 $2)" ;;
+  esac
+  start=$(lines); run "$b"; sleep 2; since $start
+  ;;
+msg)
+  shift; [ $# -ge 4 ] || { echo "usage: $0 msg <fb> <inst> <fkt> <op> [hex]"; exit 1; }
+  start=$(lines); run "msg $*"; sleep 2; since $start
+  ;;
 log)
   [ -f $LOG ] && grep 'CarPlayMenu: HUD' $LOG | tail -${2:-40}
   ;;
 *)
-  sed -n '2,43p' $0
+  sed -n '2,54p' $0
   ;;
 esac

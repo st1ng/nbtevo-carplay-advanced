@@ -35,7 +35,8 @@
 //       61 / 62  Enable rotation as zoom    knob rotation = a pinch on a hidden two-finger CarPlay touchscreen (libcppinch.so, pinch.c)
 //     9        Restart to apply             restart.sh: makes the links again and restarts the HMI and the CarPlay drivers / Connectivity
 // Test switches without a menu row (files in kCfgDir): media_gestures (two fingers: volume over MOST, hud.h, and track, iAP2PlaybackControl;
-// only with "Enable touchpad" and without "Two fingers"), touchpad_tilts (one finger = tilts every kStep, as before 2026-11-12).
+// only with "Enable touchpad" and without "Two fingers"), touchpad_tilts (one finger = tilts every kStep, as before 2026-11-12),
+// alt_screen (Connectivity with libcppinch.so for its CarPlay alternate-screen probe, src/altscreen.h; read at the HMI's start).
 // The options are stored in kCfgDir (they survive an HMI restart). Addresses: per HmiMain3D build (kBuilds); every word is checked before
 // it is written, so another HMI version only logs the error and changes nothing.
 extern "C" {
@@ -229,6 +230,7 @@ Option g_options[OPT_N] = {
 };
 const unsigned kActRestart = 9;
 bool g_media, g_padTilts;  // test switches media_gestures, touchpad_tilts
+bool g_altScreen;          // test switch alt_screen: libcppinch.so's CarPlay alternate-screen probe (altscreen.h)
 
 // "Touchpad sensitivity": radio buttons for the touchpad's size in Connectivity's carplay.ini (touchpad_mm, iniwide.h kConnPad); the
 // iPhone moves further per slide on a bigger pad (car 2026-11-12: 50 and 100 mm slow, 250 mm good).
@@ -325,6 +327,8 @@ void loadOptions() {
   g_media = flagGet(p);
   snprintf(p, sizeof p, "%s/touchpad_tilts", kCfgDir);
   g_padTilts = flagGet(p);
+  snprintf(p, sizeof p, "%s/alt_screen", kCfgDir);
+  g_altScreen = flagGet(p);
   // The menu of 2026-11-12 ("iDrive control"): every touchpad gesture needs "Enable touchpad", and a tap selects only with "Tap
   // touchpad as click". Switches from the menu before that keep doing what they did: once, on the first start with this plugin.
   snprintf(p, sizeof p, "%s/menu_v2", kCfgDir);
@@ -1176,8 +1180,8 @@ bool knobDirs() {
   return g_options[OPT_KNOB].on || touchAny();
 }  // the knob directions are used (tilts or touchpad gestures)
 bool needConn() {
-  return knobDirs() || g_options[OPT_ZOOM].on;
-}  // Connectivity with libcppinch.so (directions, rotation as zoom)
+  return knobDirs() || g_options[OPT_ZOOM].on || g_altScreen;
+}  // Connectivity with libcppinch.so (directions, rotation as zoom, the alt_screen probe)
 // Connectivity's working copy (ini::patchConn): what CarPlay reads, once, when Connectivity starts; boot.sh links the plugin's copy
 // before that. The template copy below stays for the case Connectivity writes the working copy anew (coding change).
 const char *const kConn = "/var/opt/conn/carplay/carplay.ini";
