@@ -1313,6 +1313,7 @@ int rg_view_get(struct rg_view *v) {
     v->step_m = M->dist;
     v->rem = st.rem;
     copy_z(v->curroad, sizeof v->curroad, st.road);
+    copy_z(v->desc, sizeof v->desc, M->desc);
 #endif
     v->dist = dist;
     v->units = st.dist_units;

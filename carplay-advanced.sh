@@ -491,8 +491,10 @@ Usage: sh carplay-advanced.sh install|uninstall|status|restart|check|hud-probe [
   --restart-hmi         Reboot the head unit after a successful change (OnOffDSICommander appreset, or the plugin's libcpreboot.so)
   --keep-config         Uninstall, but leave the switches in /var/opt/hmi/data/rw/carplaymenu
   --cluster most|kombi|both|chs
-                        Where CarPlay directions go. Default: chs = the clusterhud service, which draws on every display the car
-                        has (full and --hud installs; so far tried on a computer and in emulation, never on a car).
+                        Where CarPlay directions go. Default: chs = through the clusterhud service: CarPlay draws its own
+                        pictures (as 1.5.x) and the service delivers them to every display the car has; units that draw
+                        guidance themselves get the data (full and --hud installs; tried on a computer and in emulation, never
+                        on a car).
                         The way back to the app's own senders: most = the MOST HUDTerminal (F-series), kombi = the Ethernet
                         KOMBI (G-series, J29), both = the two (a car with a KOMBI and a MOST HUDTerminal).
                         Every install puts the clusterhud service on the head unit (/var/opt/hmi/data/rw/clusterhud), whatever
@@ -1931,7 +1933,7 @@ if [ "$ACTION" = install ]; then
         say "Cluster: $CLUSTER_KIND (--cluster)"
     else
         CLUSTER_KIND=chs
-        say 'Cluster: chs (the default: the clusterhud service draws the directions).'
+        say 'Cluster: chs (the default: CarPlay draws its directions, the clusterhud service delivers them).'
         case "$CLUSTER_PREV" in
             most|kombi|both)
                 say "  Note: the earlier install recorded '$CLUSTER_PREV'. The installer cannot tell whether that was chosen with --cluster or found"

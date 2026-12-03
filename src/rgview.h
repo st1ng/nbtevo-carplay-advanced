@@ -29,6 +29,7 @@ struct rg_view {
   unsigned step_m;               /* the maneuver's step length in metres (0x5202 field 5), 0 = unknown */
   unsigned rem;                  /* distance remaining to the destination in metres (0x5201 field 7), 0 = unknown */
   char curroad[128];             /* the road driven now (0x5201 field 3), "" = unknown */
+  char desc[128];                /* the maneuver's description (0x5202 field 2): hud.h's street line when no road is named */
 #endif
 };
 

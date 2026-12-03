@@ -119,11 +119,12 @@ for v in kombi most both; do
         -Wno-incompatible-library-redeclaration -Wno-builtin-requires-header -c src/rghook.c -o out/rghook-$v.o
   "${LD[@]}" --allow-multiple-definition -soname librghook.so -o $OUT/librghook-$v.so out/rghook-$v.o "${O[@]}" "${LIBS[@]}"
 done
-# -chs (EXPERIMENTAL): the directions go to the clusterhud service (src/rgchs.c, a client of github.com/st1ng/clusterhud) instead of
-# being drawn here. The client library is compiled in from a clusterhud checkout, nothing of it is copied into this repository:
-# CLUSTERHUD_SRC (default ../clusterhud next to this repository). Without the checkout the variant is skipped and the rest is unaffected
-# (the installer then keeps the librghook-chs.so already in plugin/). rghook.c has no __aeabi_mem* copies of its own and the C++ senders
-# are not linked, so the only set in this object is clusterhud's src/port/chs_aeabi.c (hidden): no --allow-multiple-definition here.
+# -chs (the default sender): CarPlay draws its own pictures (src/rgchsdraw.cpp, hudshapes.h) and the clusterhud service delivers them
+# (src/rgchs.c, a client of github.com/st1ng/clusterhud). The client library is compiled in from a clusterhud checkout, nothing of it is
+# copied into this repository: CLUSTERHUD_SRC (default ../clusterhud next to this repository; a worktree needs the variable). Without the
+# checkout the variant is skipped and the rest is unaffected (the installer then keeps the librghook-chs.so already in plugin/). rghook.c
+# and rgchsdraw.cpp have no __aeabi_mem* copies of their own and the 1.5.x C++ senders are not linked, so the only set in this object is
+# clusterhud's src/port/chs_aeabi.c (hidden): no --allow-multiple-definition here.
 CHS=${CLUSTERHUD_SRC:-../clusterhud}
 if [ -f "$CHS/include/clusterhud.h" ] && [ -f "$CHS/src/client/clusterhud_client.c" ] && [ -f "$CHS/src/maneuver/maneuver.c" ] && [ -f "$CHS/src/port/chs_aeabi.c" ]; then
   CHSF=(-target armv7-none-eabi -march=armv7-a -mfloat-abi=soft -ffreestanding -fPIC -Os -mno-unaligned-access -fno-exceptions -fno-rtti
@@ -136,9 +137,12 @@ if [ -f "$CHS/include/clusterhud.h" ] && [ -f "$CHS/src/client/clusterhud_client
     CHS_O+=($o)
   done
   clang "${CHSF[@]}" -c src/rgchs.c -o out/chs/rgchs.o
+  # CarPlay's own pictures (src/rgchsdraw.cpp: hudshapes.h laid out as a struct chs_drawing): C++ like rghud.cpp, but without EABI
+  # helpers of its own (the one set is chs_aeabi.c's) and with its symbols hidden; of clusterhud only the header is used
+  clang "${CF[@]}" -fvisibility=hidden -DRGHOOK_CHS -I$CHS/include -Isrc -c src/rgchsdraw.cpp -o out/chs/rgchsdraw.o
   clang -target armv7-none-eabi -march=armv7-a -mfloat-abi=soft -ffreestanding -fPIC -Os -mno-unaligned-access -DRGHOOK_CHS \
         -Wno-incompatible-library-redeclaration -Wno-builtin-requires-header -c src/rghook.c -o out/rghook-chs.o
-  "${LD[@]}" -soname librghook.so -o $OUT/librghook-chs.so out/rghook-chs.o out/chs/rgchs.o "${CHS_O[@]}" "${LIBS[@]}"
+  "${LD[@]}" -soname librghook.so -o $OUT/librghook-chs.so out/rghook-chs.o out/chs/rgchs.o out/chs/rgchsdraw.o "${CHS_O[@]}" "${LIBS[@]}"
   # the hooks of this directory must not leave an EABI helper undefined (QNX's libc.so.3 has none), and exactly one set is defined
   OBJDUMP=${OBJDUMP:-$(command -v llvm-objdump || command -v /opt/homebrew/opt/llvm/bin/llvm-objdump || command -v objdump)}
   if [ -n "$OBJDUMP" ] && "$OBJDUMP" -T $OUT/librghook-chs.so > /dev/null 2>&1; then

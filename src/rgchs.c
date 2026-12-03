@@ -1,26 +1,40 @@
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
-/* rgchs.c — part of librghook-chs.so (rghook.c built with RGHOOK_CHS). EXPERIMENTAL.
+/* rgchs.c — part of librghook-chs.so (rghook.c built with RGHOOK_CHS; tried on a computer and in emulation only, never on a car).
 
-   The CarPlay directions as a client of the clusterhud service (MIT, a separate project): this file turns the iPhone's route
-   guidance (struct rg_view, rgview.h) into struct chs_guidance and hands it to the service, which owns every output to the cluster and
-   the HUD and decides who is shown where. This build draws nothing itself: no MOST client, no SOME/IP.
+   The CarPlay directions through the clusterhud service (MIT, a separate project). The service owns every output to the cluster and
+   the HUD and decides who is shown where; it draws nothing of its own. So CarPlay draws its pictures itself, as 1.5.x did, and the
+   service delivers them:
+   * On a unit that takes drawings (MOST HUDTerminal: MINI HUD, BMW 6WA / 6WB, the MINI digital cluster; the area's caps offer
+     CHS_KIND_DRAWING) this file sends a finished struct chs_drawing with chs_draw(): the maneuver, lanes and roundabouts from this
+     project's own renderer (src/hudshapes.h, made into polygons by src/rgchsdraw.cpp and laid out into the area the service reports),
+     the street, distance and unit worded as 1.5.x worded them (hud.h splitDist / textChar), the menu's "HUD effects" (fill toward the
+     turn, blink near the turn, effect colour) as further drawings.
+   * On a unit that draws guidance itself (SOME/IP: G30, Supra, RR; caps CHS_KIND_GUIDANCE) only the data goes: struct chs_guidance.
+   * struct chs_guidance goes on every update anyway (the service ranks apps by it), and once a second while a route is on.
 
    Built in: build.sh compiles the client library from a clusterhud checkout ($CLUSTERHUD_SRC) into this object: the .c files of src/client,
-   src/maneuver/maneuver.c (chs_from_iap2) and src/port/chs_aeabi.c (the hidden __aeabi_mem* copies, linked once: rghook.c has none).
-   The client allocates once in chs_open and never blocks.
+   src/maneuver/maneuver.c (chs_from_iap2) and src/port/chs_aeabi.c (the hidden __aeabi_mem* copies, linked once: rghook.c and
+   rgchsdraw.cpp have none). The client allocates once in chs_open and never blocks.
 
    * rghook.c calls rgc_kick() after every route-guidance message; the first starts one worker thread (priority 10 at most, as the
      KOMBI worker's: mm-ipod's own threads must never wait on it).
-   * Every 250 ms the worker takes rg_view_get(), maps it (rgchs_map below), and calls chs_guidance() when the content changed and once
-     a second as a keep-alive; chs_poll() runs every cycle (the session's heartbeat, the events).
-   * Claims GUIDANCE on both displays; the service decides which shows it (BMW's own navigation first, then the user's order). The
-     events OWNED / PREEMPTED / RESUMED / FACTORY / RESTARTED are logged to rghook.log.
+   * Every 250 ms (100 ms while a blink runs) the worker takes rg_view_get(), maps it (rgchs_map below), calls chs_guidance() when the
+     content changed and once a second as a keep-alive, and sends a new drawing to each drawing area whose picture changed, never
+     sooner after the last one than the area's refresh_ms; chs_poll() runs every cycle (the session's heartbeat, the events).
+   * Claims GUIDANCE on every display the car has and allows, with the kinds the area offers (DRAWING on MOST, GUIDANCE on SOME/IP);
+     again whenever the caps change. The service decides which is shown (BMW's own navigation first, then the user's order). The
+     events go to rghook.log.
+   * The menu's switches (carplaymenu/, read when the worker starts, i.e. at every CarPlay session as the HUD-only 1.5.x did): hud_fill
+     ("<cap metres> <colour>"), hud_blink, hud_colour, hud_colour_day, hud_comma, hud_street, hud_mono, hud_convex, hud_text_enc
+     "roman"; hud_debug (every 5 s) logs every drawing, as debug_log does. The transport switches of hud.h (handles, terminals, boxes,
+     layout, car type, text codings) are the service's business and are not read here.
    * No service: chs_open starts it from $CLUSTERHUD_HOME if it is installed. When chs_poll reports CHS_E_NOSVC for more than 10 s the
      worker stops quietly (the routeguidance file is written as always, so a plugin that draws from it is unaffected).
    * The end of the route is the iPhone's: state 0 for longer than 8 s (shorter gaps are the iPhone's reset between a reroute and the
-     new route: the picture stays) or no maneuver left sends CHS_NAV_INACTIVE; "arrived" is shown for 10 s first. When mm-ipod ends
-     (one CarPlay session) the destructor sends INACTIVE and closes the session; if it never runs, the service drops the session
-     itself (its pid is gone: within a second; 3 s of silence at the latest).
+     new route: the picture stays) or no maneuver left sends CHS_NAV_INACTIVE and removes the drawings; "arrived" is sent for 10 s
+     first (the drawing goes at once, as hud.h cleared at arrival). When mm-ipod ends (one CarPlay session) the destructor removes the
+     drawings, sends INACTIVE and closes the session; if it never runs, the service drops the session itself (its pid is gone: within a
+     second; 3 s of silence at the latest).
 
    Lane mapping (angles as the exit angle: 0 straight on, positive to the right, the iPhone's LaneGuidanceInformation): the ranges are
    those the HUD drawing uses (hudshapes.h laneKind), with the turn split into turn and sharp turn:
@@ -34,6 +48,7 @@
 #include "chs_port.h"
 #include "clusterhud.h"
 #include "rgview.h"
+#include "rgchsdraw.h"
 
 #ifdef CHS_HOST
 #include <pthread.h>
@@ -42,12 +57,6 @@ typedef pthread_t rgc_thr;
 extern int pthread_create(int *, const void *, void *(*)(void *), void *);
 typedef int rgc_thr;
 #endif
-
-#define RGC_CYCLE_US 250000u
-#define RGC_KEEPALIVE_MS 1000u
-#define RGC_NOSVC_MS 10000u  /* the service never answered: give up */
-#define RGC_GAP_MS 8000u     /* route state 0 / no maneuver this long ends the route (the iPhone's resets are shorter) */
-#define RGC_ARRIVED_MS 10000u /* "arrived" stays this long, then the area is given back */
 
 /* ---------------------------------------------------------------- the mapping (pure: no I/O, host-tested) */
 
@@ -167,15 +176,322 @@ int rgchs_map(const struct rg_view *v, int have, struct chs_guidance *g) {
   return g->state;
 }
 
+/* ---------------------------------------------------------------- the look: the menu's switches (pure but for the file reads) */
+
+/* a / b for b > 0 by shift and subtract: the head unit's libc.so.3 has no __aeabi_uidiv */
+static unsigned rgc_udiv(unsigned a, unsigned b) {
+  unsigned q = 0, r = 0;
+  int i;
+  for (i = 31; i >= 0; i--) {
+    r = (r << 1) | ((a >> i) & 1u);
+    if (r >= b) {
+      r -= b;
+      q |= 1u << i;
+    }
+  }
+  return q;
+}
+
+struct rgc_look {
+  int fill, blink;        /* hud_fill, hud_blink */
+  unsigned cap;           /* the effects' range at most (hud_fill's first number, 50..5000 m; 300) */
+  unsigned colour;        /* the effect colour index (hud_colour, else hud_fill's second number; 5 Orange) */
+  int day;                /* hud_colour_day: the effect colour while the car says day, -1 none */
+  int comma, mono, pieces, road_only, roman; /* hud_comma, hud_mono, hud_convex, hud_street "road", hud_text_enc "roman" */
+};
+
+/* a switch file of the menu's folder ($RGHOOK_CFG in tests; /var may not be linked yet when mm-ipod starts, as rghook.c cfg_switch):
+   bytes read, -1 = none */
+static int rgc_cfg_read(const char *name, char *buf, unsigned cap) {
+  const char *dirs[3];
+  char p[192];
+  int i, n;
+  dirs[0] = getenv("RGHOOK_CFG");
+  dirs[1] = "/var/opt/hmi/data/rw/carplaymenu";
+  dirs[2] = "/fs/sda1/opt/hmi/data/ID5/carplaymenu";
+  for (i = 0; i < 3; i++) {
+    if (!dirs[i] || !dirs[i][0])
+      continue;
+    snprintf(p, sizeof p, "%s/%s", dirs[i], name);
+    n = rg_file_read(p, buf, cap);
+    if (n >= 0)
+      return n;
+  }
+  return -1;
+}
+
+/* hud.h readSwitch: present -> 1; up to two decimal numbers in it go to a and b */
+static int rgc_switch(const char *name, unsigned *a, unsigned *b) {
+  char t[64];
+  unsigned *out[2];
+  unsigned k = 0;
+  const char *q;
+  if (rgc_cfg_read(name, t, sizeof t) < 0)
+    return 0;
+  out[0] = a;
+  out[1] = b;
+  for (q = t; *q && k < 2;) {
+    if (*q >= '0' && *q <= '9') {
+      unsigned v = 0;
+      while (*q >= '0' && *q <= '9')
+        v = v * 10 + (unsigned)(*q++ - '0');
+      if (out[k])
+        *out[k] = v;
+      k++;
+    } else {
+      q++;
+    }
+  }
+  return 1;
+}
+
+/* hud.h readWord: the first word, lower case, '-' read as '_'; "" without the file */
+static void rgc_word(const char *name, char *w, unsigned cap) {
+  char t[16];
+  int n = rgc_cfg_read(name, t, sizeof t), i;
+  unsigned k = 0;
+  for (i = 0; i < n && k + 1 < cap; i++) {
+    char c = t[i];
+    if (c >= 'A' && c <= 'Z')
+      c = (char)(c - 'A' + 'a');
+    if (c == '-')
+      c = '_';
+    if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_'))
+      break;
+    w[k++] = c;
+  }
+  w[k] = 0;
+}
+
+/* the switches as hud.h chooseBox reads them (read when the worker starts: "applies after restart", as in 1.5.x) */
+static void rgc_read_look(struct rgc_look *L) {
+  unsigned cap = 300, col = 5, day = 0;
+  char w[16];
+  memset(L, 0, sizeof *L);
+  L->pieces = rgc_switch("hud_convex", 0, 0);
+  L->fill = rgc_switch("hud_fill", &cap, &col);
+  L->blink = rgc_switch("hud_blink", 0, 0); /* the menu writes "1": no colour in it */
+  rgc_switch("hud_colour", &col, 0);
+  L->cap = cap >= 50 && cap <= 5000 ? cap : 300;
+  if (col == 4) /* White before 1.5.2: the route's own index, it never showed; the menu's Black took its place */
+    col = 9;
+  L->colour = col < 20 ? col : 5;
+  L->day = rgc_switch("hud_colour_day", &day, 0) && day < 20 ? (int)day : -1;
+  L->comma = rgc_switch("hud_comma", 0, 0);
+  L->mono = rgc_switch("hud_mono", 0, 0);
+  rgc_word("hud_street", w, sizeof w);
+  L->road_only = w[0] == 'r';
+  rgc_word("hud_text_enc", w, sizeof w);
+  L->roman = w[0] == 'r' && w[1] == 'o';
+}
+
+/* ---------------------------------------------------------------- the texts, as hud.h words them (pure, host-tested) */
+
+/* hud.h textChar: one character for the cluster's font (a code point; 0: left out). Typographic spaces, dashes and quotes become
+   plain ones, invisible format characters go; a comma: in the distance a point (hud_comma: the comma), elsewhere a space. */
+static unsigned rgc_text_char(unsigned c, int dist, int comma) {
+  if (c == ',')
+    return dist ? (comma ? ',' : '.') : ' ';
+  if (c < 0x20 || c == 0x7f || (c >= 0x80 && c < 0xa0) || c > 0xffff)
+    return ' ';
+  if (c == 0xa0 || (c >= 0x2000 && c <= 0x200a) || c == 0x202f || c == 0x205f || c == 0x3000)
+    return ' ';
+  if (c == 0xad || (c >= 0x200b && c <= 0x200f) || (c >= 0x202a && c <= 0x202e) || (c >= 0x2060 && c <= 0x2069) || c == 0xfeff)
+    return 0;
+  if ((c >= 0x2010 && c <= 0x2015) || c == 0x2212)
+    return '-';
+  if (c == 0x2018 || c == 0x2019 || c == 0x201a || c == 0x2032)
+    return '\'';
+  if (c == 0x201c || c == 0x201d || c == 0x201e || c == 0xab || c == 0xbb)
+    return '"';
+  if (c == 0x2026)
+    return '.';
+  return c;
+}
+
+/* hud.h romanSyllable: one Hangul syllable (U+AC00..U+D7A3) in Latin letters (Revised Romanization), into o (8 bytes); its length */
+static unsigned rgc_roman_syl(unsigned c, char *o) {
+  static const char *const kL[19] = { "g", "kk", "n", "d", "tt", "r", "m", "b", "pp", "s", "ss", "", "j", "jj", "ch", "k", "t", "p", "h" };
+  static const char *const kV[21] = { "a", "ae", "ya", "yae", "eo", "e", "yeo", "ye", "o", "wa", "wae",
+                                      "oe", "yo", "u", "wo", "we", "wi", "yu", "eu", "ui", "i" };
+  static const char *const kT[28] = { "", "k", "k", "k", "n", "n", "n", "t", "l", "k", "l", "l", "l", "l",
+                                      "p", "l", "m", "p", "p", "t", "t", "ng", "t", "t", "k", "t", "p", "t" };
+  unsigned x = c - 0xac00, t = x % 28, v = (x / 28) % 21, l = x / 588, n = 0;
+  const char *p;
+  for (p = kL[l]; *p; p++)
+    o[n++] = *p;
+  for (p = kV[v]; *p; p++)
+    o[n++] = *p;
+  for (p = kT[t]; *p; p++)
+    o[n++] = *p;
+  return n;
+}
+
+/* A text line as hud.h setText words it: the iPhone's UTF-8 decoded (a broken sequence or a character outside the BMP is a space),
+   every character through textChar, at most max characters (1.5.x: 32; the area's text_chars when it is smaller), Hangul romanized
+   with hud_text_enc "roman"; back to UTF-8 into d, cut at a character boundary when cap bytes run out. */
+void rgchs_text(char *d, unsigned cap, const char *s, int dist, unsigned max, int comma, int roman) {
+  unsigned cp[32], k = 0, n = 0, i, hangul = 0;
+  const unsigned char *q = (const unsigned char *)s;
+  if (max > 32)
+    max = 32;
+  while (*q && k < max) {
+    unsigned c = *q++, more = 0;
+    if (c >= 0xf0) {
+      c &= 0x07;
+      more = 3;
+    } else if (c >= 0xe0) {
+      c &= 0x0f;
+      more = 2;
+    } else if (c >= 0xc0) {
+      c &= 0x1f;
+      more = 1;
+    } else if (c >= 0x80) {
+      c = ' ';
+    }
+    for (; more && (*q & 0xc0) == 0x80; more--)
+      c = c << 6 | (*q++ & 0x3f);
+    c = more ? ' ' : rgc_text_char(c, dist, comma);
+    if (!c)
+      continue;
+    if (c >= 0xac00 && c <= 0xd7a3)
+      hangul = 1;
+    cp[k++] = c;
+  }
+  if (hangul && roman) { /* each word capitalised; at most max characters as before */
+    unsigned r[32], m = 0, ws = 1;
+    for (i = 0; i < k && m < max; i++) {
+      if (cp[i] >= 0xac00 && cp[i] <= 0xd7a3) {
+        char syl[8];
+        unsigned sn = rgc_roman_syl(cp[i], syl), j;
+        for (j = 0; j < sn && m < max; j++) {
+          char ch = syl[j];
+          r[m++] = (unsigned)(ws && j == 0 && ch >= 'a' && ch <= 'z' ? ch - 32 : ch);
+        }
+        ws = 0;
+      } else {
+        r[m++] = cp[i];
+        ws = cp[i] == ' ';
+      }
+    }
+    for (i = 0; i < m; i++)
+      cp[i] = r[i];
+    k = m;
+  }
+  for (i = 0; i < k; i++) {
+    unsigned c = cp[i], len = c < 0x80 ? 1 : c < 0x800 ? 2 : 3;
+    if (n + len + 1 > cap)
+      break;
+    if (len == 1) {
+      d[n++] = (char)c;
+    } else if (len == 2) {
+      d[n++] = (char)(0xc0 | c >> 6);
+      d[n++] = (char)(0x80 | (c & 0x3f));
+    } else {
+      d[n++] = (char)(0xe0 | c >> 12);
+      d[n++] = (char)(0x80 | (c >> 6 & 0x3f));
+      d[n++] = (char)(0x80 | (c & 0x3f));
+    }
+  }
+  if (cap)
+    d[n < cap ? n : cap - 1] = 0;
+}
+
+/* hud.h splitDist: "450 m" -> "450" + "m" (the number up to 8 characters); without the iPhone's text, metres / km; a text without a
+   unit gets the iPhone's units (0 km, 1 mi, 2 m, 3 yd, 4 ft). num: 9 bytes, unit: 8. */
+void rgchs_split_dist(const char *dist_s, unsigned dist, unsigned units, char *num, char *unit) {
+  static const char *const kU[5] = { "km", "mi", "m", "yd", "ft" };
+  num[0] = unit[0] = 0;
+  if (dist_s[0]) {
+    unsigned i = 0, k = 0;
+    while (dist_s[i] == ' ')
+      i++;
+    while (dist_s[i] && dist_s[i] != ' ' && k < 8)
+      num[k++] = dist_s[i++];
+    num[k] = 0;
+    while (dist_s[i] == ' ')
+      i++;
+    rgc_copy(unit, 8, dist_s + i);
+    if (!unit[0] && units < 5)
+      rgc_copy(unit, 8, kU[units]);
+  } else if (dist >= 1000) {
+    snprintf(num, 9, "%u.%u", dist / 1000, (dist % 1000) / 100);
+    rgc_copy(unit, 8, "km");
+  } else {
+    snprintf(num, 9, "%u", dist);
+    rgc_copy(unit, 8, "m");
+  }
+}
+
+/* hud.h's effects for one distance: the fill level 0..8 and whether the blink's zone is reached. Range (mib2q-carplay-rgi's bargraph
+   rule): the step length, at most the cap. The start marker (type 11) neither fills nor blinks. */
+void rgchs_effects(unsigned type, unsigned dist, unsigned step, unsigned cap, int fill, int blink, unsigned *level, int *zone_in) {
+  *level = 0;
+  *zone_in = 0;
+  if ((fill || blink) && type != 11) {
+    unsigned zone = step && step < cap ? step : cap, d = dist < zone ? dist : zone;
+    if (fill)
+      *level = rgc_udiv((zone - d) * 8, zone);
+    *zone_in = blink && dist <= rgc_udiv(zone, 5);
+  }
+}
+
 /* ---------------------------------------------------------------- the worker */
+
+#define RGC_CYCLE_US 250000u
+#define RGC_BLINK_CYCLE_US 100000u /* while a blink runs: its 600 ms phases kept to 100 ms */
+#define RGC_KEEPALIVE_MS 1000u
+#define RGC_NOSVC_MS 10000u   /* the service never answered: give up */
+#define RGC_GAP_MS 8000u      /* route state 0 / no maneuver this long ends the route (the iPhone's resets are shorter) */
+#define RGC_ARRIVED_MS 10000u /* "arrived" stays this long, then the area is given back */
+#define RGC_BLINK_MS 600u     /* hud.h: 600 ms a phase */
+#define RGC_BLINK_MAX_MS 1200u /* a unit that takes longer for one drawing does not blink: the effect colour stays */
+#define RGC_DEBUG_MS 5000u    /* hud_debug looked at this often (hud.h: every 5 s) */
 
 static volatile int rgc_started, rgc_stop, rgc_done;
 static chs_t *rgc_c;
+
+/* one display's GUIDANCE area as this session uses it */
+struct rgc_disp {
+  uint8_t want;        /* kinds the caps offer here (DRAWING and / or GUIDANCE), 0 none */
+  uint8_t claimed;     /* kinds claimed (also when the claim was refused: not asked again until the caps change) */
+  uint8_t want_said;   /* the want last logged, + 1 */
+  int claim_res;       /* the claim's answer */
+  unsigned claim_ms;
+  int have_info;       /* info holds the area's description (drawing areas) */
+  struct chs_area_info info;
+  int drawn;           /* a drawing of ours is up (not removed) */
+  unsigned key;        /* what it showed (rgc_key) */
+  unsigned sent_ms;    /* when it went */
+  unsigned degrade;    /* after refusals: 1 without lanes, 2 texts only, 3 no drawing here */
+  unsigned said;       /* RGD_* and other notes logged once */
+  unsigned count;      /* drawings sent this session */
+};
+static struct rgc_disp rgc_d[CHS_DISPLAYS];
+static struct chs_drawing rgc_dr; /* about 5 KB: not on the worker's stack */
+
+/* everything a drawing is made of but the area: the picture, the raw texts, the effect colour index */
+struct rgc_frame {
+  struct rgd_pic pic;
+  char road[128], num[12], unit[12];
+  unsigned fx;
+};
+static struct rgc_frame rgc_f;
+static int rgc_verbose;
 
 static unsigned rgc_now_ms(void) {
   struct timespec t;
   clock_gettime(CLOCK_MONOTONIC, &t);
   return (unsigned)t.tv_sec * 1000u + (unsigned)(t.tv_nsec / 1000000);
+}
+
+static unsigned rgc_fnv(unsigned h, const void *p, unsigned n) {
+  const unsigned char *b = (const unsigned char *)p;
+  while (n--) {
+    h ^= *b++;
+    h *= 16777619u;
+  }
+  return h;
 }
 
 static const char *rgc_ev_name(int t) {
@@ -189,6 +505,28 @@ static const char *rgc_ev_name(int t) {
     case CHS_EV_REFUSED: return "REFUSED";
     default: return "?";
   }
+}
+
+static const char *rgc_err(int n) {
+  switch (n) {
+    case CHS_OK: return "ok";
+    case CHS_E_PENDING: return "pending";
+    case CHS_E_ARG: return "bad argument";
+    case CHS_E_NOSVC: return "no service";
+    case CHS_E_UNSUPPORTED: return "not fitted / not supported";
+    case CHS_E_NOT_ALLOWED: return "not allowed";
+    case CHS_E_NO_CLAIM: return "not claimed";
+    case CHS_E_TOO_BIG: return "too big";
+    case CHS_E_BUSY: return "busy";
+    case CHS_E_ABI: return "ABI";
+    case CHS_E_OFF: return "switched off";
+    default: return "?";
+  }
+}
+
+static const char *rgc_lim_name(int w) {
+  static const char *const k[] = { "?", "width", "height", "x", "y", "bytes", "slot", "text", "points", "polygons" };
+  return w >= 0 && w <= CHS_LIM_POLYS ? k[w] : "?";
 }
 
 static void rgc_log(const char *what, const struct chs_event *ev) {
@@ -212,16 +550,234 @@ static void rgc_marker(int on) {
   }
 }
 
+/* the claims: GUIDANCE on every display the car has and allows, with the kinds its area offers; again when the caps change */
+static void rgc_claims(const struct chs_caps *caps, unsigned now) {
+  int d, n;
+  for (d = 0; d < CHS_DISPLAYS; d++) {
+    struct rgc_disp *D = &rgc_d[d];
+    const struct chs_display_caps *dc = &caps->display[d];
+    const struct chs_area_caps *ac = &dc->area[CHS_AREA_GUIDANCE];
+    uint8_t want = dc->installed && dc->allowed ? (uint8_t)(ac->installed & (CHS_KIND_GUIDANCE | CHS_KIND_DRAWING)) : 0;
+    D->want = want;
+    if (D->want_said != want + 1) {
+      char b[160];
+      D->want_said = (uint8_t)(want + 1);
+      snprintf(b, sizeof b, "chs: display %d (%s, family %s): %s", d, d == CHS_DISPLAY_HUD ? "HUD" : "cluster", caps->family,
+               !dc->installed ? "not fitted" : !dc->allowed ? "not allowed (coding or a switch)"
+               : (want & CHS_KIND_DRAWING) ? "takes drawings: CarPlay draws its own pictures there"
+               : want ? "draws guidance itself: guidance data only" : "no guidance area");
+      rg_log_line(b);
+    }
+    if (want == D->claimed || !want)
+      continue;
+    if (D->claim_ms && now - D->claim_ms < 1000u)
+      continue;
+    D->claim_ms = now ? now : 1;
+    n = chs_claim(rgc_c, (uint8_t)d, CHS_AREA_GUIDANCE, want, 0);
+    if (n == CHS_E_PENDING || n == CHS_E_NOSVC)
+      continue; /* no WELCOME yet */
+    D->claimed = want;
+    D->claim_res = n;
+    if (n == CHS_OK) {
+      rgc_marker(1);
+    } else {
+      char b[96];
+      snprintf(b, sizeof b, "chs: claim of display %d refused: %d (%s)", d, n, rgc_err(n));
+      rg_log_line(b);
+    }
+  }
+}
+
+/* the drawing areas' descriptions; a new one (an answer, a caps change, another MOST transmission type) draws again */
+static void rgc_infos(void) {
+  int d;
+  for (d = 0; d < CHS_DISPLAYS; d++) {
+    struct rgc_disp *D = &rgc_d[d];
+    struct chs_area_info ai;
+    if (!(D->claimed & CHS_KIND_DRAWING) || D->claim_res != CHS_OK)
+      continue;
+    if (chs_area_info(rgc_c, (uint8_t)d, CHS_AREA_GUIDANCE, &ai) != CHS_OK)
+      continue;
+    if (D->have_info && !memcmp(&ai, &D->info, sizeof ai))
+      continue;
+    D->info = ai;
+    D->have_info = 1;
+    D->key = 0;
+    D->degrade = 0;
+    D->said = 0;
+    {
+      char b[240];
+      snprintf(b, sizeof b,
+               "chs: display %d: drawing area %u x %u, arrow box (%d,%d) %u x %u, polygons of %u points, %u a picture, flags %x, texts %x "
+               "(%u characters), bar %u, %u colours, refresh %u ms",
+               d, ai.width, ai.height, ai.arrow.x, ai.arrow.y, ai.arrow.w, ai.arrow.h, ai.poly_points, ai.poly_count, ai.poly_flags,
+               ai.text_roles, ai.text_chars, ai.bar, ai.colours, ai.refresh_ms);
+      rg_log_line(b);
+    }
+  }
+}
+
+static void rgc_say(struct rgc_disp *D, int d, unsigned bit, const char *text) {
+  char b[200];
+  if (D->said & bit)
+    return;
+  D->said |= bit;
+  snprintf(b, sizeof b, "chs: display %d: %s", d, text);
+  rg_log_line(b);
+}
+
+#define RGC_SAID_COLOUR 0x1000u
+#define RGC_SAID_FIRST 0x2000u
+#define RGC_SAID_FAIL 0x4000u
+
+/* a drawing refused (at once, or later as CHS_EV_REFUSED): said once per step, and drawn again with less */
+static void rgc_refused(int d, int code) {
+  struct rgc_disp *D = &rgc_d[d];
+  struct chs_limit lim;
+  char b[220];
+  int have = chs_last_limit(rgc_c, &lim) == CHS_OK;
+  static const char *const kStep[4] = { "", "drawn again without the lanes", "texts only from now on",
+                                        "no drawing on this display for this session" };
+  if (D->degrade >= 3)
+    return;
+  D->degrade++;
+  D->key = 0;
+  snprintf(b, sizeof b, "chs: display %d: drawing refused: %d (%s)%s%s%s%d%s%d: %s", d, code, rgc_err(code), have ? ", limit " : "",
+           have ? rgc_lim_name(lim.what) : "", have ? " " : "", have ? lim.limit : 0, have ? ", asked " : "", have ? lim.asked : 0,
+           kStep[D->degrade]);
+  rg_log_line(b);
+}
+
+/* takes every drawing of ours down */
+static void rgc_remove_all(void) {
+  int d;
+  for (d = 0; d < CHS_DISPLAYS; d++) {
+    struct rgc_disp *D = &rgc_d[d];
+    if (!D->drawn)
+      continue;
+    chs_draw(rgc_c, (uint8_t)d, CHS_AREA_GUIDANCE, 0);
+    D->drawn = 0;
+    D->key = 0;
+    D->sent_ms = 0;
+    if (rgc_verbose) {
+      char b[64];
+      snprintf(b, sizeof b, "chs: drawing removed from display %d", d);
+      rg_log_line(b);
+    }
+  }
+}
+
+/* one display's drawing for the frame, when it changed and the unit is ready for another */
+static void rgc_draw(int d, const struct rgc_look *L, unsigned now) {
+  struct rgc_disp *D = &rgc_d[d];
+  const struct chs_area_info *ai = &D->info;
+  struct rgd_look lk;
+  unsigned key, res = 0, ncol, max, i, fx = 0;
+  int n;
+  if (!(D->claimed & CHS_KIND_DRAWING) || D->claim_res != CHS_OK || !D->have_info || D->degrade >= 3)
+    return;
+  /* the effect colour: Orange (5) is the unit's own effect colour (the service's, as 1.5.x sent 11 on a 6WB and 6 to its HUD at
+     night); another index (Grey 3, Black 9, hud_colour_day) goes as that palette index, when the unit has it */
+  ncol = ai->colours ? ai->colours : 12;
+  if (rgc_f.fx != 5) {
+    if (rgc_f.fx < ncol) {
+      fx = rgc_f.fx + 1;
+    } else if (!(D->said & RGC_SAID_COLOUR)) {
+      char b[96];
+      snprintf(b, sizeof b, "effect colour %u is not in the unit's %u colours: its own effect colour instead", rgc_f.fx, ncol);
+      rgc_say(D, d, RGC_SAID_COLOUR, b);
+    }
+  }
+  memset(&lk, 0, sizeof lk);
+  lk.mono = (unsigned char)L->mono;
+  lk.pieces = (unsigned char)L->pieces;
+  lk.fx_colour = (unsigned char)fx;
+  lk.no_lanes = (unsigned char)(D->degrade >= 1);
+  key = rgc_fnv(2166136261u, &rgc_f, sizeof rgc_f);
+  key = rgc_fnv(key, &lk, sizeof lk);
+  key = rgc_fnv(key, &D->degrade, sizeof D->degrade);
+  if (!key)
+    key = 1;
+  if (D->drawn && key == D->key)
+    return;
+  if (D->sent_ms && now - D->sent_ms < ai->refresh_ms)
+    return; /* the unit is still busy with the last one: a faster sender only loses drawings */
+  memset(&rgc_dr, 0, sizeof rgc_dr);
+  rgc_dr.bar = CHS_DRAW_NO_BAR; /* 1.5.x never set the bar (it hid the frame's bar, PR #13) */
+  if (D->degrade < 2) {
+    res = rgd_picture(&rgc_f.pic, &lk, ai, &rgc_dr);
+    if (res & RGD_NO_FILL)
+      rgc_say(D, d, RGD_NO_FILL, "the area takes no filled polygons (poly_flags): texts only");
+    if (res & RGD_NO_ROOM)
+      rgc_say(D, d, RGD_NO_ROOM, "the area has no picture (0 x 0): texts only");
+    if (res & RGD_LANES_DROPPED)
+      rgc_say(D, d, RGD_LANES_DROPPED, "a picture with its lanes is over the area's polygon limits: drawn without the lanes");
+    if (res & RGD_TOO_BIG)
+      rgc_say(D, d, RGD_TOO_BIG, "a picture is over the area's polygon limits even without lanes: texts only for it");
+    if (res & RGD_CONVEX)
+      rgc_say(D, d, RGD_CONVEX, "the unit takes convex polygons only: whole polygons joined only while convex");
+    if (res & RGD_CLAMPED)
+      rgc_say(D, d, RGD_CLAMPED, "a picture reached past the area's edge: those points moved onto it");
+  }
+  /* the texts the area has, at most its characters (1.5.x: 32) */
+  max = ai->text_chars && ai->text_chars < 32 ? ai->text_chars : 32;
+  if (ai->text_roles & (1u << CHS_TEXT_ROAD)) {
+    rgc_dr.text[rgc_dr.n_text].role = CHS_TEXT_ROAD;
+    rgchs_text(rgc_dr.text[rgc_dr.n_text++].text, sizeof rgc_dr.text[0].text, rgc_f.road, 0, max, L->comma, L->roman);
+  }
+  if (ai->text_roles & (1u << CHS_TEXT_DISTANCE)) {
+    rgc_dr.text[rgc_dr.n_text].role = CHS_TEXT_DISTANCE;
+    rgchs_text(rgc_dr.text[rgc_dr.n_text++].text, sizeof rgc_dr.text[0].text, rgc_f.num, 1, max, L->comma, L->roman);
+  }
+  if (ai->text_roles & (1u << CHS_TEXT_UNIT)) {
+    rgc_dr.text[rgc_dr.n_text].role = CHS_TEXT_UNIT;
+    rgchs_text(rgc_dr.text[rgc_dr.n_text++].text, sizeof rgc_dr.text[0].text, rgc_f.unit, 0, max, L->comma, L->roman);
+  }
+  n = chs_draw(rgc_c, (uint8_t)d, CHS_AREA_GUIDANCE, &rgc_dr);
+  if (n == CHS_E_BUSY)
+    return; /* the service has not read the last one yet: again next cycle */
+  if (n == CHS_E_TOO_BIG || n == CHS_E_UNSUPPORTED) {
+    rgc_refused(d, n);
+    return;
+  }
+  D->key = key;
+  D->sent_ms = now ? now : 1;
+  if (n != CHS_OK && n != CHS_E_PENDING) {
+    if (!(D->said & RGC_SAID_FAIL)) {
+      char b[80];
+      snprintf(b, sizeof b, "chs_draw returned %d (%s)", n, rgc_err(n));
+      rgc_say(D, d, RGC_SAID_FAIL, b);
+    }
+    return;
+  }
+  D->drawn = 1;
+  D->count++;
+  if (rgc_verbose || !(D->said & RGC_SAID_FIRST)) {
+    char b[300];
+    unsigned eff = 0;
+    for (i = 0; i < rgc_dr.n_poly; i++)
+      eff += rgc_dr.poly[i].tone == CHS_TONE_EFFECT;
+    D->said |= RGC_SAID_FIRST;
+    snprintf(b, sizeof b, "chs: drawing %u on display %d: %u polygons, %u points, %u in the effect colour, level %u, high %u, texts '%s' '%s' '%s'",
+             D->count, d, rgc_dr.n_poly, rgc_dr.n_pt, eff, rgc_f.pic.level, rgc_f.pic.high, rgc_dr.n_text > 0 ? rgc_dr.text[0].text : "",
+             rgc_dr.n_text > 1 ? rgc_dr.text[1].text : "", rgc_dr.n_text > 2 ? rgc_dr.text[2].text : "");
+    rg_log_line(b);
+  }
+}
+
 static void rgc_finish(int sent_active) {
   if (rgc_c) {
+    rgc_remove_all();
     if (sent_active) {
       struct chs_guidance g;
       memset(&g, 0, sizeof g);
       g.raw_type = 0xFFFF;
       g.state = CHS_NAV_INACTIVE;
       chs_guidance(rgc_c, &g);
+    }
+    {
       struct chs_event ev;
-      chs_poll(rgc_c, &ev); /* lets the datagram go out before the session ends */
+      chs_poll(rgc_c, &ev); /* lets the datagrams go out before the session ends */
     }
     chs_close(rgc_c);
     rgc_c = 0;
@@ -233,34 +789,56 @@ static void *rgc_worker(void *arg) {
   struct rg_view v;
   struct chs_guidance g, last;
   struct chs_event ev;
-  unsigned now, nosvc_since = 0, last_send = 0, claim_ms = 0, gap_since = 0, arrived_since = 0, index = 0, last_key = 0xFFFFFFFFu;
-  int have_last = 0, sent_active = 0, arrived_over = 0, nosvc = 0, claim_tried = 0, claimed[CHS_DISPLAYS] = {0, 0}, n, d;
+  struct chs_caps caps;
+  struct rgc_look L;
+  unsigned now, nosvc_since = 0, last_send = 0, gap_since = 0, arrived_since = 0, index = 0, last_key = 0xFFFFFFFFu;
+  unsigned live_ms = 0, blink_t = 0, debug_ms = 0, cycle = RGC_CYCLE_US;
+  int sent_active = 0, arrived_over = 0, nosvc = 0, n, d, blinking = 0, high = 0, caps_ok = 0, night = 255, slow_said = 0;
   (void)arg;
   rg_lower_priority(10);
+  memset(rgc_d, 0, sizeof rgc_d);
+  rgc_read_look(&L);
   rgc_c = chs_open("carplay", CHS_ABI);
   if (!rgc_c) {
     rg_log_line("chs: chs_open failed: the clusterhud client is off for this session");
     rgc_done = 1;
     return 0;
   }
-  rg_log_line("chs: CarPlay directions through the clusterhud service (this build draws nothing itself)");
+  {
+    char b[240];
+    snprintf(b, sizeof b,
+             "chs: CarPlay directions through the clusterhud service: CarPlay draws, the service delivers. Look: fill %d, blink %d, effect "
+             "colour %u (by day %d), range %u m, comma %d, mono %d, pieces %d, street %s, Hangul %s",
+             L.fill, L.blink, L.colour, L.day, L.cap, L.comma, L.mono, L.pieces, L.road_only ? "road names only" : "road / description",
+             L.roman ? "romanized" : "as sent");
+    rg_log_line(b);
+  }
   memset(&last, 0, sizeof last);
   for (;;) {
-    int have = rg_view_get(&v), st, fresh = 1;
+    int have = rg_view_get(&v), st, fresh = 1, show, keep, any_drawn;
     now = rgc_now_ms();
     if (rgc_stop)
       break;
+    if (!debug_ms || now - debug_ms >= RGC_DEBUG_MS) { /* the menu's "HUD debug log": every drawing to rghook.log */
+      char t[4];
+      debug_ms = now ? now : 1;
+      rgc_verbose = rg_debug_log() || rgc_cfg_read("hud_debug", t, sizeof t) >= 0;
+    }
 
     /* the session: events, heartbeat */
     for (;;) {
       n = chs_poll(rgc_c, &ev);
       if (n > 0) {
-        if (rg_debug_log() || ev.type != CHS_EV_CAPS_CHANGED)
+        if (rgc_verbose || ev.type != CHS_EV_CAPS_CHANGED)
           rgc_log("event", &ev);
         if (ev.type == CHS_EV_RESTARTED)
           last_send = 0; /* the library resent its copy; the present state goes out again at once */
         if (ev.type == CHS_EV_CAPS_CHANGED)
-          claimed[0] = claimed[1] = 0; /* a claim refused before may be possible now */
+          for (d = 0; d < CHS_DISPLAYS; d++)
+            rgc_d[d].claimed = 0; /* a claim refused before may be possible now, the kinds may differ */
+        if (ev.type == CHS_EV_REFUSED && ev.display < CHS_DISPLAYS && ev.area == CHS_AREA_GUIDANCE && rgc_d[ev.display].drawn &&
+            (ev.detail == (uint8_t)-CHS_E_TOO_BIG || ev.detail == (uint8_t)-CHS_E_UNSUPPORTED))
+          rgc_refused(ev.display, -(int)ev.detail); /* the service found the drawing over a limit only it knows */
         nosvc = 0;
         continue;
       }
@@ -281,26 +859,14 @@ static void *rgc_worker(void *arg) {
     if (nosvc)
       rgc_marker(0);
 
-    /* claims, once per display (again after a caps change); a second between tries */
-    if (!claim_tried || now - claim_ms >= 1000u) {
-      claim_tried = 1;
-      claim_ms = now;
-      for (d = 0; d < CHS_DISPLAYS; d++) {
-        if (claimed[d])
-          continue;
-        n = chs_claim(rgc_c, (uint8_t)d, CHS_AREA_GUIDANCE, CHS_KIND_GUIDANCE, 0);
-        if (n == CHS_E_PENDING || n == CHS_E_NOSVC)
-          continue; /* no WELCOME yet */
-        claimed[d] = 1;
-        if (n == CHS_OK) {
-          rgc_marker(1);
-        } else {
-          char b[96];
-          snprintf(b, sizeof b, "chs: claim of display %d refused: %d (%s)", d, n,
-                   n == CHS_E_UNSUPPORTED ? "not fitted" : n == CHS_E_NOT_ALLOWED ? "not allowed" : n == CHS_E_OFF ? "switched off" : "?");
-          rg_log_line(b);
-        }
-      }
+    /* the car, the claims, the drawing areas */
+    if (chs_caps(rgc_c, &caps) == CHS_OK) {
+      caps_ok = 1;
+      night = caps.night;
+    }
+    if (caps_ok) {
+      rgc_claims(&caps, now);
+      rgc_infos();
     }
 
     /* what to send */
@@ -312,7 +878,7 @@ static void *rgc_worker(void *arg) {
     if (st == CHS_NAV_INACTIVE) {
       if (!sent_active) {
         gap_since = 0;
-        goto next; /* nothing shown, nothing to take back */
+        goto drawing; /* nothing shown, nothing to take back */
       }
       if (!gap_since)
         gap_since = now;
@@ -329,7 +895,7 @@ static void *rgc_worker(void *arg) {
           arrived_over = 1;
         if (arrived_over) {
           if (!sent_active)
-            goto next;
+            goto drawing;
           memset(&g, 0, sizeof g);
           g.raw_type = 0xFFFF;
           g.state = CHS_NAV_INACTIVE;
@@ -350,26 +916,92 @@ static void *rgc_worker(void *arg) {
       if (g.state != CHS_NAV_INACTIVE) {
         sent_active = 1;
         last = g;
-        have_last = 1;
       } else {
         sent_active = 0;
-        have_last = 0;
         last_key = 0xFFFFFFFFu;
         memset(&last, 0, sizeof last);
         gap_since = 0;
+        rgc_remove_all(); /* the route is over: the drawings go with it */
       }
-      if (n != CHS_OK && n != CHS_E_PENDING && n != CHS_E_NO_CLAIM && rg_debug_log()) {
+      if (n != CHS_OK && n != CHS_E_PENDING && n != CHS_E_NO_CLAIM && rgc_verbose) {
         char b[64];
         snprintf(b, sizeof b, "chs: chs_guidance returned %d", n);
         rg_log_line(b);
       }
     }
-  next:
-    usleep(RGC_CYCLE_US);
+
+  drawing:
+    /* The drawings, as hud.h's worker drew: a maneuver on an active route is shown; Loading / Locating (route state 3, 4) and a gap
+       of no route shorter than 8 s keep the picture as it is; arrival (2) and a longer gap take it down. */
+    any_drawn = rgc_d[0].drawn || rgc_d[1].drawn;
+    show = have && v.active && sent_active;
+    if (show || (have && v.hold && any_drawn))
+      live_ms = now ? now : 1;
+    keep = !show && any_drawn && !(have && v.rs == 2) && live_ms && now - live_ms < RGC_GAP_MS;
+    cycle = RGC_CYCLE_US;
+    if (show) {
+      unsigned level, phase = RGC_BLINK_MS;
+      int zone_in;
+      memset(&rgc_f, 0, sizeof rgc_f);
+      rgc_f.pic.type = v.type;
+      rgc_f.pic.side = v.side;
+      rgc_f.pic.angle = v.angle;
+      rgc_f.pic.jtype = v.jtype;
+      rgc_f.pic.nang = v.nang < 8 ? v.nang : 8;
+      for (n = 0; n < (int)rgc_f.pic.nang; n++)
+        rgc_f.pic.ang[n] = v.ang[n];
+      rgc_f.pic.nl = v.nl < 8 ? v.nl : 8;
+      for (n = 0; n < (int)rgc_f.pic.nl; n++)
+        rgc_f.pic.lanes[n] = v.lanes[n];
+      /* the street line (hud.h readGuide): the maneuver's road, else the road driven now (rghook.c hands that over in v.road), else
+         the maneuver's description (hud_street "road": not that) */
+      rgc_copy(rgc_f.road, sizeof rgc_f.road, v.road[0] || L.road_only ? v.road : v.desc);
+      rgchs_split_dist(v.dist_s, v.dist, v.units, rgc_f.num, rgc_f.unit);
+      rgc_f.fx = night == 0 && L.day >= 0 ? (unsigned)L.day : L.colour;
+      rgchs_effects(v.type, v.dist, v.step_m, L.cap, L.fill, L.blink, &level, &zone_in);
+      for (d = 0; d < CHS_DISPLAYS; d++) /* one rhythm for both displays: the slower unit's */
+        if (rgc_d[d].have_info && (rgc_d[d].claimed & CHS_KIND_DRAWING) && rgc_d[d].info.refresh_ms > phase)
+          phase = rgc_d[d].info.refresh_ms;
+      if (zone_in) { /* hud.h: the low phase first (the route colour, no fill), then the bright one, 600 ms each */
+        if (!blinking) {
+          blinking = 1;
+          high = 0;
+          blink_t = now;
+        }
+        if (phase > RGC_BLINK_MAX_MS) {
+          high = 1; /* one drawing takes longer than a blink's phase is worth: the effect colour stays on */
+          if (!slow_said) {
+            char b[160];
+            slow_said = 1;
+            snprintf(b, sizeof b, "chs: Blink near the turn: a drawing takes %u ms on this unit: the maneuver stays in the effect colour", phase);
+            rg_log_line(b);
+          }
+        } else {
+          if (now - blink_t >= phase) {
+            high = !high;
+            blink_t = now - blink_t >= 2 * phase ? now : blink_t + phase;
+          }
+          cycle = RGC_BLINK_CYCLE_US;
+        }
+        rgc_f.pic.level = 0;
+        rgc_f.pic.high = (unsigned)high;
+      } else {
+        blinking = 0;
+        high = 0;
+        rgc_f.pic.level = level;
+      }
+      for (d = 0; d < CHS_DISPLAYS; d++)
+        rgc_draw(d, &L, now);
+    } else {
+      blinking = 0;
+      high = 0;
+      if (!keep && any_drawn)
+        rgc_remove_all();
+    }
+    usleep(cycle);
   }
   rgc_finish(sent_active);
   rgc_done = 1;
-  (void)have_last;
   return 0;
 }
 
@@ -381,7 +1013,7 @@ void rgc_kick(void) {
     rg_log_line("chs: start thread failed: the clusterhud client is off for this session");
 }
 
-/* mm-ipod ends with the CarPlay session: take the picture back and end the service session at once, when the process gets to run its
+/* mm-ipod ends with the CarPlay session: take the pictures back and end the service session at once, when the process gets to run its
    destructors (not seen on a unit yet). Otherwise the service notices the missing process itself. */
 #ifndef RGCHS_NO_DTOR
 __attribute__((destructor)) static void rgc_fini(void) {
@@ -389,7 +1021,7 @@ __attribute__((destructor)) static void rgc_fini(void) {
   if (!rgc_started || rgc_done)
     return;
   rgc_stop = 1;
-  for (k = 0; k < 40 && !rgc_done; k++) /* the worker sends INACTIVE and closes: at most about 600 ms */
+  for (k = 0; k < 40 && !rgc_done; k++) /* the worker removes the drawings, sends INACTIVE and closes: at most about 600 ms */
     usleep(15000);
 }
 #endif
