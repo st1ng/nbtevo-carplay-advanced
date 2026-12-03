@@ -24,6 +24,11 @@ Everything it copies lands in BACKUP/session-<YYYYMMDD>/ (car data: gitignored, 
                                                               test pictures through the service (items 3 / 11, steps 4.2 / 4.6 with
                                                               `tx`): bands, checker, ramp, frame, or a PNG (converted to BGRA here);
                                                               default 248x116 at 0,0, 3 pictures, 10 s up; the service log's times
+    python3 tools/car_session.py fps <style> [WxH] [x,y] [count 40] [frames 20]
+                                                              gauge fps through the service: hud_gauge.py's style (speed, rpm-solid,
+                                                              rpm-seg10, combo-lean, ...) as <frames> different pictures in one BGRA
+                                                              file, <count> sends in turn; fps from chs_tool's "rate:" line (each
+                                                              send waits until the service took the one before)
   cluster scene URLs (step 5; needs alt_screen_url_live, set by: CPA_ALT_LIVE=1 sh tools/altscreen_car.sh try ...):
     python3 tools/car_session.py url list                     the numbered URLs
     python3 tools/car_session.py url <nr | next | URL>        write alt_screen_url, wait for the probe's showUI line and 10 s of
@@ -290,6 +295,44 @@ def cmd_bitmap(car, args):
     print('saved:', save('chs', '%02d-bitmap-%dx%d.txt' % (next_no('chs'), w, h), out + '\n--- clusterhud.log\n' + '\n'.join(log) + '\n'))
 
 
+def cmd_fps(car, args):
+    """gauge pictures through clusterhud as fast as it takes them: fps <style> [WxH] [x,y] [count] [frames]"""
+    import hud_gauge as G
+    if not args or args[0] not in G.STYLES:
+        sys.exit('fps <%s> [WxH] [x,y] [count 40] [frames 20]' % '|'.join(sorted(G.STYLES)))
+    style = args[0]
+    w, h = (int(v) for v in args[1].lower().split('x')) if len(args) > 1 else G.STYLES[style][0]
+    x, y = (int(v) for v in (args[2] if len(args) > 2 else '0,0').split(','))
+    count = int(args[3]) if len(args) > 3 else 40
+    frames = int(args[4]) if len(args) > 4 else 20
+    C.need_pil()
+    from PIL import Image
+    data, sizes = b'', []
+    for k in range(frames):
+        im = G.render(style, G.values(style, k, frames), w, h)
+        sizes.append(len(G.coded(im)))
+        r, g, b, a = im.split()
+        data += Image.merge('RGBA', (b, g, r, a)).tobytes()
+    car.hu.omap('cat > %s/chs-tool.bgra' % SHM, data)
+    ext = '1' if x < 0 or y < 0 else '0'
+    cmd = ' '.join(['bitmap', SHM + '/chs-tool.bgra', str(w), str(h), str(x), str(y), ext, str(count), '3', 'map'])
+    start = len(car.raw(SHM + '/clusterhud.log').splitlines())
+    out = run_tool(car, cmd, count + 40)
+    log = car.raw(SHM + '/clusterhud.log').decode('latin1').splitlines()[start:]
+    m = re.search(r'rate: (\d+) pictures after the first in (\d+) ms', out)
+    head = '%s %dx%d at %d,%d: %d frames, coded %d..%d bytes (%d..%d calls of 2002)' % (
+        style, w, h, x, y, frames, min(sizes), max(sizes), G.calls(min(sizes), 2002), G.calls(max(sizes), 2002))
+    rate = ('%.2f fps (%d pictures in %s ms, the service taking each one)' % (1000.0 * int(m.group(1)) / max(1, int(m.group(2))),
+                                                                             int(m.group(1)), m.group(2))) if m else 'no rate line'
+    busy = len([l for l in out.splitlines() if re.match(r'picture \d+: (?!0 )', l)])
+    print('--- clusterhud.log meanwhile (%d lines, last 20):' % len(log))
+    print('\n'.join(log[-20:]))
+    print(head)
+    print('  ' + rate + ('; %d picture(s) refused' % busy if busy else ''))
+    print('saved:', save('chs', '%02d-fps-%s-%dx%d.txt' % (next_no('chs'), style, w, h),
+                         head + '\n' + rate + '\n' + out + '\n--- clusterhud.log\n' + '\n'.join(log) + '\n'))
+
+
 def cmd_log(car, args):
     n = int(args[0]) if args else 40
     print('\n'.join(car.raw(SHM + '/clusterhud.log').decode('latin1').splitlines()[-n:]))
@@ -406,7 +449,7 @@ def cmd_report(car, args):
 
 
 CMDS = {'prefs': cmd_prefs, 'snap': cmd_snap, 'tx': cmd_tx, 'term': cmd_term, 'kill9': cmd_kill9, 'log': cmd_log,
-        'mmipod': cmd_mmipod, 'caps': cmd_caps, 'bitmap': cmd_bitmap, 'url': cmd_url, 'offers': cmd_offers, 'fetch': cmd_fetch, 'report': cmd_report}
+        'mmipod': cmd_mmipod, 'caps': cmd_caps, 'bitmap': cmd_bitmap, 'fps': cmd_fps, 'url': cmd_url, 'offers': cmd_offers, 'fetch': cmd_fetch, 'report': cmd_report}
 
 
 def main(argv):
