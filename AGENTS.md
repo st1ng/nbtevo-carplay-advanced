@@ -550,6 +550,10 @@ double buffers. The HUD shows what the cluster's guidance shows. `hud.h` does th
     Why: the F25 X3 refuses texts on 2/3/4 and takes them on 0x0c/0x12/0x0f (issue #9), its buffer 5 is 0 x 0.
   - **The frame's bar** (known from the set-up only) is hidden with every picture: we never set its value (an F30 6WB showed it
     over the speed, PR #13).
+    With the measured 126 x 77 buffer and default 1/2/3/4/5/6 map, the primary terminal's native bars 0x15/0x16 are also hidden
+    when no set-up supplied them. Manual picture boxes do not disable this measured-profile fallback. Registration, terminal or
+    picture identity changes discard its measurement; unknown maps and other terminals are not guessed. Its two extra commands
+    recheck ownership under the send lock, including after a callback between them. No additional size requests are sent.
   - **Picture size** (`measureBox`, at start and after the handles changed, not while the navigation guides): `ImageGetSize` on
     picture A in the F54 form `[h]` and the 6WB form `[h][01]` (one is refused), 2 s. `fitBox` (ghackt's rule): 170 x 120 or more
     = the 6WA box; smaller = a square of 25/36 of the shorter side (<= 100), centred across, two thirds down (120 x 72 -> (35,15)-(85,65),
@@ -1123,6 +1127,7 @@ as an argument (macOS's sh brace-expands it inside `-c`).
 | `test_hud_shapes.py` | every maneuver picture: convex pieces inside the box, roundabout details, mirroring, lanes; with `MAPBOX_STYLEKIT` set, that `hudglyphs.h` is what the generator makes |
 | `test_hud_handles.py` | `hudhandles.h`: the F54's own set-up gives 1..6 and bar 0x16, another numbering its own, frames 11-13, the kept file's text |
 | `test_hud_init.py` | `hud.h` built for the Mac with the DSI stream stubbed: handles learnt per terminal and drawn on, copies to 82/02 with its handles, the bar hidden, `hud_hide` and C04 on one terminal only, the box fitted to `ImageGetSize` answers, the comma and typographic characters in texts, day / night and `hud_colour_day` |
+| `test_hud_native_bars.py` | measured compact bars, late replies/fixed boxes, map/registration identity, primary-only commands and send-lock/failed-echo guards; real header and worker with synthetic transport |
 | `test_hud_6wb_path.py` | 1.3.2 on a fake 6WB cluster: the size question with transmission 4 finds it; unanswered = a guess asked again; refused 6WA handles switch to 6WB; the plane shown with SetVisibility; a burst of 4 picture calls in 3 s is the BMW navigation, single calls now and then never are; our own calls coming back with 0x2000 are recognised over more than 32 calls; 1.5.2 (#54): filled polygons only and line width 0, outlines with `hud_outline` |
 | `test_hud_brand_6wb.py` | on `test_hud_init.py`'s harness, what 1.2.11 / 1.2.12 added: the picture box by `HMI_BRAND` (02 MINI, others the 6WA box, unset or odd values the layout), `hud_text_handles` on a 6WB (6WA handles ignored, its own taken; the F25 set still taken on a 6WA), the 6WB picture through `toWide` |
 | `test_rghook_lanes.py` | `rghook.c` lane decoding into the routeguidance file; lane sets and maneuvers kept by index on a long route, the store full |
