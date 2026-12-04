@@ -1469,7 +1469,7 @@ bool fullscreenLayout() {
 // "Add route guidance to HUD", part 1: the iPhone only sends guidance to an accessory that declares it in its iAP2 identification. That is
 // done by librghook.so (src/rghook.c) inside mm-ipod, the iAP2 process Connectivity starts: it puts the route guidance messages and a
 // RouteGuidanceDisplayComponent into IdentificationInformation, asks for StartRouteGuidanceUpdates and writes what arrives to
-// /dev/shmem/carplaymenu-routeguidance. To get into mm-ipod whoever starts it, /opt/conn/bin/carplay/mm-ipod is shadowed (ln -sP) by a script
+// /var/iap/pps/routeguidance (a session alias to RAM snapshots). To get into mm-ipod whoever starts it, /opt/conn/bin/carplay/mm-ipod is shadowed (ln -sP) by a script
 // that puts librghook.so in front of LD_PRELOAD (it passes the other write() calls on) and runs a copy of the original binary. Applies at mm-ipod's next start.
 const char *const kMmipod = "/opt/conn/bin/carplay/mm-ipod";
 const char *const kMmipodBin = "/var/opt/hmi/data/rw/carplaymenu/bin/mm-ipod";  // same name: slay/pidin find it
@@ -1537,7 +1537,7 @@ struct Shadow {
   const char *sys, *bin, *wrap, *preload, *pre, *label;
 };
 const Shadow kRouteGuidanceShadow = {
-  kMmipod, kMmipodBin, kMmipodWrap, kRghook, "[ -d /var/iap ] || mkdir -p /var/iap\n", "route guidance: mm-ipod"
+  kMmipod, kMmipodBin, kMmipodWrap, kRghook, "[ -d /var/iap/pps ] || mkdir -p /var/iap/pps\n", "route guidance: mm-ipod"
 };
 // "Remap iDrive touch panel", two-finger pinch: libcppinch.so (src/pinch.c) in Connectivity replaces CarPlay's touchpad HID
 // with a two-finger one; the second finger comes from the file touchHook writes (kPad).

@@ -3,7 +3,7 @@
 // A plugin thread (inside HmiMain3D) becomes a client of its own of the head unit's MOST service (DSI MOSTSubSystem.DSYSMOSTServer 4.5,
 // the same one the HMI uses) and draws on the cluster's HUDTerminal (FBlock 0x82, instance 0), as the factory navigation does:
 //   * where it comes from: the guidance the iPhone sends to CarPlay, decoded by librghook.so in mm-ipod into
-//     /dev/shmem/carplaymenu-routeguidance (src/rghook.c; in RAM since 1.4.4, before on the disk as /var/iap/pps/routeguidance);
+//     /var/iap/pps/routeguidance (src/rghook.c; a session alias to complete RAM snapshots);
 //   * protocol, DSI client and cluster layout: found by the NBT-AAD project (github.com/Sq00ky/Supra-iDrive6-Android-Auto, milestone-7
 //     src/most, src/cluster/hudterm.hpp, hud6wa_profile.hpp), verified by them on an F20 ("6WA" cluster); the code here is ours.
 //     Every call is a StartResultAck method (op 6) to the owner of 0x82/00 in the registry; the cluster answers ResultAck (op 0xD).
@@ -32,6 +32,7 @@ void *dlopen(const char *, int);
 void *dlsym(void *, const char *);
 int pthread_create(int *, const void *, void *(*)(void *), void *);
 int usleep(unsigned);
+long readlink(const char *, char *, __SIZE_TYPE__);
 int sched_yield(void);
 void *calloc(__SIZE_TYPE__, __SIZE_TYPE__);
 struct hud_timespec {
@@ -63,7 +64,7 @@ bool verbose() {
   return g_hudDebug || (g_debug && g_debug());
 }
 #ifndef HUD_PPS
-#define HUD_PPS "/dev/shmem/carplaymenu-routeguidance"
+#define HUD_PPS "/var/iap/pps/routeguidance"
 #endif
 const char *const kPps = HUD_PPS;  // librghook's file (tests: -DHUD_PPS)
 
@@ -1475,11 +1476,39 @@ void copyS(char *d, u32 cap, const char *s) {
 }
 bool g_noFile;  // no file: no iPhone session with guidance
 bool readGuide(Guide &g) {
+  static bool lookupFailed;
+  static u32 lookupFailedAt;
   memset(&g, 0, sizeof g);
   int fd = open(kPps, 0);
+  // A fresh lookup can race replacement of the session symlink and retirement of its old RAM snapshot.
+  for (unsigned retry = 0; fd < 0 && retry < 2; retry++) {
+    usleep(1000);
+    fd = open(kPps, 0);
+  }
   g_noFile = fd < 0;
-  if (fd < 0)
+  if (fd < 0) {
+    u32 now = nowMs();
+    if (!lookupFailed) {
+      lookupFailed = true;
+      lookupFailedAt = now;
+    }
+    if (now - lookupFailedAt >= 1000)
+      return false;
+    // The private alias survives rotations; limit the hold too, in case its RAM target is permanently missing.
+    char session[256], snapshot[256];
+    long n = readlink(kPps, session, sizeof session);
+    if (n > 0 && n < (long)sizeof session && session[0] == '/') {
+      session[n] = 0;
+      n = readlink(session, snapshot, sizeof snapshot);
+      if (n > 0 && n < (long)sizeof snapshot && snapshot[0] == '/') {
+        g_noFile = false;
+        g.hold = true;
+        return true;
+      }
+    }
     return false;
+  }
+  lookupFailed = false;
   char b[2048];
   long n = read(fd, b, sizeof b - 1);
   close(fd);

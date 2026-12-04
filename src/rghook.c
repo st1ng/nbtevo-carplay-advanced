@@ -9,7 +9,7 @@
              sends back is shifted (-delta), so both ends see a gap-free link.
    incoming  packets are buffered and handed to the driver whole (fields can be rewritten safely). RouteGuidanceUpdate (0x5201),
              RouteGuidanceManeuverUpdate (0x5202) and LaneGuidanceInformation (0x5204) are decoded: the current state goes to
-             $RGHOOK_PPS (default /dev/shmem/carplaymenu-routeguidance, RG_PPS below; PPS-style "key::value" lines), every
+             $RGHOOK_PPS (default /var/iap/pps/routeguidance, RG_PPS below; PPS-style "key::value" lines), every
              message to $RGHOOK_LOG.
 
    kombi     librghook-kombi.so only (built with RGHOOK_KOMBI, installed as librghook.so on cars with an Ethernet KOMBI: G-series,
@@ -34,6 +34,19 @@ extern void *memmove(void *, const void *, unsigned long);
 extern int strcmp(const char *, const char *);
 extern unsigned long strlen(const char *);
 extern int sched_yield(void);
+extern int getpid(void);
+extern int symlink(const char *, const char *);
+/* Freestanding QNX build; host harnesses use their libc's thread-local errno accessor. */
+#if defined(__APPLE__)
+extern int *__error(void);
+#define RG_ERRNO (*__error())
+#elif defined(__linux__)
+extern int *__errno_location(void);
+#define RG_ERRNO (*__errno_location())
+#else
+extern int *__get_errno_ptr(void);
+#define RG_ERRNO (*__get_errno_ptr())
+#endif
 static void *libc(const char *n) {
   return dlsym(dlopen("libc.so.3", 2), n);
 }
@@ -42,14 +55,11 @@ static long (*r_write)(int, const void *, size_t);
 static int (*r_open)(const char *, int, ...);
 static int (*r_close)(int);
 static int (*r_unlink)(const char *);
+static int (*r_rename)(const char *, const char *);
 
 #define RG_COMP_ID 0x0F0E /* identifier of our RouteGuidanceDisplayComponent (unique among the head unit's components) */
-/* The decoded guidance for hud.h (in the HMI, or here in mm-ipod): a file in RAM since 1.4.4. Until then it was /var/iap/pps/routeguidance
-   on the flash disk, created, written and renamed by the iAP2 reader thread at every change (about once a second while guiding): a
-   slow flash write held that thread, and with it the iPhone's whole iAP2 link, until it finished. The old file is removed at start. */
-#define RG_PPS      "/dev/shmem/carplaymenu-routeguidance"
-#define RG_PPS_OLD  "/var/iap/pps/routeguidance"
-#define RG_PPS_SIZE 2048 /* the record: the text, then NULs (publish) */
+/* Complete snapshots stay in RAM; only their owning session alias is atomically renamed on disk (QNX RAM rename is EXDEV). */
+#define RG_PPS "/var/iap/pps/routeguidance"
 #define SYN        0x80
 #define ACK        0x40
 static int transport_fd = -1, logfd = -2, ctl_sess = -1, inited, injected;
@@ -184,6 +194,7 @@ static void init(void) {
   r_open = libc("open");
   r_close = libc("close");
   r_unlink = libc("unlink");
+  r_rename = libc("rename");
   r_clock = (int (*)(int, struct rg_ts *))libc("clock_gettime");
   rg_start_ms = rg_now_ms();
   rg_clear();
@@ -454,11 +465,46 @@ static u32 cur_view(u32 *dist, char *ds, u32 cap) {
   }
   return st.next_idx;
 }
+/* Each session owns a different target: a late watcher cannot erase a new route, and RAM never survives a reboot. */
+static int route_file(char *out, unsigned cap) {
+  const char *base = getenv("RGHOOK_PPS");
+  int n = snprintf(out, cap, "%s.%d", base ? base : "/dev/shmem/carplaymenu-routeguidance", getpid());
+  return n > 0 && (unsigned)n < cap;
+}
+static const char *publish_error;
+static int publish_errno;
+static void publish_fail(const char *op, const char *path, int error, long result, unsigned expected) {
+  if (publish_error == op && publish_errno == error)
+    return;
+  publish_error = op;
+  publish_errno = error;
+  char b[420];
+  snprintf(b, sizeof b, "RG publish %s failed: path=%s errno=%d result=%ld expected=%u\n", op, path, error, result, expected);
+  log_text(b);
+}
+static int route_link(char *out, unsigned cap) {
+  const char *p = getenv("RGHOOK_PPS");
+  int n = snprintf(out, cap, "%s.carplaymenu.%d", p ? p : RG_PPS, getpid());
+  return n > 0 && (unsigned)n < cap;
+}
+static int session_claimed;
+static volatile int watch_state; /* 0 idle, 1 spawning, 2 ready */
 static void publish(void) {
   const char *p = getenv("RGHOOK_PPS");
-  char b[RG_PPS_SIZE];
   if (!p)
     p = RG_PPS;
+  static u32 sequence;
+  static int reported;
+  static char previous[176];
+  char base[160], file[176], link[192], tmp[196], b[2048];
+  if (!route_file(base, sizeof base) || !route_link(link, sizeof link)) {
+    publish_fail("path", p, 0, -1, 0);
+    return;
+  }
+  if (!session_claimed || __atomic_load_n(&watch_state, __ATOMIC_ACQUIRE) != 2)
+    return;
+  snprintf(file, sizeof file, "%s.%u", base, ++sequence);
+  snprintf(tmp, sizeof tmp, "%s.tmp", link);
   u32 cur = st.cur_idx, dist = st.dist;
   char ds[32];
   if (st.has_cur)
@@ -503,33 +549,69 @@ static void publish(void) {
       k += snprintf(b + k, sizeof b - k, "\n");
     }
   }
-  /* Only when it changed (1.3.1): iOS sends the whole route's maneuvers and lane sets at its start, and every message used to rewrite
-     the file from the reader thread, which then reads the link again only when the file is written. */
+  if (k <= 0 || k >= (int)sizeof b) {
+    publish_fail("format", file, 0, k, sizeof b - 1);
+    return;
+  }
+  /* Preserve upstream's unchanged-route fast path: repeated iAP2 messages need no filesystem transaction. */
   static char last[sizeof b];
   static int last_k = -1;
-  if (k > (int)sizeof b - 1)
-    k = (int)sizeof b - 1;
-  if (k == last_k) {
+  if (!publish_error && k == last_k) {
     int q = 0;
     while (q < k && last[q] == b[q])
       q++;
     if (q == k)
       return;
   }
-  /* One fixed record, written over the previous one (1.4.4, the file in RAM): QNX's /dev/shmem has no rename(), and O_TRUNC leaves a
-     moment in which a reader finds the file empty (NBT-AAD found both on the head unit: main.cpp writeUiState).
-     So the whole record goes in one write() at offset 0, padded with NULs to RG_PPS_SIZE: hud.h reads up to the first NUL, and a reader
-     sees the old record or the new one, never a cut or empty one. */
-  static char rec[RG_PPS_SIZE];
-  memcpy(rec, b, (u32)k);
-  memset(rec + k, 0, sizeof rec - (u32)k);
-  int fd = r_open(p, 0x101 /* O_WRONLY | O_CREAT, no O_TRUNC */, 0644);
-  if (fd < 0)
+  /* QNX /dev/shmem rename returns EXDEV. Commit a complete, unique RAM object through a disk symlink instead. */
+  int fd = r_open(file, 0x301, 0644);
+  if (fd < 0) {
+    publish_fail("open", file, RG_ERRNO, fd, k);
     return;
-  r_write(fd, rec, sizeof rec);
-  r_close(fd);
+  }
+  long written = r_write(fd, b, (u32)k);
+  int error = written < 0 ? RG_ERRNO : 0;
+  int closed = r_close(fd), close_error = closed < 0 ? RG_ERRNO : 0;
+  if (written != k || closed != 0) {
+    publish_fail(written != k ? "write" : "close", file, written != k ? error : close_error, written != k ? written : closed,
+                 written != k ? k : 0);
+    r_unlink(file);
+    return;
+  }
+  if (r_unlink(tmp) < 0 && RG_ERRNO != 2 /* ENOENT */) {
+    publish_fail("unlink temporary link", tmp, RG_ERRNO, -1, 0);
+    r_unlink(file);
+    return;
+  }
+  if (symlink(file, tmp) != 0) {
+    publish_fail("symlink session", tmp, RG_ERRNO, -1, 0);
+    r_unlink(file);
+    return;
+  }
+  if (r_rename(tmp, link) != 0) {
+    publish_fail("rename session", link, RG_ERRNO, -1, 0);
+    r_unlink(tmp);
+    r_unlink(file);
+    return;
+  }
   memcpy(last, b, (u32)k);
   last_k = k;
+  char old[176];
+  snprintf(old, sizeof old, "%s", previous);
+  snprintf(previous, sizeof previous, "%s", file);
+  int cleanup_error = old[0] && r_unlink(old) < 0 ? RG_ERRNO : 0;
+  if (cleanup_error && cleanup_error != 2) {
+    publish_fail("unlink old snapshot", old, cleanup_error, -1, 0);
+    return;
+  }
+  if (!reported || publish_error) {
+    char msg[420];
+    snprintf(msg, sizeof msg, "RG publish %s: session=%s snapshot=%s bytes=%d\n", publish_error ? "recovered" : "ready", link, file,
+             k);
+    log_text(msg);
+    reported = 1;
+  }
+  publish_error = 0;
 }
 /* LaneGuidanceInformation (0x5204): 1 LaneGuidanceIndex, 2 LaneInformation (one per lane, repeated), 3 description. Inside a
    LaneInformation: 0 position (u16, a new lane), 1 status (u8), 2 angles (s16 each, the TLV repeated or a list), 3 highlight angle (s16,
@@ -720,6 +802,8 @@ static void exit_fallback(struct rgs_man *M) {
 
 static void on_rg_locked(u32 mid, const u8 *p, u32 n);
 static void kick(void) {
+  if (!session_claimed || __atomic_load_n(&watch_state, __ATOMIC_ACQUIRE) != 2)
+    return;
 #ifdef RGHOOK_KOMBI
   rgk_kick();
 #endif
@@ -728,6 +812,8 @@ static void kick(void) {
 #endif
 }
 static void on_rg(u32 mid, const u8 *p, u32 n) {
+  if (session_claimed)
+    rg_watch_once();
   st_lock();
   on_rg_locked(mid, p, n);
   st_unlock();
@@ -1164,7 +1250,8 @@ static void packet_done(void) {
 #ifdef RGHOOK_MOST
     /* The MOST client starts with the CarPlay session, not with the first route message: its loop also takes the HUD test channel
        (hud-probe, tools/hud_probe.sh) and "HUD debug log", which in a HUD-only install had no client while no route guided. */
-    rgh_kick();
+    if (session_claimed && rg_watch_once())
+      rgh_kick();
 #endif
   }
 }
@@ -1254,18 +1341,40 @@ static u32 scan_in(u8 *b,
   }
   return n;
 }
-/* The route guidance state belongs to one iPhone session: a new mm-ipod (Connectivity restarts it for every session) starts without
-   the previous file, so the HUD (src/hud.h) never keeps an old route; within a session the iPhone ends a route itself
-   (RouteGuidanceUpdate state 2 Arrived / 0 NoRouteSet). close() is not hooked: mm-ipod calls it while the libraries are still loading,
-   before libc can be looked up (it crashed). */
+/* Select the owner at initialization, before guidance can arrive in either overlapping session.
+   close() is not hooked: mm-ipod calls it before libc can be looked up (it crashed). */
 static void rg_clear(void) {
   const char *p = getenv("RGHOOK_PPS");
+  session_claimed = 0;
   st_lock();
   memset(&st, 0, sizeof st);
   st_unlock();
-  r_unlink(p ? p : RG_PPS);
-  if (!p)
-    r_unlink(RG_PPS_OLD); /* an older librghook's, on the disk */
+  p = p ? p : RG_PPS;
+  char link[192], tmp[200];
+  if (!route_link(link, sizeof link)) {
+    publish_fail("claim path", p, 0, -1, 0);
+    return;
+  }
+  snprintf(tmp, sizeof tmp, "%s.claim", link);
+  if (r_unlink(link) < 0 && RG_ERRNO != 2 /* ENOENT */) {
+    publish_fail("unlink session", link, RG_ERRNO, -1, 0);
+    return;
+  }
+  if (r_unlink(tmp) < 0 && RG_ERRNO != 2 /* ENOENT */) {
+    publish_fail("unlink claim", tmp, RG_ERRNO, -1, 0);
+    return;
+  }
+  if (symlink(link, tmp) != 0) {
+    publish_fail("symlink claim", tmp, RG_ERRNO, -1, 0);
+    return;
+  }
+  if (r_rename(tmp, p) != 0) {
+    publish_fail("rename claim", p, RG_ERRNO, -1, 0);
+    r_unlink(tmp);
+    return;
+  }
+  /* Never retry a failed claim on a later message: an older session could steal a newer owner's alias. */
+  session_claimed = 1;
 }
 
 /* ---------------- for the KOMBI sender (rgview.h) ---------------- */
@@ -1349,35 +1458,44 @@ long rg_fd_read(int fd, void *buf, unsigned n) {
   init();
   return r_read(fd, buf, n);
 }
-#if defined(RGHOOK_KOMBI) || defined(RGHOOK_MOST)
-/* The watcher (ksh, P_NOWAITO so it outlives mm-ipod; mm-ipod lives for one CarPlay session): polls our pid every 3 s, then has
-   libcpprobe.so clear what a marker still names us for. RGHOOK_NO_WATCH: none (tests). */
+/* The watcher (ksh, P_NOWAITO so it outlives mm-ipod; mm-ipod lives for one CarPlay session): polls our pid every 10 s, then has
+   the route file removed; drawing variants also have libcpprobe.so clear their marked arrows. RGHOOK_NO_WATCH: none (tests). */
 extern int spawnle(int, const char *, const char *, ...);
-extern int getpid(void);
-void rg_watch_once(void) {
-  static volatile int done;
-  if (__atomic_exchange_n(&done, 1, __ATOMIC_ACQ_REL))
-    return;
-  if (getenv("RGHOOK_NO_WATCH"))
-    return;
+int rg_watch_once(void) {
+  int expected = 0;
+  if (!__atomic_compare_exchange_n(&watch_state, &expected, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+    return expected == 2;
+  if (getenv("RGHOOK_NO_WATCH")) {
+    __atomic_store_n(&watch_state, 2, __ATOMIC_RELEASE);
+    return 1;
+  }
+  char file[160], link[192], pid[16];
+  if (!route_file(file, sizeof file) || !route_link(link, sizeof link)) {
+    __atomic_store_n(&watch_state, 0, __ATOMIC_RELEASE);
+    return 0;
+  }
+  snprintf(pid, sizeof pid, "%d", getpid());
+  static const char sc[] =
+      "while kill -0 \"$1\" 2>/dev/null; do sleep 10; done; rm -f \"$2\" \"$2\".* \"$3\" \"$3.tmp\""
+#if defined(RGHOOK_KOMBI) || defined(RGHOOK_MOST)
+      "; [ -f \"$4\" ] && CPM_CLEAR=\"$1\" CPM_KOMBI_MARKER=\"$5\" LD_PRELOAD=\"$4\" /bin/cat < /dev/null > /dev/null 2>&1"
+#endif
+      ;
   static const char lib[] = "/var/opt/hmi/data/rw/Plugins/CarPlayMenu/libcpprobe.so";
   const char *mk = getenv("RGHOOK_MARKER");
-  char sc[512];
-  int pid = getpid();
-  snprintf(sc, sizeof sc,
-           "while kill -0 %d 2>/dev/null; do sleep 3; done; [ -f %s ] && CPM_CLEAR=%d CPM_KOMBI_MARKER=%s LD_PRELOAD=%s /bin/cat"
-           " < /dev/null > /dev/null 2>&1",
-           pid, lib, pid, mk && *mk ? mk : RG_KOMBI_MARKER, lib);
-  static char *const envp[] = {(char *)"PATH=/bin:/usr/bin:/proc/boot", 0};
+  static char *const envp[] = { (char *)"PATH=/bin:/usr/bin:/proc/boot", 0 };
   char b[96];
-  if (spawnle(3 /* P_NOWAITO */, "/bin/ksh", "ksh", "-c", sc, (char *)0, envp) == -1) {
-    log_text("watcher not started: an arrow left when mm-ipod ends stays until the next session\n");
-    return;
+  if (spawnle(3 /* P_NOWAITO */, "/bin/ksh", "ksh", "-c", sc, "rghook-watch", pid, file, link, lib,
+              mk && *mk ? mk : RG_KOMBI_MARKER, (char *)0, envp) == -1) {
+    __atomic_store_n(&watch_state, 0, __ATOMIC_RELEASE);
+    log_text("watcher not started: route cleanup will retry on the next guidance message\n");
+    return 0;
   }
-  snprintf(b, sizeof b, "watcher started for pid %d (clears an arrow left when mm-ipod ends)\n", pid);
+  snprintf(b, sizeof b, "watcher started for pid %s (clears its route when mm-ipod ends)\n", pid);
   log_text(b);
+  __atomic_store_n(&watch_state, 2, __ATOMIC_RELEASE);
+  return 1;
 }
-#endif
 /* The calling thread's priority down to at most max (QNX getprio / setprio of pid 0 = the calling thread, looked up at run time so
    nothing new is linked). Returns the priority it had, -1 = unknown (not QNX). */
 int rg_lower_priority(int max) {

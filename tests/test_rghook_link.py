@@ -39,9 +39,10 @@ extern void *stdout;
 static int h_open(const char *p, int f, ...) { return f ? open(p, HOST_WCT, 0644) : open(p, 0); }
 static long h_write(int fd, const void *b, size_t n) { return write(fd, b, n); }
 static long h_read(int fd, void *b, size_t n) { return read(fd, b, n); }
+int spawnle(int m, const char *p, const char *a, ...) { return -1; }
 int main(int argc, char **argv) {   /* argv: transport fd, the driver's buffer size, control session id */
   r_open = h_open; r_write = (long (*)(int, const void *, size_t))h_write; r_read = (long (*)(int, void *, size_t))h_read;
-  r_close = close; r_unlink = unlink; inited = 1; logfd = -1;
+  r_close = close; r_unlink = unlink; r_rename = rename; inited = 1; logfd = -1;
   transport_fd = (int)strtol(argv[1], 0, 10);
   unsigned n = (unsigned)strtol(argv[2], 0, 10);
   ctl_sess = (int)strtol(argv[3], 0, 10);
@@ -203,11 +204,12 @@ WRITE_HARNESS = r"""
 extern int open(const char *, int, ...); extern int close(int); extern long write(int, const void *, unsigned long);
 extern long read(int, void *, unsigned long); extern int unlink(const char *); extern int rename(const char *, const char *);
 extern int printf(const char *, ...); extern long strtol(const char *, char **, int);
+int spawnle(int m, const char *p, const char *a, ...) { return -1; }
 static unsigned cap;
 static long h_write(int fd, const void *b, size_t n) { return write(fd, b, cap && n > cap ? cap : n); }  /* a transport taking cap bytes a call */
 static int h_open(const char *p, int f, ...) { return -1; }
 int main(int argc, char **argv) {   /* argv: transport fd, delta, control session, cap, then one hex string per write() call */
-  r_open = h_open; r_write = (long (*)(int, const void *, size_t))h_write; r_close = close; r_unlink = unlink;
+  r_open = h_open; r_write = (long (*)(int, const void *, size_t))h_write; r_close = close; r_unlink = unlink; r_rename = rename;
   inited = 1; logfd = -1;
   transport_fd = (int)strtol(argv[1], 0, 10);
   delta = (unsigned)strtol(argv[2], 0, 10);

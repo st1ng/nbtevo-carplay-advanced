@@ -12,6 +12,7 @@ MAIN = r'''
 #undef read
 #undef write
 extern int printf(const char *, ...);
+int spawnle(int m, const char *p, const char *a, ...) { return -1; }
 int main(void) {
   struct { const char *c; u32 start, now; } t[] = {
     {"CPR1 5000\n", 1000, 5200}, {"CPR1 5000\n", 6000, 6100}, {"CPR1 5000\n", 1000, 16000}, {"CPR1 5000\n", 1000, 4000},
