@@ -55,7 +55,7 @@ app = ET.fromstring(text[text.index('<pluginApps'):]).find('pluginApp')
 # the pages kept, and in some of them only these rows (by action): 20 "CarPlay directions in HUD" (8), "HUD effects >" (80), "Car and
 # HUD type >" (120), "Restart CarPlay" (144), "iDrive control >" (40), "Restart to apply" (9); 41 only "Touchpad >" (43); 44 only
 # "Enable touchpad" (7) and "Touchpad sensitivity >" (49): iDrive 6's own touchpad, set up in carplay.ini (1.5.0, issue #29)
-keep_states = {20, 81, 93, 121, 41, 44, 50}
+keep_states = {20, 81, 93, 121, 41, 44, 50, 161}
 keep_rows = {20: {8, 80, 120, 144, 40, 9}, 41: {43}, 44: {7, 49}}
 states = app.find('hmiStates')
 for st in list(states):

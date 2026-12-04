@@ -9,6 +9,7 @@
        81   HUD effects: Effect colour >, Fill toward the turn, Blink near the turn, HUD debug log
        93     Effect colour: Orange, Grey, Black
       121   Car and HUD type: Automatic, BMW 6WA cluster, BMW 6WB cluster, BMW 6WB cluster + HUD, BMW 6WB, HUD only, MINI
+      161   HUD picture size: Auto, Compact HUD (126 x 77), Large HUD (199 x 129)
        41   iDrive control: Enable knob tilts, Touchpad >, Enable rotation as zoom
        44     Touchpad: Enable touchpad, Tap touchpad as click, Touchpad sensitivity >, Two fingers tap to back
        50       Touchpad sensitivity: Low, Medium, High -->
@@ -52,6 +53,10 @@
       <raAction id="128"/>
       <raAction id="147"/>
       <raAction id="144"/>
+      <hmiAction id="160" target="161"/>
+      <raAction id="164"/>
+      <raAction id="165"/>
+      <raAction id="166"/>
     </actions>
     <models>
       <imageIdModel id="153" imageId="56001"/>
@@ -109,6 +114,13 @@
       <raBoolModel id="148"/>
       <textIdModel id="145" textId="32"><synonyms/></textIdModel>
       <raIntModel id="151" modelType="NativeStateID" value="3"/>
+      <textIdModel id="162" textId="34"><synonyms/></textIdModel>
+      <textIdModel id="170" textId="35"><synonyms/></textIdModel>
+      <textIdModel id="171" textId="36"><synonyms/></textIdModel>
+      <textIdModel id="172" textId="37"><synonyms/></textIdModel>
+      <raBoolModel id="167"/>
+      <raBoolModel id="168"/>
+      <raBoolModel id="169"/>
     </models>
     <events>
       <focusEvent id="152" targetModel="151"/>
@@ -145,6 +157,7 @@
           <button action="92" id="95" model="94" text=""/>
           <checkbox action="84" id="87" model="85" text="" textModel="86"/>
           <checkbox action="88" id="91" model="89" text="" textModel="90"/>
+          <button action="160" id="163" model="162" text=""/>
           <checkbox action="108" id="111" model="109" text="" textModel="110"/>
         </components>
       </hmiState>
@@ -163,6 +176,13 @@
           <radiobutton action="96" id="105" model="99" text="" textModel="102"/>
           <radiobutton action="97" id="106" model="100" text="" textModel="103"/>
           <radiobutton action="98" id="107" model="101" text="" textModel="104"/>
+        </components>
+      </hmiState>
+      <hmiState id="161" text="HUD picture size" textModel="162">
+        <components>
+          <radiobutton action="164" id="173" model="167" text="" textModel="170"/>
+          <radiobutton action="165" id="174" model="168" text="" textModel="171"/>
+          <radiobutton action="166" id="175" model="169" text="" textModel="172"/>
         </components>
       </hmiState>
       <hmiState id="50" text="Touchpad sensitivity" textModel="51">

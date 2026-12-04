@@ -24,6 +24,7 @@
 //     144        Restart CarPlay            1.4.3 (1.4.1 / 1.4.2: Restart head unit, a reboot): main menu, under Car and HUD type (1.4.4), both menus;
 //                                           NBT-AAD's process restart aimed at CarPlay (cprestart.h): mm-ipod stopped, Connectivity starts
 //                                           a fresh CarPlay session
+//       HUD picture size                    164-166 / 167-169: Auto / Compact / Large (hud_box; applies after restart)
 //     iDrive control
 //       6 / 17   Enable knob tilts          carplay_tilt patch (src/tilt_006.json) in the HMI's memory
 //       Touchpad
@@ -62,6 +63,16 @@ int spawnl(int, const char *, const char *, ...);
 char *getenv(const char *);
 long lseek(int, long, int);
 int rename(const char *, const char *);
+#if defined(__APPLE__)
+int *__error(void);
+#define CPM_ERRNO (*__error())
+#elif defined(__linux__)
+int *__errno_location(void);
+#define CPM_ERRNO (*__errno_location())
+#else
+int *__get_errno_ptr(void);
+#define CPM_ERRNO (*__get_errno_ptr())
+#endif
 }
 #define O_WRONLY 1
 #define O_CREAT  0x100
@@ -268,6 +279,68 @@ int colourLevel() {
   return -1;
 }
 
+struct HudSize {
+  unsigned action, model;
+  const char *box, *label;
+};
+const HudSize kHudSizes[3] = { { 164, 167, "", "Auto" },
+                               { 165, 168, "36 16 89 69\n", "Compact HUD (126 x 77)" },
+                               { 166, 169, "6wa\n", "Large HUD (199 x 129)" } };
+const char *const kHudBox = "/var/opt/hmi/data/rw/carplaymenu/hud_box";
+const char *const kHudBox6wa = "/var/opt/hmi/data/rw/carplaymenu/hud_box_6wa";
+const char *const kHudBoxTmp = "/var/opt/hmi/data/rw/carplaymenu/hud_box.menu.tmp";
+bool hudSizeText(const char *a, const char *b) {
+  while (*a && *a == *b) {
+    a++;
+    b++;
+  }
+  return !*a && !*b;
+}
+int hudSizeLevel() {
+  int fd = open(kHudBox, 0);
+  if (fd < 0) {
+    if (CPM_ERRNO != 2)
+      return -1;
+    fd = open(kHudBox6wa, 0);
+    if (fd >= 0)
+      return close(fd) == 0 ? 2 : -1;
+    return CPM_ERRNO == 2 ? 0 : -1;  // only absence of both overrides means automatic sizing
+  }
+  char box[64];
+  long n = read(fd, box, sizeof box - 1);
+  int closed = close(fd);
+  if (n <= 0 || n >= (long)sizeof box - 1 || closed != 0)
+    return -1;
+  box[n] = 0;
+  while (n && (box[n - 1] == '\n' || box[n - 1] == '\r' || box[n - 1] == ' ' || box[n - 1] == '\t'))
+    box[--n] = 0;
+  const char *p = box;
+  while (*p == ' ' || *p == '\t')
+    p++;
+  if (hudSizeText(p, "36 16 89 69"))
+    return 1;
+  if (hudSizeText(p, "6wa") || hudSizeText(p, "6WA"))
+    return 2;
+  return -1;  // a custom box has no matching preset
+}
+bool removeHudBox(const char *path) {
+  return unlink(path) == 0 || CPM_ERRNO == 2;
+}
+bool writeHudBox(const char *value) {
+  unsigned n = 0;
+  while (value[n])
+    n++;
+  int fd = open(kHudBoxTmp, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+  if (fd < 0)
+    return false;
+  long written = write(fd, value, n);
+  int closed = close(fd);
+  if (written != (long)n || closed != 0 || rename(kHudBoxTmp, kHudBox) != 0) {
+    unlink(kHudBoxTmp);
+    return false;
+  }
+  return true;
+}
 // "Car and HUD type" (1.4.0; in the main menu since 1.4.2): radio buttons for hud_car, which hud.h reads when it starts (readCar). The words and
 // what each sets are in hud.h; Automatic keeps the detection.
 struct CarType {
@@ -1925,6 +1998,32 @@ bool setColour(int k) {
   logLine(b);
   return true;
 }
+bool setHudSize(int k) {
+  if (k < 0 || k >= 3)
+    return false;
+  mkdir(kCfgDir, 0777);
+  bool ok = (k == 0 ? removeHudBox(kHudBox) : writeHudBox(kHudSizes[k].box)) && removeHudBox(kHudBox6wa);
+  int actual = hudSizeLevel();
+  for (int j = 0; j < 3; j++)
+    g_app->updateModel(kHudSizes[j].model, j == actual);
+  if (!ok || actual != k) {
+    logLine("CarPlayMenu: could not save HUD picture size; menu shows the saved setting");
+    return false;
+  }
+  char b[144];
+  snprintf(b, sizeof b, "CarPlayMenu: HUD picture size -> %s (applies after restart)", kHudSizes[k].label);
+  logLine(b);
+  return true;
+}
+bool onHudSizeAuto(void *, const bmw::Parcel &) {
+  return setHudSize(0);
+}
+bool onHudSizeCompact(void *, const bmw::Parcel &) {
+  return setHudSize(1);
+}
+bool onHudSizeLarge(void *, const bmw::Parcel &) {
+  return setHudSize(2);
+}
 bool onColOrange(void *, const bmw::Parcel &) {
   return setColour(0);
 }
@@ -2090,6 +2189,13 @@ bool appOnInit(bmw::PluginApp *self) {
     d.stub = cols[k];
     self->addHandler(kColours[k].action, d);
   }
+  static const Stub sizes[3] = { onHudSizeAuto, onHudSizeCompact, onHudSizeLarge };
+  for (int k = 0; k < 3; k++) {
+    bmw::ActionDelegate d;
+    d.object = self;
+    d.stub = sizes[k];
+    self->addHandler(kHudSizes[k].action, d);
+  }
   static const Stub cars[kCarN] = { onCar0, onCar1, onCar2, onCar3, onCar4, onCar5 };
   for (int k = 0; k < kCarN; k++) {
     bmw::ActionDelegate d;
@@ -2119,6 +2225,9 @@ bool appOnInit(bmw::PluginApp *self) {
   int cl = colourLevel();
   for (int k = 0; k < 3; k++)
     self->updateModel(kColours[k].model, k == cl);
+  int hs = hudSizeLevel();
+  for (int k = 0; k < 3; k++)
+    self->updateModel(kHudSizes[k].model, k == hs);
   int ct = carLevel();
   for (int k = 0; k < kCarN; k++)
     self->updateModel(kCars[k].model, k == ct);

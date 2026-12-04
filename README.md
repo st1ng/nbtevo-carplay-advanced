@@ -97,6 +97,19 @@ manual settings. The files `hud_box`, `hud_hide`, `hud_inst` and
 `hud_text_handles` (AGENTS.md) remain overrides for clusters whose set-up or size cannot be read, or for additional surfaces to hide;
 `sh carplay-advanced.sh hud-probe` shows what the cluster has.
 
+**HUD effects → HUD picture size** offers **Auto**, **Compact HUD (126 x 77)** and **Large HUD (199 x 129)** for MOST rendering.
+Compact fixes the arrow box at 53 x 53; Large keeps the original 100 x 100 box. Auto removes the old manual size overrides and
+measures the actual buffer. Existing custom boxes are preserved until a preset is selected and have no preset tick. Apply a change
+with **Restart to apply** in a full install; in HUD-only mode reconnect CarPlay. This changes the picture box, not the cluster's
+handle layout, factory bar visibility or the Ethernet KOMBI graphics.
+The presets apply to 6WA-style picture buffers; genuine 6WB perspective planes keep their own geometry.
+
+Automatic measurement makes up to five non-blocking attempts and accepts usable late replies. A new MOST registration/terminal
+identity starts a new series; after an exhausted startup, a new route or return from another renderer permits another bounded
+series. Foreign getters do not acquire the HUD or select a cluster layout. Foreign drawing is filtered to rendered terminals; CarPlay preserves the upstream burst/short-warning priority policy and
+rechecks it under the send lock before further drawing or clearing. These recovery changes and menu presets have
+host regression coverage; their physical acceptance is pending.
+
 A turn-by-turn-only install (`--hud`) starts long after the BMW navigation's set-up, so there the plugin works out the rest itself:
 
 - **6WA or 6WB**: a 6WB is found from its 221 x 158 picture plane (also when the 6WA's picture answers too, as on a BMW F10), from a

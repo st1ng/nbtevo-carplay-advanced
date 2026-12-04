@@ -531,12 +531,11 @@ double buffers. The HUD shows what the cluster's guidance shows. `hud.h` does th
   - A new distance updates only the texts (and the HUD effects' level, below).
   - Route state 3/4 (Loading / Locating) keeps the last picture.
   - No active route clears to the state the BMW navigation leaves at the end of a route.
-- **The BMW navigation wins**: another client's drawing calls on 82/00 (not an echo of ours: our calls come back with the head
-  unit's address 0x2000, so the last 256 are hashed, 32 until 1.3.2) mean the BMW navigation is guiding. Since 1.3.2 (`navSeen`)
-  only a burst starts that: 4 picture calls (21D, 21E, 20E, 220, C05, C09) within 3 s, as nbt-android-auto's car-verified 6WB
-  sender counts ("single stray results made v2 yield wrongly"); while it waits, any drawing call of another client keeps the wait
-  5 s more. Before, one call of any kind (a text, a visibility, the position marker C06) started it. The first 8 such calls are
-  logged with what they did, and every wait and its end ("waits" / "draws again"), without debug_log too.
+- **Other drawing wins**: known mutations addressed to a rendered terminal (including a configured mirror) feed the upstream
+  four-picture-call navigation burst and short-warning cover policy. Getters, replies and other terminals do not. Echo keys include destination, instance and registration epoch as
+  well as function/payload/time. Every outgoing mutation checks priority again, so a callback in the middle of a picture/clear
+  stops subsequent commands. Updating handles or accepting a size may invalidate the local cache without erasing the new owner's
+  buffers. Identical same-target traffic can still be indistinguishable from our echo; no exclusive native ownership is claimed.
 - **Set-up** (`initTerminal`, `takeLearnt`, `measureBox`; `src/hudhandles.h`), from the cluster firmware and the navigation's own
   set-up (MINIHU `docs/HUD_TERMINAL_REFERENCES.md` "The whole picture", `docs/CLUSTER_FIRMWARE.md`):
   - **Handles are the cluster's.** At its start the BMW navigation creates its instances by name (200 `CreateInstance`, answer
@@ -550,8 +549,14 @@ double buffers. The HUD shows what the cluster's guidance shows. `hud.h` does th
     Why: the F25 X3 refuses texts on 2/3/4 and takes them on 0x0c/0x12/0x0f (issue #9), its buffer 5 is 0 x 0.
   - **The frame's bar** (known from the set-up only) is hidden with every picture: we never set its value (an F30 6WB showed it
     over the speed, PR #13).
-  - **Picture size** (`measureBox`, at start and after the handles changed, not while the navigation guides): `ImageGetSize` on
-    picture A in the F54 form `[h]` and the 6WB form `[h][01]` (one is refused), 2 s. `fitBox` (ghackt's rule): 170 x 120 or more
+  - **Picture size** (`measureBox`, not while another renderer guides): `ImageGetSize` on picture A in the F54 form `[h]` and the
+    6WB form `[h][01]`, five non-blocking 2 s windows, separated by 1/2/5/10 s. Usable late replies remain accepted after exhaustion.
+    Source/destination/instance/handle and exact reply shape must match; one-byte native errors carry no request identity and do
+    not end a window. DSI re-registration and disappearance/return at the same numerical terminal address invalidate the request
+    epoch. After an exhausted startup, a new route or return from foreign guidance allows another bounded series; steady guidance
+    does not continuously poll. A late reply with the exact same identity has no wire transaction ID to distinguish its old series.
+    Replies only enter an atomic mailbox in the DSI callback; fitting and invalidating both blink buffers happen on the worker.
+    `fitBox` (ghackt's rule): 170 x 120 or more
     = the 6WA box; smaller = a square of 25/36 of the shorter side (<= 100), centred across, two thirds down (120 x 72 -> (35,15)-(85,65),
     the MINI box, drawn by halving as before; 126 x 77 -> (36,16)-(89,69)); 0 x 0 (not an instance yet) or no answer: no change.
     Other boxes are mapped linearly (`hudshapes.h` `toBox`, division by the constant 100). Not on the 6WB plane, not with a switch.
@@ -704,6 +709,12 @@ double buffers. The HUD shows what the cluster's guidance shows. `hud.h` does th
   Switches: `hud_box_6wa` keeps the 6WA box; `hud_box` "mini" / "6wa" / "<x> <y> <size>" (ghackt) / "<x0> <y0> <x1> <y1>" (PR #13,
   FreZZZeR: "35 15 85 65" verified on an F30 6WB, 126 x 77 buffer); `hud_hide` "<handle> ..." (PR #13: "21 22" hid that 6WB's own
   bar) makes handles invisible with every picture; `hud_mono` draws everything in the route colour.
+- **Menu picture size** (`HUD effects > HUD picture size`, actions164–166, bool models167–169): Auto removes `hud_box` and legacy
+  `hud_box_6wa`; Compact writes `36 16 89 69` (53 x 53 for a126 x77 buffer); Large writes `6wa` (original100 x100 box). These are
+  6WA-style picture geometry presets, not `hud_layout`/`hud_inst`/handle/bar settings; genuine 6WB planes retain their perspective
+  mapping and the cached 6WA box survives a layout correction. Unknown custom boxes get no preset tick. Atomic temp
+  replacement preserves the former box on a failed write; after any error models reflect the saved value. Full-menu changes need
+  Restart to apply; the HUD-only sender reads them on its next CarPlay session. The menu never sends MOST traffic or changes coding.
 - **Pictures** (`hudshapes.h`): Mapbox's maneuver drawings (`hudglyphs.h`, generated by `tools/hud_glyphs.py` from
   mapbox-navigation-ios v0.40.0 `ManeuversStyleKit.swift`), turned into filled convex pieces, for all 54 iAP2 maneuver types.
   Regenerating, previewing and changing them: the `hud-glyphs` skill. The pieces of one tone that share an edge are joined back into
@@ -961,7 +972,7 @@ display layer does; it is now fitted to the HUD's width, `fitRoad` below).
     (variant 0x9c71), and a menu plugin is instantiated only with A4A / A4A_REMOTE_APPS / REMOTE_HMI / TOUCH_COMMAND coded
     (`CSpecialAppsHelper`). HUD-only builds the mm-ipod wrapper itself (a copy of the original mm-ipod + the librghook preload, with the
     `hud_guidance` switch), and installs the **HUD-only menu**: `cpm.cpp` built with `CPM_HUD_ONLY` (`libCarPlayMenu-hud.so`) and
-    `CarPlayMenu-hud.xml` (build.sh cuts it from `CarPlayMenu.xml`: states 20 with the HUD row and HUD effects, 81, 93), staged as
+    `CarPlayMenu-hud.xml` (build.sh cuts it from `CarPlayMenu.xml`: states 20 with the HUD row and HUD effects, 81, 93, 121, 161, 41, 44, 50), staged as
     `libCarPlayMenu.so` / `CarPlayMenu.xml`, plus the marker `hud_only`. That menu patches nothing and hooks nothing; its toggles
     write the switch files (and link or unlink the mm-ipod wrapper for "CarPlay directions in HUD"), read by mm-ipod at the next
     CarPlay connection. `boot.sh` skips the bootloop guard when `hud_only` is there (an uncoded car never starts the menu, which would
@@ -1123,6 +1134,10 @@ as an argument (macOS's sh brace-expands it inside `-c`).
 | `test_hud_shapes.py` | every maneuver picture: convex pieces inside the box, roundabout details, mirroring, lanes; with `MAPBOX_STYLEKIT` set, that `hudglyphs.h` is what the generator makes |
 | `test_hud_handles.py` | `hudhandles.h`: the F54's own set-up gives 1..6 and bar 0x16, another numbering its own, frames 11-13, the kept file's text |
 | `test_hud_init.py` | `hud.h` built for the Mac with the DSI stream stubbed: handles learnt per terminal and drawn on, copies to 82/02 with its handles, the bar hidden, `hud_hide` and C04 on one terminal only, the box fitted to `ImageGetSize` answers, the comma and typographic characters in texts, day / night and `hud_colour_day` |
+| `test_hud_size_recovery.py` | bounded retries, late replies, real anonymous native errors, exact request identity, manual boxes and both blink buffers |
+| `test_hud_handover.py` | one continuous real worker: foreign getters/targets, yield/resume, mid-batch ownership change, learned-map cleanup, registration epochs and route/handback recovery |
+| `test_hud_send_guards.py` | ownership changes while waiting for the send lock, unsent/failed-send echo records, late positive layout corrections and unchanged 6WB wire geometry |
+| `test_hud_profile_menu.py` | actual menu setting functions: preset persistence/precedence, atomic replacement and failure readback, unchanged unrelated HUD settings, actions/models/texts |
 | `test_hud_6wb_path.py` | 1.3.2 on a fake 6WB cluster: the size question with transmission 4 finds it; unanswered = a guess asked again; refused 6WA handles switch to 6WB; the plane shown with SetVisibility; a burst of 4 picture calls in 3 s is the BMW navigation, single calls now and then never are; our own calls coming back with 0x2000 are recognised over more than 32 calls; 1.5.2 (#54): filled polygons only and line width 0, outlines with `hud_outline` |
 | `test_hud_brand_6wb.py` | on `test_hud_init.py`'s harness, what 1.2.11 / 1.2.12 added: the picture box by `HMI_BRAND` (02 MINI, others the 6WA box, unset or odd values the layout), `hud_text_handles` on a 6WB (6WA handles ignored, its own taken; the F25 set still taken on a 6WA), the 6WB picture through `toWide` |
 | `test_rghook_lanes.py` | `rghook.c` lane decoding into the routeguidance file; lane sets and maneuvers kept by index on a long route, the store full |
