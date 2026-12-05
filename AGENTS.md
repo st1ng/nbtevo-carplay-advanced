@@ -215,6 +215,7 @@ boot.sh (from /bin/start_screen.sh): path-manager links for the layout, carplay.
 | `ID5_1807-490-1809H Build 29` (NBTevo_ID5_1807_Release, BMW F11 retrofit; 1.3.7) | 0x43ef54 | 0x1fd9fe4 | 0x1fd9f44 | +4..+8 / +0x14 / +0x18 |
 | `ID5_1811-490-1827D Build 34` (NBTevo_ID5_1811_Release, BMW F32; PR #16) | 0x442c24 | 0x1fec17c | 0x1fec0dc | +4..+8 / +0x14 / +0x18 |
 | `ID5_1803-510-1749I Build 66` (006_016_002, NBTevo_N18032I, BMW F30; issue #22) | 0x43c084 | 0x1fd081c | 0x1fd077c | +4..+8 / +0x14 / +0x18 |
+| `ID5_1703-490-1650HA Build 79` (NBTevo_K17052I, BMW F22; issue #40) | 0x8e3008 | 0x1f9fc1c | 0x1f9fb7c | +8..+0xc / +0x18 / +0x1c |
 
   1703 was mapped from 006 by matching functions instruction by instruction: `handleTouchInput` and `handleControllerInput` are the
   same code, and its `CTouchData` has a reference count at +4. The proxy offsets are the same (`*(activity + 0xb0) + 0x4e60` for the
@@ -366,6 +367,17 @@ plus its own `[TouchScreen]` and a 4096 x 4096 `[TouchPadInput]` (the plugin's t
   the slot width the constant `screenW` and moves the panel to x 2000 (as on the MINI) -> `carplaymenu/Spec_State_Merged-common.pbw`,
   linked over both spellings of the common path (n - 14 bytes; checked against the package's file). The other brand's links and copy
   are removed whenever fullscreen is applied.
+- **1703 Build 79** (`ID5_1703-490-1650HA`, NBTevo_K17052I, BMW F22, issue #40): the common layout (214,838 bytes, sha256 `f71d18d4...`)
+  names everything by index, as 1607's, and has no `IsCarPlayFullscreen`, but its CarPlay state has 1703 Build 139's shape: the slot is
+  `vec3(ref smallScreenW, ref defaultD, ref eParam_WidgetHeight)` (indices 23606, 21653, 4272) and the panel sits at `vec3(ref
+  smallScreenW, 0.0, ref contentPreviewMB)` (21540). The state is 26192 (A4A's 819 slot is 26188, +4 as on 1607; 54 at 26221, +33).
+  `check` printed it as "no LT_State_CarPlay"; now "CarPlay state by index (1703 Build 79 format)". `pbw::patchCommonRef` (`pbwBmw 4`)
+  finds the state by shape, not by header: exactly one slot `vec3(ref W [constant], ref [constant], ref [own])` in the file and, in its
+  state, exactly one position `vec3(ref W, literal 0, ref)`; W becomes the literal 1440.0 in the slot and 2000.0 in the panel (+2 bytes,
+  `1736eb5a...` in the car). A named layout cannot match (string references); a scanned build (`pbwBmw 2`) gets it when
+  `patchCommon1703` does not match. Tested in the car: full-width CarPlay with the split screen off; iDrive's split screen, when open,
+  is drawn over CarPlay (its picture size is fixed per connection), and its thin tab stays at the right edge. The carplay.ini template has
+  `[Screen]` 900 / 800 / 750 / 711; the working copy (Connectivity's) only 800, widened to 1280.
 - **1607**: no `LT_State_CarPlay` either — this build names things by index. The CarPlay state is the one whose header is 21238; its
   slot is vec3(900.0, defaultD, eParam_WidgetHeight) and the panel sits at x `smallScreenW` (19001). `pbw::patchCommon1607` writes
   1440.0 over the slot and replaces the panel's reference with the literal 2000 (+1 byte). `rewrite()` replaces only length-delimited
@@ -1008,6 +1020,7 @@ display layer does; it is now fitted to the HUD's width, `fitRoad` below).
 | NBTevo_ID5_1607_Release | `ID5_1607-490-1610T Build 153` (BMW F20, issue #8) | tilts, touchpad, zoom, HUD; full screen on its BMW common layout (900 -> 1440, panel off screen; tested in the car); mapped by hand (`scan none`); hashes and its own `libconn_carplay.so` (`bbdbae7d...`) and mm-ipod (`5dd2351b...`) from the contributor (ghackt); not tried in a car |
 | NBTevo_ID5_1811_Release | `ID5_1811-490-1827D Build 34` (BMW F32, PR #16) | all options; mapped by hand from the car's file (`scan none`); HUD and tilts tried in the car |
 | NBTevo_ID5_1803_Release | `ID5_1803-510-1749I Build 66` (006_016_002, BMW F30, issue #22) | all options; the car's own scan, with which the full install ran there |
+| NBTevo_ID5_1703_Release | `ID5_1703-490-1650HA Build 79` (NBTevo_K17052I, BMW F22, issue #40) | all options; the car's own scan (`745426de...`), with which the full install ran there; full screen by `pbw::patchCommonRef` (pbwBmw 4) |
 | NBTevo_ID5_1903_Release | `ID5_1903-490-1837J Build 41` (head unit `NBTevo_Q18491I`; BMW F25 X3 issue #9, BMW F36 issue #10) | 1.2.11: all options; hooks and tilts from the scan, the flag code (`kFsCode1903`) and the layout check (`hasFullscreenNamed`) by hand from the car's files; `libconn_carplay.so` and mm-ipod as 006 / 1703; not tried in a car in full mode |
 | NBTevo_ID5_1807_Release | `ID5_1807-490-1809H Build 29` (BMW F11 NBT Evo retrofit, 6WB with HUD; ghackt/Carplay-advanced-installer issue #2) | 1.3.7: all options; 006_017_006's code moved by 0x2f28, everything (hooks, tilts with "pressed" in r7, the seven flag words) found by the scan and checked by hand against the car's HmiMain3D (`5e74cde5...`; `CPA_HMI_1807` tests); its `libconn_carplay.so` hash was not reported, so its `supported_table` entry has no such row (matched by HmiMain3D alone); layouts and carplay.ini not seen (`pbw 1, pbwBmw 1, ini 1` as 006); not tried in a car in full mode 1.3.10: ghackt's phone app keeps its own hash list and chose HUD-only (st1ng issue #25); the HUD-only install now logs that the build is supported and the full command. 1.3.8's HUD fixes confirmed there (cluster and windscreen HUD show the directions) |
 

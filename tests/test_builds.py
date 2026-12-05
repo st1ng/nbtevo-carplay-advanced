@@ -18,7 +18,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 CPM = (ROOT / 'src' / 'cpm.cpp').read_text()
-TILTS = {name: json.loads((ROOT / 'src' / ('tilt_%s.json' % name)).read_text())['words'] for name in ('006', '1703', '1607', '1903', '1807', '1811', '1803i')}
+TILTS = {name: json.loads((ROOT / 'src' / ('tilt_%s.json' % name)).read_text())['words'] for name in ('006', '1703', '1607', '1903', '1807', '1811', '1803i',
+                                                                                                       '1703b79')}
 
 
 def kbuilds():
@@ -89,7 +90,7 @@ class TiltTables(unittest.TestCase):
         b = kbuilds()
         self.assertEqual(set(b), {'ID5_1803-510-1749MA Build 71', 'ID5_1703-490-1650ZD Build 139', 'ID5_1607-490-1610T Build 153',
                                   'ID5_1903-490-1837J Build 41', 'ID5_1807-490-1809H Build 29', 'ID5_1811-490-1827D Build 34',
-                                  'ID5_1803-510-1749I Build 66'})
+                                  'ID5_1803-510-1749I Build 66', 'ID5_1703-490-1650HA Build 79'})
         e = b['ID5_1607-490-1610T Build 153']
         self.assertEqual(e[:9], [0x8b4d24, 0x1ec2a24, 0x4d64, 0x1ec2984, 0x51b4, 8, 0xc, 0x18, 0x1c])
         self.assertEqual(e[9], 'kTilt1607')
@@ -143,6 +144,33 @@ class TiltTables(unittest.TestCase):
         fs = re.findall(r'\{ (0x[0-9a-f]+), (0x[0-9a-f]+), (0x[0-9a-f]+) \}', fs[:fs.index('};')])
         self.assertEqual([a for a, _, _ in fs], ['0x43bc38', '0x43bc54', '0x43ca44', '0x43d248', '0x43e528', '0x43e9cc', '0x43c118'])
         self.assertEqual([o for _, o, _ in fs], ['0xe5d00108'] * 2 + ['0xe5d43108'] * 4 + ['0xe12fff33'])
+
+    def test_kbuilds_1703b79(self):
+        # issue #40 (BMW F22, NBTevo_K17052I): the installer's scan of the car's own HmiMain3D (sha256 a9bc4109...), with which the full
+        # install ran in the car; 1703 Build 139's code ("pressed" in r8, CTouchData list +8/+0xc) at its own addresses, no flag code
+        e = kbuilds()['ID5_1703-490-1650HA Build 79']
+        self.assertEqual(e[:9], [0x8e3008, 0x1f9fc1c, 0x4e60, 0x1f9fb7c, 0x52b0, 8, 0xc, 0x18, 0x1c])
+        self.assertEqual(e[9:], ['kTilt1703b79', 0, 0, 4, 1])      # no MINI layout; common layout by patchCommonRef; widened ini
+        self.assertEqual((TILTS['1703b79'][10]['new'], TILTS['1703b79'][12]['new']), ('978d810c', '01a05008'))
+        self.assertEqual(e[1] - e[3], 0xa0)                         # the controller and playback sends, as in every build
+        e7 = kbuilds()['ID5_1703-490-1650ZD Build 139']
+        self.assertEqual(e[5:9], e7[5:9])                           # Build 139's CTouchData
+
+    def test_installer_lists_1703b79(self):
+        s = (ROOT / 'carplay-advanced.sh').read_text()
+        table = s[s.index('supported_table() {'):]
+        table = table[:table.index('\nEOF')]
+        rows = {tuple(l.split()[:2]): l.split()[2] for l in table.splitlines() if l.startswith('ID5_1703-490-1650HA')}
+        self.assertEqual(rows[('ID5_1703-490-1650HA_Build_79', 'HmiMain3D')],
+                         'a9bc4109d0dee3b3b3217fefa605e6e1f62f96068fd5288760f26dbf733e32c7')
+        self.assertEqual(rows[('ID5_1703-490-1650HA_Build_79', 'libconn_carplay.so')],
+                         'a8a625c4b060ff09d554e5b35cbce0b7df7646dbb4e06ff7aedf9213df9e73f4')
+        self.assertEqual(rows[('ID5_1703-490-1650HA_Build_79', 'scan')],
+                         '745426de0ffcd20a01b7e566e3fbd0d1d85872fe3faadcd64b1ffde844476528')
+        self.assertNotIn(('ID5_1703-490-1650HA_Build_79', 'fullscreen'), rows)
+        mm = s[s.index('mmipod_table() {'):]
+        self.assertIn('3038ee8ba1a5f3bd0fd66639a3c2b475ecb5dbdaae10b1418357590c23a3b374  ID5_1703-490-1650HA_Build_79',
+                      mm[:mm.index('\nEOF')])
 
     def test_installer_lists_1811_and_1803i(self):
         s = (ROOT / 'carplay-advanced.sh').read_text()

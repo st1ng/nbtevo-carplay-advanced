@@ -138,6 +138,7 @@ Car-tested configurations:
 | Model | HMI build | Verified |
 |---|---|---|
 | MINI F54, 8.8" | `ID5_1703-490-1650ZD Build 139` | Full-screen CarPlay, iDrive controls, MOST HUD guidance and effects, lanes |
+| BMW F22, 8.8" (6WA, no HUD) | `ID5_1703-490-1650HA Build 79` | Full install with scanned HMI addresses: full-screen CarPlay (the index-named common layout, `pbw::patchCommonRef`), knob tilts, touchpad; MOST turn-by-turn on the 6WA without a HUD (issue #40) |
 | BMW F30 | `ID5_1803-510-1749I Build 66` | v1.3.0 full install with scanned HMI addresses: full-screen CarPlay, knob tilts, rotation and touchpad; MOST HUD guidance and day/night effects; automatic fitting to a 126×77 buffer, visually verified without `hud_box` / `hud_hide` |
 
 Since 1.5.0 Build 66 is in the built-in table below, with exactly the addresses that scan found.
@@ -151,6 +152,7 @@ hashes:
 | 006_017_006 | ID5_1803-510-1749MA Build 71 | not tried in a car yet |
 | NBTevo_ID5_1607_Release | ID5_1607-490-1610T Build 153 (BMW F20) | mapped by a contributor from a car's HMI; full-screen CarPlay on the BMW common layout (the 900 px slot widened to the 1440 design screen, side panel moved off), **tested in a car**; the MINI layout of that build has no CarPlay state to widen |
 | NBTevo_ID5_1811_Release | ID5_1811-490-1827D Build 34 (BMW F32) | mapped by a contributor from a car's HMI; HUD directions and knob tilts **tested in a car**, Full-screen CarPlay not tried yet |
+| NBTevo_ID5_1703_Release | ID5_1703-490-1650HA Build 79 (BMW F22, NBTevo_K17052I) | the installer's scan of a car's HMI, with which the full install ran in that car (full screen with split screen off, knob tilts, touchpad, HUD directions on the 6WA) |
 | NBTevo_ID5_1803_Release | ID5_1803-510-1749I Build 66 (BMW F30) | the installer's scan of a car's HMI, with which the full install ran in that car (above) |
 | NBTevo_ID5_1903_Release | ID5_1903-490-1837J Build 41 (BMW F25, F36) | mapped from a car's HMI (HmiMain3D `027cf939...`); full mode not tried in a car yet. Another HmiMain3D of the same build name exists (`233ac909...`, issue #27): it goes through the scan |
 | NBTevo_ID5_1807_Release | ID5_1807-490-1809H Build 29 (BMW F10/F11 retrofit) | mapped from a car's HMI (006_017_006's code moved); full mode not tried in a car yet |

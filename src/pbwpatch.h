@@ -335,4 +335,88 @@ inline u32 patchCommon1607(const u8 *b, u32 n, u8 *out) {
   return m;
 }
 
+// HMI ID5_1703-490-1650HA Build 79 (BMW F22, head unit NBTevo_K17052I, issue #40): the common layout names everything by index, as
+// 1607, but its CarPlay state has 1703 Build 139's shape: the slot is vec3(smallScreenW, defaultD, eParam_WidgetHeight) with the width a
+// reference (no literal 900, no IsCarPlayFullscreen), and the side panel's position is vec3(smallScreenW, 0, contentPreviewMB). The
+// indices differ from build to build, so the state is found by that shape, not by its header: exactly one slot in the whole file is a
+// vec3(ref W [constant], ref [constant], ref [own]), and the state that holds it has exactly one position vec3(ref W, literal 0, ref).
+// In Build 79 that is the state 26192 (W = 23606); the A4A state with the literal 819 slot is 26188 (21234 / 21238 on 1607). As on 1607
+// the slot's width becomes the literal 1440.0 (the design screenW) and the panel's x the literal 2000.0 (off the screen); a layout
+// already changed has a literal there and is refused. Named layouts (1703 Build 139) never match: their references are strings.
+// clang-format off
+static const u8 kVec3[] = { 0x08,0x15,0x10,0x02,0x10,0x02,0x10,0x02 };            // vec3(float, float, float)
+static const u8 kLit1440[] = { 0x12,0x09,0x0a,0x07,0x2a,0x05,0x1d, 0x00,0x00,0xb4,0x44 };   // literal 1440.0f
+static const u8 kLitZero[] = { 0x1a,0x0b,0x12,0x09,0x0a,0x07,0x2a,0x05,0x1d, 0x00,0x00,0x00,0x00 };  // operand: literal 0
+// clang-format on
+// The operand at b[p] (field 3: 1a <len> 0a <len> 08 <index> 12 02 20 <kind>) as a reference by index: its index, kind and the value
+// range [vs, vs + vl) inside the operand; next is the byte after it. False for any other operand (a literal, a string name, an expression).
+inline bool refOperand(const u8 *b, u32 e, u32 p, u32 &idx, u32 &kind, u32 &vs, u32 &vl, u32 &next) {
+  u32 i = p, tag, len;
+  if (i >= e || !varint(b, e, i, tag) || tag != 0x1a || !varint(b, e, i, len) || len > e - i)
+    return false;
+  u32 ve = i + len, j = i, t, il;
+  if (!varint(b, ve, j, t) || t != 0x0a || !varint(b, ve, j, il) || il > ve - j)
+    return false;
+  u32 ie = j + il;
+  if (!varint(b, ie, j, t) || t != 0x08 || !varint(b, ie, j, idx) || j != ie)
+    return false;
+  if (ie + 4 != ve || b[ie] != 0x12 || b[ie + 1] != 0x02 || b[ie + 2] != 0x20)
+    return false;
+  kind = b[ie + 3];
+  vs = i;
+  vl = len;
+  next = ve;
+  return true;
+}
+inline bool sameBytes(const u8 *a, const u8 *b, u32 n) {
+  for (u32 k = 0; k < n; k++)
+    if (a[k] != b[k])
+      return false;
+  return true;
+}
+// out needs n + 64 bytes. Returns the new size (n + 2 in Build 79), 0 if it is not the expected layout (or already changed).
+inline u32 patchCommonRef(const u8 *b, u32 n, u8 *out) {
+  u32 slots = 0, ss = 0, se = 0, w = 0, wvs = 0, wvl = 0;
+  for (u32 i = 0; i < n;) {  // the file: a list of field-1 messages (the states)
+    u32 tag, len;
+    if (!varint(b, n, i, tag) || tag != 0x0a || !varint(b, n, i, len) || len > n - i)
+      return 0;
+    u32 s = i, e = i + len;
+    i = e;
+    for (u32 p = s; p + sizeof kVec3 <= e; p++) {
+      if (!sameBytes(b + p, kVec3, sizeof kVec3))
+        continue;
+      u32 q = p + sizeof kVec3, i0, k0, v0, l0, i1, k1, v1, l1, i2, k2, v2, l2;
+      if (refOperand(b, e, q, i0, k0, v0, l0, q) && k0 == 4 && refOperand(b, e, q, i1, k1, v1, l1, q) && k1 == 4 &&
+          refOperand(b, e, q, i2, k2, v2, l2, q) && k2 == 1) {
+        slots++;
+        ss = s;
+        se = e;
+        w = i0;
+        wvs = v0;
+        wvl = l0;
+      }
+    }
+  }
+  if (slots != 1)
+    return 0;
+  u32 panels = 0, pvs = 0, pvl = 0;
+  for (u32 p = ss; p + sizeof kVec3 <= se; p++) {
+    if (!sameBytes(b + p, kVec3, sizeof kVec3))
+      continue;
+    u32 q = p + sizeof kVec3, i0, k0, v0, l0, i2, k2, v2, l2;
+    if (refOperand(b, se, q, i0, k0, v0, l0, q) && i0 == w && k0 == 4 && q + sizeof kLitZero <= se &&
+        sameBytes(b + q, kLitZero, sizeof kLitZero) && refOperand(b, se, q + sizeof kLitZero, i2, k2, v2, l2, q)) {
+      panels++;
+      pvs = v0;
+      pvl = l0;
+    }
+  }
+  if (panels != 1)
+    return 0;
+  Rep r[2] = { { wvs, wvl, kLit1440, sizeof kLit1440 }, { pvs, pvl, kPanelNew1703, sizeof kPanelNew1703 } };
+  u32 m = rewrite(b, n, 0, r, 2, out);
+  return m == n - wvl + sizeof kLit1440 - pvl + sizeof kPanelNew1703 ? m : 0;
+}
+
 }  // namespace pbw
