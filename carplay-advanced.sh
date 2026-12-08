@@ -142,6 +142,9 @@ ID5_1807-490-1809H_Build_29      scan                634094fde1454b131cf1bfabc8c
 ID5_1803-510-1749I_Build_66      HmiMain3D           084d0d3236d69bcfbacb2cb73827e2e88c7559e1eca5c1c03ab952805f2b0748
 ID5_1803-510-1749I_Build_66      libconn_carplay.so  062a20f49fc4f4bab1a7e3b9a5910d12ba8e6b70895a434291c20d83ee0a5f85
 ID5_1803-510-1749I_Build_66      scan                2d92128726493e04bfa883ccf0c32ea732853d6126ef2ac2f2b9a1e581d61a09
+ID5_1703-490-1650HA_Build_79     HmiMain3D           a9bc4109d0dee3b3b3217fefa605e6e1f62f96068fd5288760f26dbf733e32c7
+ID5_1703-490-1650HA_Build_79     libconn_carplay.so  a8a625c4b060ff09d554e5b35cbce0b7df7646dbb4e06ff7aedf9213df9e73f4
+ID5_1703-490-1650HA_Build_79     scan                745426de0ffcd20a01b7e566e3fbd0d1d85872fe3faadcd64b1ffde844476528
 EOF
 }
 # supported_as <sha256 of HmiMain3D> <sha256 of libconn_carplay.so>: prints the matching software, nothing if none
@@ -178,6 +181,7 @@ mmipod_table() {
     cat <<'EOF'
 d3f7c8973feff37d512ba92baf42d40ce8a2626fe38fdf17e7da10db320bb36f  ID5_1703-490-1650ZD_Build_139 ID5_1803-510-1749MA_Build_71 ID5_1903-490-1837J_Build_41
 5dd2351bb0d8102c0b591fe0b91403e2593a8e9786ab4bfd2b7448b0e1417b25  ID5_1607-490-1610T_Build_153
+3038ee8ba1a5f3bd0fd66639a3c2b475ecb5dbdaae10b1418357590c23a3b374  ID5_1703-490-1650HA_Build_79
 EOF
 }
 mmipod_known() {    # mmipod_known <sha256>: the builds that have this mm-ipod, or nothing
@@ -913,12 +917,25 @@ $(grep -v '^hmi ' "$WORK/build.tab")"
                 *0a0408f6a501*08151002100210021a0b12090a072a051d0000b4441a0a0a0408cd870112022004*) lf_idx=wide ;;
                 *) lf_idx=none ;;
             esac
+            # 1703-490-1650HA Build 79 names its states by index too, but its CarPlay slot is vec3(ref smallScreenW, ref defaultD,
+            # ref eParam_WidgetHeight): pbw::patchCommonRef; the plugin's copy has the literal 1440 there
+            if [ "$lf_idx" = none ]; then
+                if printf '%s' "$lf_hex" | grep -Eq '08151002100210021a0a0a0408[0-9a-f]{6}120220041a0a0a0408[0-9a-f]{6}120220041a090a0308[0-9a-f]{4}12022001'; then
+                    lf_idx=ref
+                elif printf '%s' "$lf_hex" | grep -Eq '08151002100210021a0b12090a072a051d0000b4441a0a0a0408[0-9a-f]{6}120220041a090a0308[0-9a-f]{4}12022001'; then
+                    lf_idx=refwide
+                fi
+            fi
             lf_hex=
         fi
         if [ "$lf_idx" = fixed ]; then
             row "$1 layout" "$(wc -c < "$lf" | tr -d ' ') bytes, CarPlay state by index (1607 format) with a fixed width (no IsCarPlayFullscreen)$lk" >&2
         elif [ "$lf_idx" = wide ]; then
             row "$1 layout" "$(wc -c < "$lf" | tr -d ' ') bytes, CarPlay state by index (1607 format), already full width$lk" >&2
+        elif [ "$lf_idx" = ref ]; then
+            row "$1 layout" "$(wc -c < "$lf" | tr -d ' ') bytes, CarPlay state by index (1703 Build 79 format), slot width by reference$lk" >&2
+        elif [ "$lf_idx" = refwide ]; then
+            row "$1 layout" "$(wc -c < "$lf" | tr -d ' ') bytes, CarPlay state by index (1703 Build 79 format), already full width$lk" >&2
         elif [ "$lf_idx" = none ]; then
             row "$1 layout" "$(wc -c < "$lf" | tr -d ' ') bytes, no LT_State_CarPlay (CarPlay's place comes from another layout)$lk" >&2
         elif grep IsCarPlayFullscreen "$lf" >/dev/null 2>&1; then
