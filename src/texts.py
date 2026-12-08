@@ -39,6 +39,12 @@ TEXTS = {
     7: 'Two fingers tap to back',
     16: 'Enable rotation as zoom',
     6: 'Restart to apply',
+    34: 'Show directions',
+    35: 'Always',
+    36: 'Within 100 m',
+    37: 'Within 200 m',
+    38: 'Within 500 m',
+    39: 'Within 1 km',
 }
 LANGS = ['de', 'en-UK', 'en-US', 'es-ES', 'es-US', 'fr-CA', 'fr-FR', 'it', 'nl-NL', 'pt', 'ru']
 # Chinese head units: simplified (zh-CN, zh: the files tangshijiao's build used, shown in an F35's menu) and traditional (zh-TW)
@@ -75,6 +81,12 @@ ZH_HANS = {
     7: '双指轻点返回',
     16: '启用旋转缩放',
     6: '重启以应用',
+    34: '显示导航提示',
+    35: '始终',
+    36: '100 米内',
+    37: '200 米内',
+    38: '500 米内',
+    39: '1 公里内',
 }
 ZH_HANT = {
     100000: '繁體中文',
@@ -109,6 +121,12 @@ ZH_HANT = {
     7: '雙指輕觸返回',
     16: '啟用旋轉縮放',
     6: '重新啟動以套用',
+    34: '顯示導航提示',
+    35: '始終',
+    36: '100 公尺內',
+    37: '200 公尺內',
+    38: '500 公尺內',
+    39: '1 公里內',
 }
 TRANSLATED = {'zh-CN': ZH_HANS, 'zh': ZH_HANS, 'zh-TW': ZH_HANT}
 

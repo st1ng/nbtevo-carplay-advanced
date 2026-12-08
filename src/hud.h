@@ -41,6 +41,7 @@ struct hud_timespec {
 int clock_gettime(int, struct hud_timespec *);
 }
 #include "hudhandles.h"
+#include "within.h"
 
 // the switch files (the tests point this at a folder of their own)
 #ifndef HUD_SWITCHES
@@ -643,6 +644,7 @@ bool g_concave, g_fillOn, g_blinkOn;
 bool g_outline;
 u32 g_fxCap = 300;
 u8 g_fxColour = 5;  // orange (F54), as the BMW navigation uses
+within::Gate g_within;  // menu "Show directions" (hud_show_within, within.h): drawn only this close to the maneuver
 // a switch file: present -> true; up to two numbers in it go to a and b
 bool readSwitch(const char *name, u32 *a, u32 *b) {
   char path[96];
@@ -670,6 +672,24 @@ bool readSwitch(const char *name, u32 *a, u32 *b) {
       q++;
   }
   return true;
+}
+// menu "Show directions" (switch file hud_show_within, metres; none or 0 = always): read when the HUD starts and every 5 s after
+void readWithin() {
+  char path[96];
+  snprintf(path, sizeof path, HUD_SWITCHES "%s", "hud_show_within");
+  char t[16];
+  long n = -1;
+  int fd = open(path, 0);
+  if (fd >= 0) {
+    n = read(fd, t, sizeof t);
+    close(fd);
+  }
+  if (g_within.set(n > 0 ? within::parse(t, n) : 0u) && g_log) {
+    if (g_within.metres)
+      logf1("CarPlayMenu: HUD: directions shown within %u m of the maneuver (Show directions)", g_within.metres);
+    else
+      g_log("CarPlayMenu: HUD: directions shown all the time (Show directions)");
+  }
 }
 // value of one hex digit, -1 if c is not one
 int hexv(char c) {
@@ -848,6 +868,7 @@ void chooseBox() {
   if (readNums("hud_colour_day", &day, 1) == 1 && day < 20)
     g_fxDay = (int)day;
   logf1("CarPlayMenu: HUD: test switches concave %u fill %u blink %u", g_concave, g_fillOn, g_blinkOn);
+  readWithin();
   if (g_outline && g_log)
     g_log("CarPlayMenu: HUD: 6WB polygons with outlines (switch hud_outline)");
   if (g_fillOn || g_blinkOn)
@@ -1756,6 +1777,18 @@ void drawClear() {  // the state the BMW navigation leaves the terminal in at th
   g_level = ~0u;
 }
 
+// menu "Show directions" (within.h): false while the maneuver is not near enough yet, and what was shown is cleared
+bool withinStep(const Guide &g) {
+  if (g_within.show(g.index, g.dist))
+    return true;
+  if (g_shown) {
+    drawClear();
+    if (verbose())
+      logf1("CarPlayMenu: HUD: hidden, maneuver %u is %u m away (shown within %u m)", g.index, g.dist, g_within.metres);
+  }
+  return false;
+}
+
 // Test channel: /dev/shmem/carplaymenu-hudcmd, one HUDTerminal call per line, "fkt hexbytes" (e.g. "21d 0005000003040070007800800078"),
 // a line "@2" sends the following calls to HUDTerminal 82/02 ("@0" back to 82/00; no copies to the other terminal here),
 // run once and the file deleted; to try a cluster's layout without rebuilding the plugin. Lines starting with # are skipped. Each
@@ -2355,7 +2388,8 @@ void *worker(void *) {
       g_level = ~0u;
       g_blinking = false;
     }
-    if (++dbgTick % 10 == 1) {  // about every 5 s: the menu's "HUD debug log"
+    if (++dbgTick % 10 == 1) {  // about every 5 s: the menu's "HUD debug log" and "Show directions"
+      readWithin();
       int f = open("/var/opt/hmi/data/rw/carplaymenu/hud_debug", 0);
       int on = f >= 0;
       if (f >= 0)
@@ -2422,6 +2456,8 @@ void *worker(void *) {
       }
       continue;
     }
+    if (!withinStep(g))
+      continue;
     char dn[9], du[8];
     splitDist(g, dn, du);
     int jsum = (int)g.jtype * 7919 + (int)g.nang;

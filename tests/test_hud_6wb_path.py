@@ -155,6 +155,15 @@ int main() {
       printf("NAV %d\n", g_navMs && nowMs() - g_navMs < 5000);
     } else if (!strcmp(cmd, "nav")) printf("NAV %d\n", g_navMs && nowMs() - g_navMs < 5000);
     else if (!strcmp(cmd, "shown")) g_shown = a != 0;
+    else if (!strcmp(cmd, "readwithin")) { readWithin(); printf("WITHIN %u\n", g_within.metres); }
+    else if (!strcmp(cmd, "within")) {  // within <index> <metres>: "Show directions" on that maneuver, as the worker does
+      static Guide g; memset(&g, 0, sizeof g); g.active = true; g.type = 3;
+      sscanf(line + 7, "%u %u", &g.index, &g.dist);
+      unsigned before = g_sent;
+      bool on = withinStep(g);
+      if (on && !g_shown) drawManeuver(g, "1", "km");
+      printf("SHOW %d SHOWN %d CALLS %u\n", on, g_shown, g_sent - before);
+    }
     else if (!strcmp(cmd, "cover")) printf("COVER %d SHOWN %d\n", coverStep(nowMs()), g_shown);
     fflush(stdout);
   }
