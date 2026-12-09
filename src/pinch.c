@@ -43,6 +43,7 @@ extern int open(const char *, int, ...);
 extern long read(int, void *, unsigned long);
 extern long write(int, const void *, unsigned long);
 extern int close(int);
+extern int unlink(const char *);
 extern int snprintf(char *, unsigned long, const char *, ...);
 extern int pthread_create(int *, const void *, void *(*)(void *), void *);
 extern int usleep(unsigned);

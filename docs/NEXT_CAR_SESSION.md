@@ -9,6 +9,64 @@ test channel), `src/hudvideo.h` (header comment), `third_party/openh264/README.m
 then every other step with clusterhud as the sender, not the app's own drawing. Where a step needs something clusterhud lacks, the
 table in that section says so: such a step is listed and decided on in the car, never run on the own drawing by silent fall-back.
 
+## Results of the session of 2026-12-09 (MINI F54, HMI 1703)
+
+Notes as taken: `BACKUP/session-20261209/notes.md` (car data, not committed). Fixes made in the car and after it are on this
+branch and in clusterhud 0.2.0.
+
+**State left in the car:** this build with clusterhud as sender, `hud_video.off` (HUD video switched OFF for the screen-switch
+test, rename it back to `hud_video` to use it), `alt_screen` "408 120 2 1 2 16 1 300 10", `alt_screen_url` = URL 9 below,
+clusterhud prefs `keep`, `log` 2, `most_tx` 1, `bmp_seg` 32000, `bmp_colours` 1, `urgent_off_carplay`, `near_off_carplay`.
+
+**clusterhud's 11 items** (sent to the clusterhud session):
+
+| # | result |
+|---|---|
+| 1 start | FAIL as shipped, fixed: spawned with PATH only, the MOST back end could not load `libsys_dsi_colibry.gpp.so.8`'s dependencies (`/opt/sys/lib`); the client now passes LD_LIBRARY_PATH and the DSI variables. Sockets, signal, vsnprintf, `/dev/shmem`: fine |
+| 2 detection | PASS: mini-f5x-hud measured, buffer 120 x 72, arrow box (35,15) 50 x 50, 3 text roles |
+| 3 type 4 | refused ("answered only with errors"), fall-back to 0 kept, 96 points. Type 1 forced: guidance refresh 480 ms (type 0: 1200 ms). MOST switches are read only at service start |
+| 4 picture | PASS: same as 1.5.3 by eye |
+| 5 effects | not checked one by one (menu looks); palette index 0 = transparent (01000000) |
+| 6 factory | FAIL: no factory sign reaches the service over DSI; BMW's arrow drew over ours, then the HUD stayed blank until a service restart. The iPhone ends its own route when BMW guidance starts. HUDSelection (asked by the service) stays 7c78. The HMI process sees all HUD traffic ("HUD seen 0101>205a"): the place for factory signs |
+| 7 stop / kill | SIGTERM: PASS (1 s, pid file removed, client back in ~3 s). kill -9: new service in 2.5-3 s, guidance back; once CarPlay dropped 12 s later (cause unknown), once not |
+| 8 installer | home with `version`, `users/carplay`; `/proc/<pid>/exefile` is EMPTY (stopped by the pid file anyway); `--cluster most` brings the 1.5.3 sender back; uninstall as last user removes the home. A service with an unchanged version is not replaced (hence 0.2.0) |
+| 9 mm-ipod | OPEN: CarPlay dropped several times (after BMW guidance started, after a kill -9, and with reason 248, see below) |
+| 10 text | not reached (needs a long street name while driving) |
+| 11 bitmaps | PASS: chs_bitmap draws whole (248 x 116 and 408 x 119 extended); HUD video through the service |
+
+**C05 over MOST High (type 1):** the F54 JOINS blocks: one C05 of ~20 KB drew whole (both emulators draw only the first 2002
+bytes). 248 x 116 bands (~7 KB): 438-byte calls 17 calls / 1.8 s, 2002: 7 / 0.9 s, 3000: 6 / 0.7 s, one call: 5 / 0.7 s; the
+408 x 119 checker (~20 KB): 2002: 2.6 s, one call 1.9 s. A first picture of a claim costs 4 extra calls; later pictures (C05 + one
+call) 200-400 ms at full width whatever the colour count. Gauges: ~190-350 ms a picture, 3-5 fps (the service drops pictures that
+come while busy).
+
+**HUD video through clusterhud (sender 1):** works; full HUD 408 x 119 at -158; colours 8 -> 16 -> 32 -> 64 -> 128 -> no cut, each
+looked better at about the same time a picture; kept palette needs ~40 % (10 %: text switched green / grey every second). The
+player asks for keyframes after decode errors (OpenH264 gives nothing until the next one): errors are frequent, cause unknown.
+`maxFPS` 10 works (stream ~8-10 fps); `mapAppearanceMode` 1 / 2 changed nothing. dpi: 100 more map; 300 bigger and preferred;
+800 = 300 (the iPhone caps it). Full-width map during guidance: rule 9 kept CarPlay's near turn (HIGH) -> picture held to the
+250 box and refused; `near_off_carplay` (new) lets the map win.
+
+**Cluster URLs at 248 x 116 (parked):** `/map` never shows the card (showETA=yes adds the ETA); the root shows the card alone
+unless maneuverLayout is left / right (then map + card; lower case works); card-only URLs send nothing while the card does not
+change; `nowplaying://` ignored; `maps:/` ended in a session drop (reason 248); `nextGenHostedContent:` 18-20 map + card, 21 froze
+the HUD video. The car sat right of centre with `/map` during guidance; URL 9 (`/map?showETA=no&maneuverLayout=topAligned&showSpeedLimit=no`)
+centres it.
+
+**CarPlay drops, reason 248:** the main screen 110 set up again after the screen came back from the car (`modesChanged`) hangs
+6.5 s and ends with TEARDOWN reason 248; the session falls and the next tries too. Seen after URL 4 and while driving (three drops
+in 25 s, ~2 min in), both with the HUD video on; CPU is not it (player ~1.5 %). **Next:** the A/B test (screen away and back
+five times with `hud_video` off, then on) - set up, not run.
+
+**Unit facts:** no `touch`, `tr`, `head`, `env`, `cksum` on hu-omap; `grep -c ''` fails (use `grep -c '^'`); the ENET link drops
+now and then (the unit keeps running); the probe's log had a 4000-line budget eaten by CONTROL iAPSendMessage in 4 minutes
+(now sampled).
+
+**Open for next time:** the 248 A/B test; item 10 (long street names) and item 5 (menu looks) while driving; mid-drive blanks
+(`hud_sel_poll` 1 and watch the log); factory signs from the HMI process; the decode errors' cause; ask for a keyframe only after
+2 s without a picture; installer: copy backups to the computer only on request, keep 2-3 on the unit, bring settings back after
+an uninstall.
+
 ## Run sheet (prepared 2026-12-03; every command from `~/Trees/nbtevo-carplay-advanced/car-session`)
 
 Car data lands in `BACKUP/session-<date>/` (gitignored). `tools/car_session.py` (no arguments: its help) does the clusterhud and URL

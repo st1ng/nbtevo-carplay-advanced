@@ -223,7 +223,7 @@ def cmd_fps(a):
     w, h = a.size or STYLES[a.style][0]
     x, y = (int(v) for v in a.xy.split(','))
     hu = C.HeadUnit(a.host)
-    log0 = int((hu.omap("grep -c '' /dev/shmem/carplaymenu.log").strip() or '0').split()[0])
+    log0 = int((hu.omap("grep -c '^' /dev/shmem/carplaymenu.log").strip() or '0').split()[0])
     sizes, t0 = [], time.time()
     try:
         for k in range(a.frames):

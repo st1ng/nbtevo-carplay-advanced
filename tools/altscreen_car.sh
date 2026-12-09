@@ -50,7 +50,7 @@ try)
   connect
   omap "ksh -c 'echo \"$2\" > $SW; cat $SW'"
   if [ -n "$CPA_ALT_LIVE" ]; then
-    omap "touch $SWLIVE"
+    omap "ksh -c ': > $SWLIVE'"   # hu-omap has no touch
   else
     omap "rm -f $SWLIVE"
   fi

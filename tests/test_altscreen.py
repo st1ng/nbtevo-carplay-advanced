@@ -545,7 +545,7 @@ class AltScreenShowUI(unittest.TestCase):
 
     def test_live_url_sends_showui_again_on_a_change(self):
         new = 'maps:/car/instrumentcluster/instructioncard?showETA=yes&maneuverLayout='
-        out, all_, log, files = run('640 480 2 1 2 1 1\n', car_stream(), opt='main waitcmd urlswap linger2600',
+        out, all_, log, files = run('640 480 2 1 2 1 1\n', car_stream(), opt='main waitcmd urlswap linger3600',
                                     sw={'alt_screen_url_live': ''})
         self.assertIn(', URL live', log, log)
         self.assertIn('altscreen: showUI: watching alt_screen_url (every second)', log, log)

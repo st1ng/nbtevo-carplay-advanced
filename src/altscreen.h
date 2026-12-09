@@ -8,7 +8,9 @@
  * what the iPhone asks for. It does not take the second stream: a SETUP for type 111 still goes to the stock code, which refuses it.
  *
  * Switch file alt_screen in the plugin's settings folder: "[width] [height] [extendedFeatures 0|1|2] [main type 0|1]
- * [stream 111: 0 to the stock code, 1 refused, 2 taken] [MB kept of a taken stream, 1..32, default 4] [show 0|1|2]"
+ * [stream 111: 0 to the stock code, 1 refused, 2 taken] [MB kept of a taken stream, 1..32, default 4] [show 0|1|2] [dpi]
+ * [maxFPS 1..60, 0 default] [map appearance 0..9]" (9th: the display entry's maxFPS, 10 cut the stream to ~10 fps in the car;
+ * 10th: mapAppearanceMode / -Setting, 1 and 2 changed nothing in the car, 2026-12-09)
  * Seventh number, show (default 1 when the fifth number is 2, else 0): 1 asks the iPhone to draw its cluster map on the
  * alternate display, as LIVI's receiver does (native/crates/livi-cp stack/events.rs activate_cluster_stream): once stream 111
  * is taken AND the main screen 110 is set up in the same session (either order), a thread of ours waits 0.5 s and sends on the
@@ -107,6 +109,8 @@ static int g_as_hudvideo; /* switch file hud_video: the same player draws the st
 static int g_as_show; /* seventh number: 0 nothing, 1 showUI + forceKeyFrame, 2 also initialURL in the display entry */
 static char g_as_url[160] = AS_MAP_URL;
 static int g_as_dpi = 200; /* eighth number: the cluster display's dots an inch (widthPhysical / heightPhysical) */
+static int g_as_fps = 0;   /* ninth number: maxFPS of the display entry, 1..60; 0 = the default (60 with extendedFeatures 2, else 30) */
+static int g_as_map_app = -1; /* tenth number: mapAppearanceMode and mapAppearanceSetting (extendedFeatures 2), 0..9; -1 = 0 */
 static int g_as_url_live; /* switch file alt_screen_url_live: after showUI, alt_screen_url is read every second and a new URL sent */
 static u32 g_as_t0;
 static int g_as_t0_set;
@@ -220,8 +224,8 @@ static int as_on(void) {
     return g_as_state == 2;
   int st = 1;
   if (flag_set("alt_screen")) {
-    int v[8];
-    int k = switch_numsn("alt_screen", v, 8);
+    int v[10];
+    int k = switch_numsn("alt_screen", v, 10);
     if (k >= 2 && v[0] >= 64 && v[0] <= 3840 && v[1] >= 64 && v[1] <= 2160) {
       g_as_w = v[0];
       g_as_h = v[1];
@@ -239,6 +243,10 @@ static int as_on(void) {
     g_as_show = k >= 7 ? (v[6] <= 2 ? v[6] : 0) : g_as_refuse == 2;
     if (k >= 8 && v[7] >= 20 && v[7] <= 1000)
       g_as_dpi = v[7];
+    if (k >= 9 && v[8] >= 0 && v[8] <= 60)
+      g_as_fps = v[8];
+    if (k >= 10 && v[9] >= 0 && v[9] <= 9)
+      g_as_map_app = v[9];
     if (g_as_show)
       as_read_url();
     g_as_url_live = g_as_show && flag_set("alt_screen_url_live");
@@ -247,9 +255,10 @@ static int as_on(void) {
     char b[360];
     snprintf(b, sizeof b,
              "altscreen: probe %s: alternate display %dx%d, extendedFeatures %d, main type %d, stream 111 %d, keep %d MB, show %d%s%s, "
-             "%d dpi%s",
+             "%d dpi%s, maxFPS %d, map appearance %d",
              st == 2 ? "on" : "off", g_as_w, g_as_h, g_as_ext, g_as_main_type, g_as_refuse, g_as_keep_mb, g_as_show,
-             g_as_show ? " " : "", g_as_show ? g_as_url : "", g_as_dpi, g_as_url_live ? ", URL live" : "");
+             g_as_show ? " " : "", g_as_show ? g_as_url : "", g_as_dpi, g_as_url_live ? ", URL live" : "",
+             g_as_fps ? g_as_fps : g_as_ext == 2 ? 60 : 30, g_as_map_app < 0 ? 0 : g_as_map_app);
     log_text(b);
   }
   g_as_state = st;
@@ -445,7 +454,7 @@ static void *as_alt_display(void) {
   as_set_int(d, "heightPixels", g_as_h);
   as_set_int(d, "widthPhysical", udiv((u32)g_as_w * 254u, (u32)g_as_dpi * 10u)); /* g_as_dpi dots an inch, in mm */
   as_set_int(d, "heightPhysical", udiv((u32)g_as_h * 254u, (u32)g_as_dpi * 10u));
-  as_set_int(d, "maxFPS", g_as_ext == 2 ? 60 : 30);
+  as_set_int(d, "maxFPS", g_as_fps ? g_as_fps : g_as_ext == 2 ? 60 : 30);
   as_set_int(d, "features", g_as_ext == 2 ? 10 : 0); /* LIVI: high-fidelity touch 0x08 | knobs 0x02 */
   if (g_as_ext == 2) {
     as_set_int(d, "primaryInputDevice", 3); /* knobs */
@@ -456,8 +465,8 @@ static void *as_alt_display(void) {
       g_cf.release(adj);
     as_set_int(d, "uiAppearanceMode", 0);
     as_set_int(d, "uiAppearanceSetting", 0);
-    as_set_int(d, "mapAppearanceMode", 0);
-    as_set_int(d, "mapAppearanceSetting", 0);
+    as_set_int(d, "mapAppearanceMode", g_as_map_app < 0 ? 0 : g_as_map_app);
+    as_set_int(d, "mapAppearanceSetting", g_as_map_app < 0 ? 0 : g_as_map_app);
   }
   if (g_as_show == 2) { /* LIVI's info.rs display(): initialURL in the display's entry */
     void *url = g_cf.str(0, g_as_url, AS_UTF8);
@@ -1294,7 +1303,20 @@ static void as_ui_stats(u32 gen, const char *url) {
 static void as_ui_watch(void *ses, u32 gen) {
   as_log("showUI: watching alt_screen_url (every second)");
   char u[sizeof g_as_url], b[260];
+  u32 keys = 0;
   while (as_ui_sleep(gen, 1000)) {
+    /* the HUD video player's keyframe request (hudvideo.h HvIo.needKey): its decoder gives nothing after a damaged picture until
+       the next keyframe */
+    int kf = open("/dev/shmem/cppip.needkey", 0);
+    if (kf >= 0) {
+      close(kf);
+      unlink("/dev/shmem/cppip.needkey");
+      int r = as_ui_send(ses, "forceKeyFrame", 0, 1);
+      if (keys++ < 20 || keys % 100 == 0) {
+        snprintf(b, sizeof b, "showUI: the player asked for a keyframe (%u): forceKeyFrame -> %d", keys, r);
+        as_log(b);
+      }
+    }
     if (!as_url_file(u))
       continue;
     int same = 1;
@@ -1516,6 +1538,12 @@ void AirPlayReceiverSessionTearDown(void *session, void *request, int reason, u8
   }
 }
 
+static int as_eq(const char *a, const char *b) {
+  while (*a && *a == *b)
+    a++, b++;
+  return *a == *b;
+}
+
 int AirPlayReceiverSessionControl(void *session, u32 flags, void *command, void *qualifier, void *params, void **out) {
   static as_control_fn orig;
   if (!orig)
@@ -1525,7 +1553,16 @@ int AirPlayReceiverSessionControl(void *session, u32 flags, void *command, void 
   if (!as_on())
     return orig(session, flags, command, qualifier, params, out);
   char c[48], h[128];
-  snprintf(h, sizeof h, "CONTROL %s flags 0x%x params:", as_text(command, c, sizeof c), flags);
+  as_text(command, c, sizeof c);
+  /* iAPSendMessage (every ~50 ms with a route) and updateFeedback used up the 4000-line budget within 4 minutes of boot (car,
+   * 2026-12-09): the first 5 of each and then every 500th are logged */
+  if (as_eq(c, "iAPSendMessage") || as_eq(c, "updateFeedback")) {
+    static u32 quiet_n[2];
+    u32 n = ++quiet_n[c[0] == 'u'];
+    if (n > 5 && n % 500)
+      return orig(session, flags, command, qualifier, params, out);
+  }
+  snprintf(h, sizeof h, "CONTROL %s flags 0x%x params:", c, flags);
   as_log_obj(h, params);
   if (qualifier)
     as_log_obj("CONTROL qualifier:", qualifier);

@@ -4,7 +4,7 @@
   python3 tools/speedprobe.py <picture> [--pace "ack 300"] [--tx 0|1|4] [--seg 438] [--size 248x116] [--colours 8] [--xy 0,0]
   python3 tools/speedprobe.py <picture> --table      the steps 4.1 / 4.2 / 4.6 of docs/NEXT_CAR_SESSION.md one after the other
 
-Each run: the plugin log's line count first (QNX has no `tail -n +N`: `grep -c ''`), the picture (tools/hud_c05.py's coding, --f54,
+Each run: the plugin log's line count first (QNX has no `tail -n +N`, and `grep -c ''` fails there: `grep -c '^'`), the picture (tools/hud_c05.py's coding, --f54,
 cleared and shown), then the log every 0.2 s until the last C05 segment is answered (`fkt c05 op d ... 00 13 00 <k>`), an ErrorAck
 counts as an error, at most 30 s. The time includes ~1 s of SSH. One line per run; with --out a copy of the new log lines.
 """
@@ -32,7 +32,7 @@ TABLE = [  # (label, pace, tx, seg): 4.1 pacing, 4.2 type 4, 4.6 type 1 with ~2 
 
 
 def log_lines(hu):
-    return int((hu.omap("grep -c '' %s" % LOG).strip() or '0').split()[0])
+    return int((hu.omap("grep -c '^' %s" % LOG).strip() or '0').split()[0])
 
 
 def one(hu, picture, pace, tx, seg, size, colours, xy, out=None, label=''):

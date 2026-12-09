@@ -31,7 +31,7 @@ namespace pip {
 enum {
   kHvMaxW = 512,
   kHvMaxH = 128,
-  kHvMaxColours = 32,
+  kHvMaxColours = 255,     // the box index is a byte (car 2026-12-09: 64 / 128 / 255 tried)
   kHvSeg = 438,            // C05 data bytes a call by default (the 448-byte calls of older test channels; 10 are the header)
   kHvSegMax = 2002,        // one MOST High block: 2012 bytes with the header (tx 1)
   kHvBatchMax = 64000,     // the plugin reads up to 65535 bytes of a batch
@@ -60,14 +60,15 @@ struct HvQuant {
   u8 lut[32768];       // colour -> box
   u16 pal16[kHvMaxColours];  // the boxes' colours, F54 16-bit (0x8000 | RGB555)
   u32 nEntries, nBoxes;
-  u32 boxLo[kHvMaxColours], boxHi[kHvMaxColours];
+  u32 boxLo[kHvMaxColours], boxHi[kHvMaxColours], boxN[kHvMaxColours];  // boxN: pixels in the box, kept on each split
 
   static u32 comp(u16 c, u32 axis) {
     return axis == 0 ? (c >> 10) & 31 : axis == 1 ? (c >> 5) & 31 : c & 31;
   }
-  u32 boxCount(u32 b) const {
+  u32 boxCount(u32 b) const { return boxN[b]; }
+  u32 countOf(u32 lo, u32 hi) const {
     u32 t = 0;
-    for (u32 i = boxLo[b]; i < boxHi[b]; i++)
+    for (u32 i = lo; i < hi; i++)
       t += hist[entries[i]];
     return t;
   }
@@ -118,6 +119,8 @@ struct HvQuant {
     boxHi[b] = i;
     boxLo[nBoxes] = i;
     boxHi[nBoxes] = hi;
+    boxN[b] = countOf(lo, i);
+    boxN[nBoxes] = countOf(i, hi);
     nBoxes++;
     return true;
   }
@@ -139,6 +142,7 @@ struct HvQuant {
     nBoxes = 1;
     boxLo[0] = 0;
     boxHi[0] = nEntries;
+    boxN[0] = w * h;
     while (nBoxes < colours) {
       u32 best = kHvMaxColours, bestCount = 0;  // the box with the most pixels that can still be split
       bool any = false;
@@ -177,8 +181,87 @@ struct HvQuant {
       const u8 *q = bgra + p * 4;
       out[p] = pal16[lut[(u32)(q[2] >> 3) << 10 | (u32)(q[1] >> 3) << 5 | (q[0] >> 3)]];
     }
+    keepN = nBoxes;
+    keepColours = colours;
+  }
+
+  // The palette kept between pictures (hud_video's 9th number, keep %): each picture is first mapped to the last palette (nearest
+  // colour); only when more than keep % of its pixels are farther than kHvFar from every kept colour is a new median cut made. Stops
+  // the colours jumping from picture to picture (car, 2026-12-09). keep 0: a new cut every picture (as before). True = new palette.
+  u32 keepN = 0, keepColours = 0, kept = 0, renewed = 0;
+  static const u32 kHvFar = 27;  // squared distance in RGB555 steps: about 3 steps on each axis (24 of 255)
+  bool runKeep(const u8 *bgra, u32 w, u32 h, u32 colours, u16 *out, u32 keepPct) {
+    if (!keepPct || !keepN || colours != keepColours) {
+      run(bgra, w, h, colours, out);
+      renewed++;
+      return true;
+    }
+    memset(hist, 0, sizeof hist);
+    for (u32 p = 0; p < w * h; p++) {
+      const u8 *q = bgra + p * 4;
+      hist[(u32)(q[2] >> 3) << 10 | (u32)(q[1] >> 3) << 5 | (q[0] >> 3)]++;
+    }
+    u32 far = 0;
+    for (u32 c = 0; c < 32768; c++) {
+      if (!hist[c])
+        continue;
+      u32 best = 0, bestD = 0xFFFFFFFFu;
+      for (u32 b = 0; b < keepN; b++) {
+        int d0 = (int)comp((u16)c, 0) - (int)comp(pal16[b], 0), d1 = (int)comp((u16)c, 1) - (int)comp(pal16[b], 1),
+            d2 = (int)comp((u16)c, 2) - (int)comp(pal16[b], 2);
+        u32 d = (u32)(d0 * d0 + d1 * d1 + d2 * d2);
+        if (d < bestD)
+          bestD = d, best = b;
+      }
+      lut[c] = (u8)best;
+      if (bestD > kHvFar)
+        far += hist[c];
+    }
+    if (far * 100 > keepPct * w * h) {  // too many pixels far from the kept colours: a new palette
+      u16 old[kHvMaxColours];
+      u32 oldN = keepN;
+      for (u32 b = 0; b < oldN; b++)
+        old[b] = pal16[b];
+      run(bgra, w, h, colours, out);
+      // a new colour near an old one takes the old one's exact value (text stayed green or turned grey picture by picture, car
+      // 2026-12-09): the colours of the pixels are swapped in out[] too
+      for (u32 b = 0; b < nBoxes; b++) {
+        u32 bestD = 0xFFFFFFFFu, best = 0;
+        for (u32 o = 0; o < oldN; o++) {
+          int d0 = (int)comp(pal16[b], 0) - (int)comp(old[o], 0), d1 = (int)comp(pal16[b], 1) - (int)comp(old[o], 1),
+              d2 = (int)comp(pal16[b], 2) - (int)comp(old[o], 2);
+          u32 d = (u32)(d0 * d0 + d1 * d1 + d2 * d2);
+          if (d < bestD)
+            bestD = d, best = o;
+        }
+        if (oldN && bestD <= 2 * kHvFar && pal16[b] != old[best]) {
+          u16 from = pal16[b];
+          pal16[b] = old[best];
+          for (u32 p = 0; p < w * h; p++)
+            if (out[p] == from)
+              out[p] = old[best];
+        }
+      }
+      renewed++;
+      return true;
+    }
+    for (u32 p = 0; p < w * h; p++) {
+      const u8 *q = bgra + p * 4;
+      out[p] = pal16[lut[(u32)(q[2] >> 3) << 10 | (u32)(q[1] >> 3) << 5 | (q[0] >> 3)]];
+    }
+    kept++;
+    return false;
   }
 };
+
+// 16-bit F54 pixels (0x8000 | RGB555) back into BGRA, alpha kept: for the clusterhud sender, whose own colour cut then finds exactly
+// these colours (RGB555 -> 8 bits -> RGB555 is exact)
+inline void hvToBgra(const u16 *px, u32 n, u8 *bgra) {
+  for (u32 p = 0; p < n; p++, bgra += 4) {
+    u32 r = (px[p] >> 10) & 31, g = (px[p] >> 5) & 31, b = px[p] & 31;
+    bgra[0] = (u8)(b << 3 | b >> 2), bgra[1] = (u8)(g << 3 | g >> 2), bgra[2] = (u8)(r << 3 | r >> 2);
+  }
+}
 
 // ---- the F54 C05 picture data, as tools/hud_c05.py rle16: [w][h] + the 4-byte reversed run-length stream --------------------
 // rows of 16-bit pixels with neighbouring pairs swapped; a run of 2..128 equal: 0x80 | (n - 1), the pixel; else n - 1 and n pixels
@@ -300,19 +383,23 @@ struct HvIo {
   int (*picture)(const u8 *bgra, u32 w, u32 h, int x, int y);
   void (*idle)();
   void (*end)();
+  // optional: ask for a keyframe (/dev/shmem/cppip.needkey; the alt-screen probe's URL watch sends forceKeyFrame). After a damaged
+  // picture OpenH264 gives nothing until the next keyframe, and the iPhone sends one only when asked (car, 2026-12-09: the HUD map
+  // froze after five decode errors)
+  void (*needKey)();
 };
 
 struct HvConfig {
-  u32 w, h, colours, seg, tx, sender;
+  u32 w, h, colours, seg, tx, sender, keep;
   int x, y;
   void defaults() {
-    w = 248, h = 116, colours = 8, x = 0, y = 0, seg = kHvSeg, tx = 0, sender = 0;
+    w = 248, h = 116, colours = 8, x = 0, y = 0, seg = kHvSeg, tx = 0, sender = 0, keep = 0;
   }
-  // "[w] [h] [colours] [x] [y] [seg] [tx] [sender]"
+  // "[w] [h] [colours] [x] [y] [seg] [tx] [sender] [keep %]"
   void parse(const char *s) {
-    long v[8];
+    long v[9];
     int k = 0;
-    while (*s && k < 8) {
+    while (*s && k < 9) {
       while (*s == ' ' || *s == '\t' || *s == '\n' || *s == '\r')
         s++;
       if (!*s)
@@ -329,7 +416,7 @@ struct HvConfig {
     }
     if (k >= 2 && v[0] >= 4 && v[0] <= kHvMaxW && v[0] % 4 == 0 && v[1] >= 1 && v[1] <= kHvMaxH)
       w = (u32)v[0], h = (u32)v[1];
-    if (k >= 3 && v[2] >= 2 && v[2] <= kHvMaxColours)
+    if (k >= 3 && (v[2] == 0 || (v[2] >= 2 && v[2] <= kHvMaxColours)))  // 0: no cut (sender 1; the test channel takes the most)
       colours = (u32)v[2];
     if (k >= 4 && v[3] >= -32768 && v[3] <= 32767)
       x = (int)v[3];
@@ -341,6 +428,8 @@ struct HvConfig {
       tx = (u32)v[6];
     if (k >= 8 && (v[7] == 0 || v[7] == 1))
       sender = (u32)v[7];
+    if (k >= 9 && v[8] >= 0 && v[8] <= 100)
+      keep = (u32)v[8];
   }
 };
 
@@ -358,7 +447,8 @@ struct HudVideo {
   int feedFd;
   bool decOpen, busy, fresh, everShown;
   u32 drawn, dropped, taken;
-  unsigned long long sentAt, startedAt, triedAt;
+  unsigned long long sentAt, startedAt, triedAt, lastPicAt = 0, keyAskedAt = 0;
+  u32 keyAsks = 0;
   u32 refused;
   u8 *pic, *au, *data;
   u16 *px;
@@ -405,6 +495,8 @@ struct HudVideo {
     tv.set(20);
     feed.setsockopt_(feedFd, kSolSocket, kSoRcvTimeo, &tv.t, sizeof tv.t);
     startedAt = api->now_us();
+    lastPicAt = keyAskedAt = 0;
+    keyAsks = 0;
     return true;
   }
   // as Player::readUnit: 1 a whole access unit, 0 not yet, -1 the feed ended
@@ -512,10 +604,10 @@ struct HudVideo {
     toBgra();
     if (io.dump && (drawn == 0 || drawn % 100 == 0))
       io.dump(pic, cfg.w * cfg.h * 4);
-    u32 colours = cfg.colours, n = 0, len = 0;
+    u32 colours = cfg.colours ? cfg.colours : kHvMaxColours, n = 0, len = 0;
     bool show = !everShown || drawn % 30 == 29;
     for (;;) {
-      q->run(pic, cfg.w, cfg.h, colours, px);
+      q->runKeep(pic, cfg.w, cfg.h, colours, px, cfg.keep);
       n = hvRle16(cfg.w, cfg.h, px, data, kHvDataMax);
       len = n ? hvBatch(data, n, cfg.x, cfg.y, show, batch, kHvBatchMax, cfg.seg, cfg.tx) : 0;
       if (len || colours <= 2)
@@ -562,6 +654,15 @@ struct HudVideo {
       int k = h264swDecode(sw, au, n, &p);
       if (k < 0 && errors++ < 5 && g_log)
         g_log("hud video: a decode error (concealed)");
+      unsigned long long t = api->now_us();
+      if (k > 0)
+        lastPicAt = t;
+      else if (io.needKey && (k < 0 || (lastPicAt && t - lastPicAt > 2000000ull)) && t - keyAskedAt > 2000000ull) {
+        keyAskedAt = t;
+        io.needKey();
+        if (keyAsks++ < 10 && g_log)
+          g_log(k < 0 ? "hud video: keyframe asked (decode error)" : "hud video: keyframe asked (no picture for 2 s)");
+      }
       if (k > 0 && !keep(p))
         return false;
       if (k <= 0)
@@ -583,12 +684,18 @@ struct HudVideo {
         toBgra();
         if (io.dump && (drawn == 0 || drawn % 100 == 0))
           io.dump(pic, cfg.w * cfg.h * 4);
+        if (cfg.keep && cfg.colours) {  // the kept palette here; the service's own cut then keeps these colours
+          q->runKeep(pic, cfg.w, cfg.h, cfg.colours, px, cfg.keep);
+          hvToBgra(px, cfg.w * cfg.h, pic);
+        }
         int k = io.picture(pic, cfg.w, cfg.h, cfg.x, cfg.y);
         if (k > 0) {
           fresh = false;
           drawn++;
           if (drawn <= 5 || drawn % 50 == 0)
             logNum("hud video: picture ", drawn, " to clusterhud, ", (u32)(now - startedAt) / 1000u, " ms since the start");
+          if (cfg.keep && drawn % 50 == 0)
+            logNum("hud video: palette kept ", q->kept, " times, new ", q->renewed, "");
         } else if (k < 0) {
           fresh = false;
           if (refused++ < 3 && g_log)

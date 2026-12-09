@@ -10,7 +10,7 @@ Everything it copies lands in BACKUP/session-<YYYYMMDD>/ (car data: gitignored, 
                                                               prefs, kept state (state/), clusterhud-state's text, the log's head and
                                                               tail, mm-ipod's start; saved as chs/<nn>-<label>.txt, the raw state and
                                                               log beside it
-    python3 tools/car_session.py tx <0|1|4|auto>              force the transmission type (prefs/most_tx; auto removes it)
+    python3 tools/car_session.py tx <0|1|4|auto>              force the transmission type (prefs/most_tx; auto removes it), then restart the service (it reads the switch at start)
     python3 tools/car_session.py term                         SIGTERM to the pid of /dev/shmem/clusterhud-pid; pid file gone?
                                                               the log's last lines; then waits up to 20 s for a new service
     python3 tools/car_session.py kill9                        kill -9 the service (exefile checked: /bin/cat); times until the
@@ -27,8 +27,9 @@ Everything it copies lands in BACKUP/session-<YYYYMMDD>/ (car data: gitignored, 
     python3 tools/car_session.py fps <style> [WxH] [x,y] [count 40] [frames 20]
                                                               gauge fps through the service: hud_gauge.py's style (speed, rpm-solid,
                                                               rpm-seg10, combo-lean, ...) as <frames> different pictures in one BGRA
-                                                              file, <count> sends in turn; fps from chs_tool's "rate:" line (each
-                                                              send waits until the service took the one before)
+                                                              file, <count> sends in turn; how many the service took (chs_tool's
+                                                              "taken:" line; the rest refused busy) and the HUD's own time a
+                                                              picture (caps: "N ms a picture")
   cluster scene URLs (step 5; needs alt_screen_url_live, set by: CPA_ALT_LIVE=1 sh tools/altscreen_car.sh try ...):
     python3 tools/car_session.py url list                     the numbered URLs
     python3 tools/car_session.py url <nr | next | URL>        write alt_screen_url, wait for the probe's showUI line and 10 s of
@@ -196,7 +197,14 @@ def cmd_tx(car, args):
         cmd_prefs(car, ['most_tx=' + v])
     else:
         sys.exit('tx 0 | 1 | 4 | auto')
-    print('reconnect CarPlay (or wait for the next drawing) for the service to take it; the log says "forced by the switch most_tx"')
+    # the service reads its MOST switches only when it starts (car 2026-12-09: a reconnect kept the old type while keep was set)
+    pid = car.pid()
+    if pid:
+        car.sh('kill -TERM %s' % pid)
+        p, t = wait_new_service(car, pid)
+        print('service restarted for the switch: %s' % ('pid %s after %.1f s' % (p, t) if p else 'no new one within 20 s (reconnect CarPlay)'))
+    else:
+        print('no service running: it takes the switch when CarPlay starts it')
 
 
 def wait_new_service(car, old, limit=20.0):
@@ -319,11 +327,15 @@ def cmd_fps(car, args):
     start = len(car.raw(SHM + '/clusterhud.log').splitlines())
     out = run_tool(car, cmd, count + 40)
     log = car.raw(SHM + '/clusterhud.log').decode('latin1').splitlines()[start:]
-    m = re.search(r'rate: (\d+) pictures after the first in (\d+) ms', out)
+    m = re.search(r'taken: (\d+) of (\d+) picture\(s\) in (\d+) ms \((\d+) refused busy\)', out)
+    # the HUD's own pace: the service's time for the last picture (chs_tool caps, "N ms a picture"); the hand-over rate alone said
+    # 55 fps where the HUD drew 4 (car 2026-12-09)
+    k = re.search(r'map:.*?limits: [^\n]*?(\d+) calls, (\d+) ms a picture', run_tool(car, 'caps', 30), re.S)
     head = '%s %dx%d at %d,%d: %d frames, coded %d..%d bytes (%d..%d calls of 2002)' % (
         style, w, h, x, y, frames, min(sizes), max(sizes), G.calls(min(sizes), 2002), G.calls(max(sizes), 2002))
-    rate = ('%.2f fps (%d pictures in %s ms, the service taking each one)' % (1000.0 * int(m.group(1)) / max(1, int(m.group(2))),
-                                                                             int(m.group(1)), m.group(2))) if m else 'no rate line'
+    rate = ('%s of %s pictures taken by the service (%s refused busy)' % (m.group(1), m.group(2), m.group(4))) if m else 'no taken line'
+    if k:
+        rate += '; the HUD: %s ms a picture, %s calls (about %.1f fps)' % (k.group(2), k.group(1), 1000.0 / max(1, int(k.group(2))))
     busy = len([l for l in out.splitlines() if re.match(r'picture \d+: (?!0 )', l)])
     print('--- clusterhud.log meanwhile (%d lines, last 20):' % len(log))
     print('\n'.join(log[-20:]))

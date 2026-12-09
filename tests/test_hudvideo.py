@@ -334,7 +334,7 @@ class HudVideo(unittest.TestCase):
     def test_parse(self):
         self.assertEqual(self.run_exe('parse', ''), '248 116 8 0 0 438 0 0\n')
         self.assertEqual(self.run_exe('parse', '408 120 6 -158 0\n'), '408 120 6 -158 0 438 0 0\n')
-        self.assertEqual(self.run_exe('parse', '250 116 40'), '248 116 8 0 0 438 0 0\n')
+        self.assertEqual(self.run_exe('parse', '250 116 300'), '248 116 8 0 0 438 0 0\n')
         self.assertEqual(self.run_exe('parse', '248 116 8 0 0 2002 1'), '248 116 8 0 0 2002 1 0\n')
         self.assertEqual(self.run_exe('parse', '408 119 8 -158 0 438 0 1'), '408 119 8 -158 0 438 0 1\n')
         self.assertEqual(self.run_exe('parse', '248 116 8 0 0 2003 2'), '248 116 8 0 0 438 0 0\n')  # too long a call, no type 2

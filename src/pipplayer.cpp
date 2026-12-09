@@ -135,6 +135,12 @@ bool hvPut(const char *text, unsigned n) {
   }
   return writeAll(kHvCmd, text, n);
 }
+// the keyframe request for the alt-screen probe (hudvideo.h HvIo.needKey); O_WRONLY | O_CREAT | O_TRUNC
+void hvNeedKey() {
+  int fd = open("/dev/shmem/cppip.needkey", 0x301, 0666);
+  if (fd >= 0)
+    close(fd);
+}
 void hvDump(const unsigned char *bgra, unsigned n) {
   writeAll("/dev/shmem/hudvideo.bgra", (const char *)bgra, n);
 }
@@ -153,6 +159,7 @@ pip::UnitApi g_api;
 // extended box when x < 0). The client is compiled in from a clusterhud checkout (build.sh, CLUSTERHUD_SRC), as librghook-chs.so's.
 chs_t *g_chs;
 bool g_chsClaimed, g_chsExt;
+unsigned g_chsRefusedLogged;
 unsigned long long g_chsPoll;
 void chsLog(const char *pre, int code, const char *post) {
   char m[160], t[24];
@@ -183,7 +190,17 @@ void chsIdle() {
     for (const char *x = ev.type < 8 ? T[ev.type] : "?"; *x && k + 1 < sizeof m; x++)
       m[k++] = *x;
     m[k] = 0;
-    logLine(m);
+    if (ev.type != CHS_EV_REFUSED || g_chsRefusedLogged < 20)  // BUSY refusals come for most pictures: the first 20 only
+      logLine(m);
+    // claim again: the service came back or measured the HUD (a claim refused while the family was still a guess is not kept in
+    // the client's state, car 2026-12-09: the map area stayed without an owner), or the claim itself was refused
+    if (ev.type == CHS_EV_RESTARTED || ev.type == CHS_EV_CAPS_CHANGED ||
+        (ev.type == CHS_EV_REFUSED && ev.app[0] == 'c' && ev.app[1] == 'l'))
+      g_chsClaimed = false;
+    if (ev.type == CHS_EV_REFUSED && g_chsRefusedLogged < 20) {
+      g_chsRefusedLogged++;
+      chsLog("  detail ", ev.detail, ev.app[0] == 'c' && ev.app[1] == 'l' ? " (claim)" : " (bitmap)");
+    }
     if (ev.type == CHS_EV_REFUSED) {
       struct chs_limit l;
       if (chs_last_limit(g_chs, &l) == 0) {
@@ -271,9 +288,9 @@ __attribute__((constructor)) void cpPip() {
     switchText("hud_video", s, sizeof s);
     hc.parse(s);
 #ifdef CPPIP_CHS
-    pip::HvIo io = { hvPut, hvPending, hvDone, hvClearDone, hvDump, chsPicture, chsIdle, chsEnd };
+    pip::HvIo io = { hvPut, hvPending, hvDone, hvClearDone, hvDump, chsPicture, chsIdle, chsEnd, hvNeedKey };
 #else
-    pip::HvIo io = { hvPut, hvPending, hvDone, hvClearDone, hvDump, 0, 0, 0 };
+    pip::HvIo io = { hvPut, hvPending, hvDone, hvClearDone, hvDump, 0, 0, 0, hvNeedKey };
     if (hc.sender == 1)
       logLine("hud video: sender 1 (clusterhud) asked for, but this build has no clusterhud client: the test channel instead");
 #endif
