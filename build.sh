@@ -158,7 +158,7 @@ for v in kombi most both; do
   "${LD[@]}" --allow-multiple-definition -soname librghook.so -o $OUT/librghook-$v.so out/rghook-$v.o "${O[@]}" "${LIBS[@]}"
 done
 # -chs (the default sender): CarPlay draws its own pictures (src/rgchsdraw.cpp, hudshapes.h) and the clusterhud service delivers them
-# (src/rgchs.c, a client of github.com/st1ng/clusterhud). The client library is compiled in from a clusterhud checkout, nothing of it is
+# (src/rgchs.c, a client of github.com/st1ng/clusterhud-service). The client library is compiled in from a clusterhud checkout, nothing of it is
 # copied into this repository: CLUSTERHUD_SRC (default ../clusterhud next to this repository; a worktree needs the variable). Without the
 # checkout the variant is skipped and the rest is unaffected (the installer then keeps the librghook-chs.so already in plugin/). rghook.c
 # and rgchsdraw.cpp have no __aeabi_mem* copies of their own and the 1.5.x C++ senders are not linked, so the only set in this object is

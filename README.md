@@ -1,5 +1,7 @@
 # nbtevo-carplay-advanced
 
+> **Work in progress branch (`clusterhud-client`).** CarPlay directions go through [clusterhud](https://github.com/st1ng/clusterhud-service) here. Neither this branch nor clusterhud has run on a real head unit yet: do not install it on a car. Releases are on `main`.
+
 Apple CarPlay add-ons for the BMW / MINI **NBT Evo** head unit (iDrive 5 and iDrive 6): a **CarPlay Advanced Settings** menu in
 Media/Radio, and the iPhone's **turn-by-turn directions in the cluster and the head-up display**.
 
@@ -135,7 +137,7 @@ The BMW navigation always wins: while it guides, the CarPlay directions step asi
 ### Directions through clusterhud (the default)
 
 An install without `--cluster` (full or `--hud`) installs `librghook-chs.so`, which talks to
-[clusterhud](https://github.com/st1ng/clusterhud), a separate service that owns every output to the cluster and the HUD and decides
+[clusterhud](https://github.com/st1ng/clusterhud-service), a separate service that owns every output to the cluster and the HUD and decides
 who is shown where. clusterhud draws nothing of its own, so CarPlay draws its pictures itself, as 1.5.x did:
 
 - On a MOST cluster or HUD (MINI HUD, BMW 6WA and 6WB clusters, the MINI digital cluster) the app sends its own finished picture: the
