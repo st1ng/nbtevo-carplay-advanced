@@ -159,6 +159,7 @@ pip::UnitApi g_api;
 // extended box when x < 0). The client is compiled in from a clusterhud checkout (build.sh, CLUSTERHUD_SRC), as librghook-chs.so's.
 chs_t *g_chs;
 bool g_chsClaimed, g_chsExt;
+unsigned char g_chsDisplay = CHS_DISPLAY_HUD;  // hud_video's 10th number: 1 = the cluster (G30 / Supra picture-in-picture)
 unsigned g_chsRefusedLogged;
 unsigned long long g_chsPoll;
 void chsLog(const char *pre, int code, const char *post) {
@@ -180,7 +181,7 @@ void chsIdle() {
   struct chs_event ev;
   int r;
   while ((r = chs_poll(g_chs, &ev)) == 1) {
-    if (ev.display != CHS_DISPLAY_HUD && ev.type != CHS_EV_REFUSED)
+    if (ev.display != g_chsDisplay && ev.type != CHS_EV_REFUSED)
       continue;
     static const char *const T[] = { "none", "owned", "preempted", "resumed", "factory", "caps changed", "restarted", "refused" };
     char m[96];
@@ -222,7 +223,7 @@ int chsPicture(const unsigned char *bgra, unsigned w, unsigned h, int x, int y) 
   }
   if (!g_chsClaimed) {
     g_chsExt = x < 0 || y < 0;
-    int r = chs_claim(g_chs, CHS_DISPLAY_HUD, CHS_AREA_MAP, CHS_KIND_BITMAP, g_chsExt ? CHS_CLAIM_EXTENDED : 0);
+    int r = chs_claim(g_chs, g_chsDisplay, CHS_AREA_MAP, CHS_KIND_BITMAP, g_chsExt ? CHS_CLAIM_EXTENDED : 0);
     chsLog("hud video: claim of the HUD map area: ", r, g_chsExt ? " (extended)" : "");
     if (r && r != CHS_E_PENDING)
       return -1;
@@ -234,7 +235,7 @@ int chsPicture(const unsigned char *bgra, unsigned w, unsigned h, int x, int y) 
   b.format = CHS_PIX_ARGB8888;  // BGRA bytes = little-endian 0xAARRGGBB words
   b.flags = g_chsExt ? CHS_BMP_EXTENDED : 0;
   b.pixels = bgra;
-  int r = chs_bitmap(g_chs, CHS_DISPLAY_HUD, CHS_AREA_MAP, &b);
+  int r = chs_bitmap(g_chs, g_chsDisplay, CHS_AREA_MAP, &b);
   if (r == 0)
     return 1;
   if (r == CHS_E_BUSY || r == CHS_E_PENDING)
@@ -255,8 +256,8 @@ void chsEnd() {
     return;
   struct chs_bitmap b;
   memset(&b, 0, sizeof b);
-  chs_bitmap(g_chs, CHS_DISPLAY_HUD, CHS_AREA_MAP, &b);  // pixels 0: the picture removed
-  chs_release(g_chs, CHS_DISPLAY_HUD, CHS_AREA_MAP);
+  chs_bitmap(g_chs, g_chsDisplay, CHS_AREA_MAP, &b);  // pixels 0: the picture removed
+  chs_release(g_chs, g_chsDisplay, CHS_AREA_MAP);
   for (int i = 0; i < 5; i++) {  // the datagrams out before the session ends
     chsIdle();
     g_api.sleep_ms(20);
@@ -288,6 +289,7 @@ __attribute__((constructor)) void cpPip() {
     switchText("hud_video", s, sizeof s);
     hc.parse(s);
 #ifdef CPPIP_CHS
+    g_chsDisplay = hc.display == 1 ? CHS_DISPLAY_CLUSTER : CHS_DISPLAY_HUD;
     pip::HvIo io = { hvPut, hvPending, hvDone, hvClearDone, hvDump, chsPicture, chsIdle, chsEnd, hvNeedKey };
 #else
     pip::HvIo io = { hvPut, hvPending, hvDone, hvClearDone, hvDump, 0, 0, 0, hvNeedKey };

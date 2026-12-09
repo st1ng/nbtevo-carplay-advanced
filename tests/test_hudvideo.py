@@ -164,6 +164,7 @@ int main(int argc, char **argv) {
                          : pip::hvBatch(b.data(), (unsigned)b.size(), atoi(argv[2]), atoi(argv[3]), atoi(argv[4]) != 0, out, sizeof out - 1);
     printf("%u\n%s", n, n ? out : ""); return 0; }
   if (mode == "parse") { pip::HvConfig c; c.defaults(); c.parse(argv[2]); printf("%u %u %u %d %d %u %u %u\n", c.w, c.h, c.colours, c.x, c.y, c.seg, c.tx, c.sender); return 0; }
+  if (mode == "parse2") { pip::HvConfig c; c.defaults(); c.parse(argv[2]); printf("%u %u %u %u\n", c.colours, c.keep, c.display, c.w); return 0; }
   // loop <access units file>
   auFile = argv[2];
   pip::g_log = say;
@@ -337,6 +338,10 @@ class HudVideo(unittest.TestCase):
         self.assertEqual(self.run_exe('parse', '250 116 300'), '248 116 8 0 0 438 0 0\n')
         self.assertEqual(self.run_exe('parse', '248 116 8 0 0 2002 1'), '248 116 8 0 0 2002 1 0\n')
         self.assertEqual(self.run_exe('parse', '408 119 8 -158 0 438 0 1'), '408 119 8 -158 0 438 0 1\n')
+        # colours 0 (no cut), keep %, display 1 (the cluster's picture-in-picture, 800 x 480)
+        self.assertEqual(self.run_exe('parse2', '800 480 0 0 0 438 0 1 40 1'), '0 40 1 800\n')
+        self.assertEqual(self.run_exe('parse2', '248 116 8 0 0 438 0 1 40 2'), '8 40 0 248\n')
+        self.assertEqual(self.run_exe('parse2', '801 480'), '8 0 0 248\n')
         self.assertEqual(self.run_exe('parse', '248 116 8 0 0 2003 2'), '248 116 8 0 0 438 0 0\n')  # too long a call, no type 2
 
     def test_loop_clusterhud_sender(self):

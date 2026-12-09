@@ -29,8 +29,8 @@
 namespace pip {
 
 enum {
-  kHvMaxW = 512,
-  kHvMaxH = 128,
+  kHvMaxW = 800,  // the G30 / Supra cluster's picture-in-picture frame (hud_video's 10th number 1)
+  kHvMaxH = 480,
   kHvMaxColours = 255,     // the box index is a byte (car 2026-12-09: 64 / 128 / 255 tried)
   kHvSeg = 438,            // C05 data bytes a call by default (the 448-byte calls of older test channels; 10 are the header)
   kHvSegMax = 2002,        // one MOST High block: 2012 bytes with the header (tx 1)
@@ -390,16 +390,16 @@ struct HvIo {
 };
 
 struct HvConfig {
-  u32 w, h, colours, seg, tx, sender, keep;
+  u32 w, h, colours, seg, tx, sender, keep, display;  // display: 0 the HUD, 1 the cluster (picture-in-picture, sender 1)
   int x, y;
   void defaults() {
-    w = 248, h = 116, colours = 8, x = 0, y = 0, seg = kHvSeg, tx = 0, sender = 0, keep = 0;
+    w = 248, h = 116, colours = 8, x = 0, y = 0, seg = kHvSeg, tx = 0, sender = 0, keep = 0, display = 0;
   }
-  // "[w] [h] [colours] [x] [y] [seg] [tx] [sender] [keep %]"
+  // "[w] [h] [colours] [x] [y] [seg] [tx] [sender] [keep %] [display]"
   void parse(const char *s) {
-    long v[9];
+    long v[10];
     int k = 0;
-    while (*s && k < 9) {
+    while (*s && k < 10) {
       while (*s == ' ' || *s == '\t' || *s == '\n' || *s == '\r')
         s++;
       if (!*s)
@@ -430,6 +430,8 @@ struct HvConfig {
       sender = (u32)v[7];
     if (k >= 9 && v[8] >= 0 && v[8] <= 100)
       keep = (u32)v[8];
+    if (k >= 10 && (v[9] == 0 || v[9] == 1))
+      display = (u32)v[9];
   }
 };
 
