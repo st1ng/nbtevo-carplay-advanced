@@ -9,6 +9,29 @@ test channel), `src/hudvideo.h` (header comment), `third_party/openh264/README.m
 then every other step with clusterhud as the sender, not the app's own drawing. Where a step needs something clusterhud lacks, the
 table in that section says so: such a step is listed and decided on in the car, never run on the own drawing by silent fall-back.
 
+## Next: factory take-over through the HMI plugin (clusterhud 0.4.0) - NOT RUN YET
+
+Item 6 of 2026-12-09 failed because the service never sees BMW's own HUD traffic over DSI. Since clusterhud 0.4.0 the HMI plugin
+forwards it (`src/hudseen.h`, clusterhud `docs/PROTOCOL.md` "Factory signs"). Build: branch `clusterhud-client` (plugin/ holds the
+build with clusterhud 0.4.0; merge it into `car-session-next` for the combined build). The installer replaces the 0.3.0 service (newer
+version). Keep the 2026-12-09 prefs (`log` 2, `keep`, `most_tx` 1); `urgent_off_carplay` / `near_off_carplay` do not matter here.
+
+| # | what | expect / record |
+|---|---|---|
+| F1 | install; iPhone, Apple Maps route, CarPlay guidance on the HUD | `/dev/shmem/carplaymenu.log`: "cluster 'chs': other clients' HUD calls ... go to clusterhud as factory signs", then "first factory signs sent to clusterhud" once the service draws (its own calls come back); `/dev/shmem/clusterhud.log`: "MOST messages from another process (SEEN)" and NO "other client on 82/00" line while only CarPlay draws (the service recognised its own calls). An "other client" line here = the hash does not match: record it, it holds the first data bytes |
+| F2 | start BMW route guidance (the iPhone ends its own) | clusterhud.log: "other client on 82/00: 0101 -> 201f fkt ... op 13 ...: 4 picture calls in 3 s, the BMW navigation draws" (the cluster's answers to the navigation's client: all the HMI sees of it; the device may not be 201f on the F54: record it), "BMW's own output holds the display" within ~1 s; the HUD shows BMW's arrow alone, ours never over it. `python3 tools/car_session.py snap factory` |
+| F3 | let BMW guide 1-2 min, a turn or two | the display stays BMW's (no "ended" while it draws; if it does end mid-route, note the gap: BMW redraws less than once every 5 s?) |
+| F4 | stop BMW guidance; start the CarPlay route again | clusterhud.log "BMW's own output ended" about 5 s after BMW's last call, then our picture is drawn again (no service restart needed). This was the FAIL of 2026-12-09 |
+| F5 | a check-control warning or speed camera over our picture (if one comes) | "another client drew over our picture (a warning?)", then "the other client is done" 4 s after it: our picture back |
+| F6 | HUDSelection: anything in clusterhud.log "HUDSelection ..." (first seen / changes) | now comes from the HMI's view (was 7c78 when asked by the service); record each value and what the HUD showed |
+| F7 | rate: carplaymenu.log once a minute "factory signs to clusterhud: N datagrams, N messages, N left out" | "left out" should stay 0 or small; a large number = the 8-a-datagram / 50 ms limit is too tight for this unit |
+
+If F2 fails: `debug_log` on (or the menu's HUD debug log), `carplaymenu.log` "HUD seen" lines show what the HMI saw while BMW
+guided: which device the answers go to, which functions (21D / 220 / 20E = picture calls; only 204 / 210 = no burst, then only the
+cover rule holds our picture back). No "HUD seen" line at all while BMW guides = the HMI does not see the navigation's traffic on
+this unit: record it, the design needs another source. Fallback in the car: `python3 tools/car_session.py term` restarts the
+service, as on 2026-12-09.
+
 ## Results of the session of 2026-12-09 (MINI F54, HMI 1703)
 
 Notes as taken: `BACKUP/session-20261209/notes.md` (car data, not committed). Fixes made in the car and after it are on this

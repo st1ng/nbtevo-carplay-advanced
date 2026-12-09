@@ -307,6 +307,8 @@ bool isOurs(u16 fkt, const u8 *d, u32 n) {
   return false;
 }
 
+#include "hudseen.h"  // factory signs for the clusterhud service (cluster "chs")
+
 // Debugging a cluster (F54 vs the 6WA profile): with debug_log, the first 300 HUDTerminal messages in both directions go to the log
 // with their first data bytes (answers and errors to our calls, and the BMW navigation's own drawing commands when it guides).
 // Without it only the cluster's errors to our calls (always) and, for 10 s after a test channel batch (g_probeMs), everything.
@@ -446,9 +448,12 @@ void onData(void *, void *is) {
     u32 an = len >= 32 ? rd32(p + 28) : 0;
     if (32 + an > len)
       an = 0;
+    seenFlush(false);  // cluster "chs": factory signs still waiting go out
     // day / night, for the effect colour (see g_night): the HMI tells Connectivity CarPlay's night mode (a method: sender handle, then
     // the value, last byte non-zero = night; read from the HMI's MOST map, not seen in a car yet). The first sightings are logged.
     if ((fb == 0x24 && inst == 0x70 && fkt == 0xCD7) || (fb == 0x05 && fkt == 0xC31)) {
+      if (fb == 0x24 && src != g_self && rd32(p + 4) == 2 && !(rd32(p + 8) >= 4 && rd32(p + 8) <= 9))
+        seenNote(src, dst, fb, inst, op, fkt, p + 32, an);  // the service's day / night colours too
       if (g_dnLogged < 12) {
         g_dnLogged++;
         dbgLine(fb == 5 ? "day/night Vehicle C31" : "day/night CarPlaySetNightMode", fkt, op, p + 32, an, true);
@@ -532,6 +537,7 @@ void onData(void *, void *is) {
     const u8 *dd = p + 32;
     if (32 + dn > len)
       dn = 0;
+    seenHud(src, dst, inst, fkt, op, normal, dd, dn);  // cluster "chs": what the clusterhud service's own client never gets
     // the navigation's set-up answers (the cluster's ResultAck to another client: we create nothing), per terminal
     int slot = slotOf(inst);
     if (op == kOpResultAck && src != g_self && dst != g_self && normal && slot >= 0 && (fkt == 0x200 || fkt == 0x22B)) {
@@ -2555,6 +2561,10 @@ void *worker(void *) {
   const u32 kGuideGapMs = 8000;
   if (kombi && g_log)
     g_log("CarPlayMenu: HUD: cluster 'kombi' or 'chs': the directions go out from the librghook in mm-ipod, nothing drawn on MOST");
+  g_seenOn = seenWanted();
+  u32 seenLogMs = nowMs(), seenLogged = 0;
+  if (g_seenOn && g_log)
+    g_log("CarPlayMenu: HUD: cluster 'chs': other clients' HUD calls (BMW's own output) go to clusterhud as factory signs");
   for (;;) {
     // without a route every 1 s (the file only exists in a session with guidance); 300 ms while an effect runs (the blink's 600 ms phase)
     usleep(g_noFile && !g_shown ? 1000000 : g_shown && (g_fillOn || g_blinkOn) ? 300000 : 500000);
@@ -2571,6 +2581,13 @@ void *worker(void *) {
       continue;
     }
     runCmds();
+    seenFlush(true);
+    if (g_seenOn && nowMs() - seenLogMs >= 60000 && g_seenRecs != seenLogged && g_log) {  // a line a minute while some go
+      seenLogMs = nowMs();
+      seenLogged = g_seenRecs;
+      logf1("CarPlayMenu: HUD: factory signs to clusterhud: %u datagrams, %u messages, %u left out", g_seenDgrams, g_seenRecs,
+            g_seenLostTotal);
+    }
     if (kombi)
       continue;
     if (!probed) {
