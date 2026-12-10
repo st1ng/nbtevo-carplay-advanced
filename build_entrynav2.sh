@@ -1,9 +1,10 @@
 #!/bin/bash
 # librghook-entry.so for Entry Evo / EntryNav2 head units (Linux 3.12, EGLIBC 2.15, ARMv7 hard-float): src/rgentry.c, which compiles in
 # rghook.c (the iAP2 route-guidance decoder), plus src/rgchs.c + src/rgchsdraw.cpp (the 1.5.x pictures through clusterhud) and the
-# clusterhud client library from a clusterhud checkout (CLUSTERHUD_SRC, the entrynav2-research branch or later). Emulation only so far.
+# clusterhud client library from a clusterhud checkout (CLUSTERHUD_SRC: its entrynav2 branch). Emulation only so far.
 # Linked with -z defs against the unit's own libraries (ENTRY_ROOTFS, a copy of its root file system; never in git), so a name the unit
-# does not export fails the build. Output: plugin/entrynav2/librghook-entry.so.
+# does not export fails the build. Output in plugin/entrynav2/: librghook-cinemo.so (the preload for CARPLAY), librghook-entry.so (the same
+# fed over TCP, for emulation), and the clusterhud service copied from the checkout.
 set -e
 cd "$(dirname "$0")"
 die() { echo "build_entrynav2.sh: $*" >&2; exit 1; }
@@ -36,3 +37,10 @@ clang "${CF[@]}" -std=gnu99 -w -DRGHOOK_CHS -Isrc -c src/rgcinemo.c -o $B/rgcine
   $B/rgcinemo.o $B/rgchs.o $B/rgchsdraw.o "${objs[@]}" \
   -z defs -L"$ROOT/lib" -l:libc.so.6 -l:libdl.so.2 -l:libpthread.so.0 -l:librt.so.1 -l:libgcc_s.so.1
 echo "$OUT/librghook-cinemo.so: $(wc -c < $OUT/librghook-cinemo.so) bytes"
+# the clusterhud service for Entry Evo, as plugin/ carries the QNX one: from the checkout's own Entry Evo build (TARGET=entrynav2 ./build.sh
+# there), with its version and its optional systemd unit
+for f in libclusterhud-svc.so clusterhud.version clusterhud.service; do
+  [ -s "$CHS/plugin/entrynav2/$f" ] || die "$CHS/plugin/entrynav2/$f missing: run TARGET=entrynav2 ./build.sh in $CHS first"
+  cp "$CHS/plugin/entrynav2/$f" $OUT/
+done
+echo "clusterhud service $(cat $OUT/clusterhud.version) (Entry Evo) copied from $CHS/plugin/entrynav2"

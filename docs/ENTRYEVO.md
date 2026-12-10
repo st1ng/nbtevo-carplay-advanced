@@ -15,6 +15,15 @@ component 0x0F0E) on connecting, as rghook.c injects it on NBT Evo.
 `tools/entryevo_phone.py` is the emulated iPhone on the computer: IDEmu's `tools/iap2/fakephone.py` route (right turn onto Baker Street,
 roundabout, arrival, with lanes) sent as an iPhone sends it.
 
+## Build
+
+    TARGET=entrynav2 ./build.sh                                   # in the clusterhud checkout, branch entrynav2
+    CLUSTERHUD_SRC=<that checkout> ./build_entrynav2.sh           # here; needs a copy of the unit's root file system (ENTRY_ROOTFS)
+
+`plugin/entrynav2/` (committed, as `plugin/` is): `librghook-cinemo.so` (the preload for CARPLAY), `librghook-entry.so` (the same
+fed over TCP, for emulation), the clusterhud service for Entry Evo (`libclusterhud-svc.so`, `clusterhud.version`, the optional
+`clusterhud.service`). The NBT Evo `plugin/` stays built against clusterhud 0.3.0 (`./build.sh` with that checkout).
+
 ## Run (2026-12-10)
 
 IDEmu's Entry Evo (`entryevo-mini-f54`, branch `claude/entryevo-6wa-chain` with the MOST tap/inject), HMIEmu's MINI 6WA (`mini-f5x-hud`,
