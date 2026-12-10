@@ -35,6 +35,12 @@ Everything it copies lands in BACKUP/session-<YYYYMMDD>/ (car data: gitignored, 
     python3 tools/car_session.py url <nr | next | URL>        write alt_screen_url, wait for the probe's showUI line and 10 s of
                                                               stream figures, print them and the photo's file name
     python3 tools/car_session.py offers                       the iPhone's altScreenURLs / suggestUI lines in the probe log
+  1.6.0-beta.3:
+    python3 tools/car_session.py bootlog [pattern]            sloginfo since boot into BACKUP/ (Wi-Fi credentials, BT addresses blanked);
+                                                              prints the CarPlay connection lines (or those matching pattern)
+    python3 tools/car_session.py cpcmd '<type> [@main|@alt] key=value ...'
+                                                              a CarPlay command by hand (turns cp_cmds on: Restart to apply once);
+                                                              prints the send's result and the iPhone's answer
   at the end:
     python3 tools/car_session.py fetch                        the logs (carplaymenu, cppinch, cppip, clusterhud, its state, rghook) and
                                                               a filtered sloginfo (no Wi-Fi name / passphrase, no BT addresses)
