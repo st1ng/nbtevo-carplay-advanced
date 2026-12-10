@@ -60,6 +60,31 @@ typedef int rgc_thr;
 
 /* ---------------------------------------------------------------- the mapping (pure: no I/O, host-tested) */
 
+/* An exit (an off ramp, keep left / right, a highway change; kombi.h exitManeuver) with the iPhone's exit number (ExitInfo, or
+   "Take exit 23B" in the description): the street line reads "Exit 23B  Ring Road", as the KOMBI's does; the number comes first so a
+   cut line keeps it whole. Only the maneuver's own road follows it (not the road driven now); without one, "Exit 23B" alone. */
+static int rgc_exit_maneuver(unsigned type) {
+  return type == 8 || type == 13 || type == 14 || type == 22 || type == 23 || (type >= 49 && type <= 53);
+}
+int rgchs_exit_line(const struct rg_view *v, char *d, unsigned cap) {
+  unsigned k = 0;
+  const char *q;
+  if (!v->exitno[0] || !rgc_exit_maneuver(v->type) || cap < 16)
+    return 0;
+  for (q = "Exit "; *q; q++)
+    d[k++] = *q;
+  for (q = v->exitno; *q && k + 1 < cap && k < 5 + 15; q++)
+    d[k++] = *q;
+  if (!v->roadfb && v->road[0] && v->road[0] != ' ' && k + 3 < cap) {
+    d[k++] = ' ';
+    d[k++] = ' ';
+    for (q = v->road; *q && k + 1 < cap; q++)
+      d[k++] = *q;
+  }
+  d[k] = 0;
+  return 1;
+}
+
 static void rgc_copy(char *d, unsigned cap, const char *s) {
   unsigned k = 0;
   while (s[k] && k + 1 < cap) {
@@ -171,7 +196,8 @@ int rgchs_map(const struct rg_view *v, int have, struct chs_guidance *g) {
   g->dist_unit = rgc_unit(v->units);
   rgc_number(g->dist_text, sizeof g->dist_text, v->dist_s);
   /* the maneuver's road; when it names none, rghook.c hands over the road driven now there, as the HUD shows it */
-  rgc_copy(g->road, sizeof g->road, v->road);
+  if (!rgchs_exit_line(v, g->road, sizeof g->road))
+    rgc_copy(g->road, sizeof g->road, v->road);
   rgc_copy(g->now_road, sizeof g->now_road, v->curroad[0] ? v->curroad : v->roadfb ? v->road : "");
   rgc_lanes(v, g);
   return g->state;
@@ -975,7 +1001,8 @@ static void *rgc_worker(void *arg) {
         rgc_f.pic.lanes[n] = v.lanes[n];
       /* the street line (hud.h readGuide): the maneuver's road, else the road driven now (rghook.c hands that over in v.road), else
          the maneuver's description (hud_street "road": not that) */
-      rgc_copy(rgc_f.road, sizeof rgc_f.road, v.road[0] || L.road_only ? v.road : v.desc);
+      if (!rgchs_exit_line(&v, rgc_f.road, sizeof rgc_f.road)) /* an exit: "Exit 23B  Ring Road" */
+        rgc_copy(rgc_f.road, sizeof rgc_f.road, v.road[0] || L.road_only ? v.road : v.desc);
       rgchs_split_dist(v.dist_s, v.dist, v.units, rgc_f.num, rgc_f.unit);
       rgc_f.night = night;
       rgc_f.fx = night == 0 && L.day >= 0 ? (unsigned)L.day : L.colour;

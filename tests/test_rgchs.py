@@ -79,6 +79,7 @@ int main(int argc, char **argv) {
     else if (!strcmp(k, "dist_s")) strcpy(v.dist_s, s);
     else if (!strcmp(k, "road")) strcpy(v.road, s);
     else if (!strcmp(k, "roadfb")) v.roadfb = atoi(s);
+    else if (!strcmp(k, "exitno")) strcpy(v.exitno, s);
     else if (!strcmp(k, "curroad")) strcpy(v.curroad, s);
     else if (!strcmp(k, "jtype")) v.jtype = atoi(s);
     else if (!strcmp(k, "step_m")) v.step_m = atoi(s);
@@ -351,6 +352,16 @@ class Mapping(unittest.TestCase):
         self.assertEqual((g['road'], g['now_road']), ('Old Road', 'Old Road'))
         g = self.map(**dict(self.BASE, type=2, roadfb=1, road='Old Road', curroad=''))
         self.assertEqual(g['now_road'], 'Old Road')
+
+    def test_exit_number_leads_the_road_on_exits_only(self):   # "Exit 23B  Ring Road", as the KOMBI's street line
+        g = self.map(**dict(self.BASE, type=8, road='Ring Road', exitno='23B'))
+        self.assertEqual(g['road'], 'Exit 23B  Ring Road')
+        g = self.map(**dict(self.BASE, type=8, roadfb=1, road='Old Road', exitno='23B'))   # no road of its own: the number alone
+        self.assertEqual(g['road'], 'Exit 23B')
+        g = self.map(**dict(self.BASE, type=2, road='Ring Road', exitno='23B'))           # a plain right turn: no exit line
+        self.assertEqual(g['road'], 'Ring Road')
+        g = self.map(**dict(self.BASE, type=8, road='Ring Road'))                          # an exit without a number
+        self.assertEqual(g['road'], 'Ring Road')
 
     def test_lanes(self):
         # lanes left to right: not good, left; good straight; preferred straight + right with the right highlighted; good with two ways

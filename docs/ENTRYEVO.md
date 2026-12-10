@@ -69,7 +69,9 @@ Checked in the emulated unit with `RGCINEMO_SELFTEST=link` (the real NmeTranspor
 identification 113 -> 125 bytes with the lane fields, checksums valid; StartRouteGuidanceUpdates 22 -> 34 bytes with SupportsExitInfo;
 521 bytes of a phone's IdentificationAccepted, an off-ramp maneuver with ExitInfo "23B", its lanes and three updates through Recv in
 7-byte pieces, unchanged, decoded (lanes 1/0, 1/0, 2/45). The 6WA HUD drew the off-ramp arrow with the three lanes.
-The exit number is decoded (rg_view exitno) but, as on NBT Evo, only the KOMBI sender draws it; the HUD pictures have none.
+The exit number (ExitInfo, or "Take exit 23B" in the description) now leads the HUD's street line on exit maneuvers, as on the
+KOMBI: "Exit 23B  Ring Road" (rgchs.c, so every librghook-chs build has it, NBT Evo included; also in
+chs_guidance.road for clusters that draw their own picture). Seen on the emulated 6WA: "Exit 23B  Ring Road", 300 m, arrow, lanes.
 
 ## Not done
 
