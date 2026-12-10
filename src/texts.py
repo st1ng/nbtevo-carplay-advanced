@@ -13,6 +13,7 @@ TEXTS = {
     5: 'CarPlay directions in HUD',
     34: 'CarPlay map in HUD (beta)',
     58: 'CarPlay map in cluster (beta)',
+    60: 'CarPlay guidance in HUD (beta)',
     18: 'HUD settings',
     35: 'Map size',
     36: 'Normal',
