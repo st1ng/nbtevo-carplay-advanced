@@ -466,10 +466,13 @@ static void *as_alt_display(void) {
     as_set(d, "adjacentViewAreas", adj);
     if (adj)
       g_cf.release(adj);
-    as_set_int(d, "uiAppearanceMode", 0);
-    as_set_int(d, "uiAppearanceSetting", 0);
-    as_set_int(d, "mapAppearanceMode", g_as_map_app < 0 ? 0 : g_as_map_app);
-    as_set_int(d, "mapAppearanceSetting", g_as_map_app < 0 ? 0 : g_as_map_app);
+    /* "Force HUD black" (hud_black): dark (mode 1), always (setting 2) from the start, as LIVI's info.rs describes a dark cluster;
+       as_black sends the same as commands after showUI */
+    int black = flag_set("hud_black");
+    as_set_int(d, "uiAppearanceMode", black);
+    as_set_int(d, "uiAppearanceSetting", black ? 2 : 0);
+    as_set_int(d, "mapAppearanceMode", black ? 1 : g_as_map_app < 0 ? 0 : g_as_map_app);
+    as_set_int(d, "mapAppearanceSetting", black ? 2 : g_as_map_app < 0 ? 0 : g_as_map_app);
   }
   if (g_as_show == 2) { /* LIVI's info.rs display(): initialURL in the display's entry */
     void *url = g_cf.str(0, g_as_url, AS_UTF8);

@@ -1739,7 +1739,8 @@ const bool kHudOnly = true;
 const bool kHudOnly = false;
 #endif
 inline bool inHudMenu(int i) {
-  return i == OPT_HUD || i == OPT_FILL || i == OPT_BLINK || i == OPT_HUDDBG || i == OPT_PAD;
+  return i == OPT_HUD || i == OPT_FILL || i == OPT_BLINK || i == OPT_HUDDBG || i == OPT_PAD || i == OPT_HUDVIDEO || i == OPT_CLMAP ||
+         i == OPT_CARD || i == OPT_BLACK;  // 1.6.0: the HUD picture rows too (libcppinch.so + libcppip.so in the --hud file set)
 }
 // The HUD-only menu's "Enable touchpad" and "Touchpad sensitivity" (1.5.0, issue #29: BMW F06, iDrive 6 HMI ID5_2403-525-2403A
 // Build 1, a --hud install): iDrive 6's HMI passes the touchpad to CarPlay itself, but Connectivity's carplay.ini there had no
@@ -1765,6 +1766,23 @@ void hudPadApply() {
     flagSet(kConnOurs, false);
 }
 
+// Connectivity with libcppinch.so for the HUD picture (the alt-screen probe and the player). Full install: whenever something needs it
+// (needConn). HUD-only (1.6.0): only while a HUD picture row is on (alt_screen), and with no_pinch, so libcppinch.so keeps CarPlay's
+// own one-finger touchpad (iDrive 6's HMI does the touchpad itself); off: the wrapper goes at the next boot.
+const char *const kNoPinch = "/var/opt/hmi/data/rw/carplaymenu/no_pinch";
+void hudConn() {
+  if (!kHudOnly) {
+    if (needConn())
+      connOn();
+    return;
+  }
+  if (g_altScreen) {
+    flagSet(kNoPinch, true);
+    connOn();
+  } else
+    shadowOff(kConnectivityShadow);
+}
+
 void applyAtStart() {
   char b[200];
   if (kHudOnly) {
@@ -1773,6 +1791,8 @@ void applyAtStart() {
              g_options[OPT_PAD].on, padMm(), flagGet(kIdrive6) ? " iDrive 6" : "");
     logLine(b);
     hudPadApply();  // Connectivity's carplay.ini copy for the next boot (iDrive 6)
+    if (g_altScreen)
+      hudConn();  // the HUD picture: Connectivity's wrapper made again (a new binary copy after a software update)
     return;  // the rest: mm-ipod reads the switches when CarPlay connects
   }
   if (g_safe) {
@@ -2169,8 +2189,8 @@ bool toggle(int i) {
     if (on)
       urlCard(i == OPT_CARD);
     mapTicks();
-    if (!g_safe && needConn())
-      connOn();  // Connectivity with libcppinch.so (the alt-screen probe) from its next start
+    if (!g_safe)
+      hudConn();  // Connectivity with libcppinch.so (the alt-screen probe) from its next start
     char b[160];
     snprintf(b, sizeof b, "CarPlayMenu: %s -> %s (applies after restart)", g_options[i].label, g_options[i].on ? "ON" : "OFF");
     logLine(b);
@@ -2494,7 +2514,7 @@ bool appOnInit(bmw::PluginApp *self) {
     r.stub = onRestart;
     self->addHandler(kActRestart, r);
   }
-  if (!kHudOnly) {  // "HUD settings": the map and the tester options (full install only)
+  {  // "HUD settings": the map and the tester options (both menus since 1.6.0)
     typedef bool (*PStub)(void *, const bmw::Parcel &);
     static const PStub size[2] = { onPick<0, 0>, onPick<0, 1> };
     static const PStub col[3] = { onPick<1, 0>, onPick<1, 1>, onPick<1, 2> };
@@ -2522,7 +2542,7 @@ bool appOnInit(bmw::PluginApp *self) {
   int ct = carLevel();
   for (int k = 0; k < kCarN; k++)
     self->updateModel(kCars[k].model, k == ct);
-  if (!kHudOnly) {
+  {
     mapTicks();
     pickTick(kMostTx, 3, mostTxLevel());
     for (int k = 0; k < 3; k++)
