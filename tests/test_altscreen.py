@@ -302,6 +302,9 @@ int main(int argc, char **argv) {
     if (t == 111) printf("physical %lld %lld\n", gi(e, S(0, "widthPhysical", 0), &x), gi(e, S(0, "heightPhysical", 0), &x));
     char iu[200]; void *iuo = get(e, S(0, "initialURL", 0));
     if (iuo) { cs(iuo, iu, sizeof iu, 0); printf("initialURL %s\n", iu); }
+    if (t == 111 && get(e, S(0, "uiAppearanceMode", 0)))
+      printf("appearance ui %lld %lld map %lld %lld\n", gi(e, S(0, "uiAppearanceMode", 0), &x), gi(e, S(0, "uiAppearanceSetting", 0), &x),
+             gi(e, S(0, "mapAppearanceMode", 0), &x), gi(e, S(0, "mapAppearanceSetting", 0), &x));
   }
   void *o = prop(0, 0, S(0, "audioFormats", 0), 0, &err);
   char b[64]; cs(o, b, sizeof b, 0); printf("other %s\n", b);
@@ -403,6 +406,13 @@ class AltScreenProbe(unittest.TestCase):
         self.assertIn('ext audioFormats\n', out, raw)                                           # extendedFeatures as it was
         self.assertIn('setup 0 -6735 calls 2', out, raw)
         self.assertIn('extendedFeatures 2', log)
+
+    def test_force_hud_black_in_the_display_entry(self):
+        # hud_black: the alternate display described dark (1), always (2), for UI and map, from the start (LIVI info.rs)
+        out, all_, log = run('640 480 2 1\n', sw={'hud_black': '1'})
+        self.assertIn('appearance ui 1 2 map 1 2', out, all_)
+        out, raw, log = run('640 480 2 1\n')
+        self.assertIn('appearance ui 0 0 map 0 0', out, raw)
 
     def test_refuse_111_answers_unsupported_without_the_stock_code(self):
         out, raw, log = run('640 480 2 1 1\n')

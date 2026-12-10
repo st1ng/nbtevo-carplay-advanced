@@ -87,9 +87,10 @@ RGHOOKS='librghook.so librghook-kombi.so librghook-most.so librghook-both.so lib
 FILES_FULL="CarPlayMenu.manifest CarPlayMenu.xml CarPlayMenu_ALL_Texts.zip CarPlayMenu_ALL_Images.zip libCarPlayMenu.so $RGHOOKS libcppinch.so libcppip.so libcpreboot.so libcpprobe.so boot.sh restart.sh libclusterhud-svc.so clusterhud.version"
 LIBS_FULL="libCarPlayMenu.so $RGHOOKS libcppinch.so libcppip.so libcpreboot.so libcpprobe.so libclusterhud-svc.so"
 # HUD-only: the route guidance, and the HUD-only menu (libCarPlayMenu-hud.so / CarPlayMenu-hud.xml, installed as libCarPlayMenu.so /
-# CarPlayMenu.xml; the HMI shows it where the car is coded for apps). The mm-ipod wrapper is built on the unit.
-FILES_HUD="$RGHOOKS libcpprobe.so libcpreboot.so boot.sh restart.sh CarPlayMenu.manifest CarPlayMenu-hud.xml CarPlayMenu_ALL_Texts.zip CarPlayMenu_ALL_Images.zip libCarPlayMenu-hud.so libclusterhud-svc.so clusterhud.version"
-LIBS_HUD="$RGHOOKS libcpprobe.so libcpreboot.so libCarPlayMenu-hud.so libclusterhud-svc.so"     # libcpreboot.so: "restart" where there is no OnOffDSICommander
+# CarPlayMenu.xml; the HMI shows it where the car is coded for apps). The mm-ipod wrapper is built on the unit. libcppinch.so and
+# libcppip.so (1.6.0): the HUD picture rows (CarPlay map / guidance in HUD), Connectivity's wrapper written by the menu only while one is on.
+FILES_HUD="$RGHOOKS libcppinch.so libcppip.so libcpprobe.so libcpreboot.so boot.sh restart.sh CarPlayMenu.manifest CarPlayMenu-hud.xml CarPlayMenu_ALL_Texts.zip CarPlayMenu_ALL_Images.zip libCarPlayMenu-hud.so libclusterhud-svc.so clusterhud.version"
+LIBS_HUD="$RGHOOKS libcppinch.so libcppip.so libcpprobe.so libcpreboot.so libCarPlayMenu-hud.so libclusterhud-svc.so"     # libcpreboot.so: "restart" where there is no OnOffDSICommander
 FILES=$FILES_FULL
 LIBS=$LIBS_FULL
 apply_mode() {    # set FILES/LIBS from $MODE (default full)

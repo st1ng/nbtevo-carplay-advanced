@@ -258,7 +258,10 @@ class InstallTest(Base):
         self.assertEqual((self.p['PLUGIN'] / 'libCarPlayMenu.so').read_bytes(), elf(b'newlibCarPlayMenu-hud.so'))
         self.assertIn('hud="1"', (self.p['PLUGIN'] / 'CarPlayMenu.xml').read_text())
         self.assertFalse((self.p['PLUGIN'] / 'libCarPlayMenu-hud.so').exists())
-        self.assertFalse((self.p['PLUGIN'] / 'libcppinch.so').exists())                # no HMI-side hooks
+        # 1.6.0: the HUD picture rows' Connectivity hook and player are there, but nothing wraps Connectivity until the menu does
+        self.assertTrue((self.p['PLUGIN'] / 'libcppinch.so').exists())
+        self.assertTrue((self.p['PLUGIN'] / 'libcppip.so').exists())
+        self.assertFalse((self.p['SETTINGS'] / 'Connectivity').exists())
         self.assertTrue((self.p['PLUGIN'] / 'hud_only').exists())
         # 1.5.0 (issue #29): Restart to apply in the HUD-only menu (restart.sh), and the marker that lets its touchpad rows write
         # Connectivity's carplay.ini copy (iDrive 6 only)

@@ -1,6 +1,6 @@
 """1.6.0: "HUD settings" - the HUD map's size, colours, scale and detail rewrite their own fields of hud_video / alt_screen (or the
 .off copies while the map is off), and the menu reads them back. The block of cpm.cpp is compiled on the host against a temporary
-folder; the menu XMLs: the map and tester rows in the full menu only."""
+folder; the menu XMLs: the map and tester rows in both menus (1.6.0), the zoom tester row in the full one only."""
 import re, subprocess, tempfile, unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -95,7 +95,7 @@ class MenuHudMap(unittest.TestCase):
             r = self.run_in(d, 0, 0, 2, 0)  # back to the HUD: display 0 again
             self.assertEqual(r['hud_video.off'], '248 116 64 0 0 438 0 1 40')
 
-    def test_full_menu_only(self):
+    def test_hud_rows_in_both_menus(self):
         def app(f):
             t = (ROOT / 'plugin' / f).read_text()
             return ET.fromstring(t[t.index('<pluginApps'):]).find('pluginApp')
@@ -103,7 +103,11 @@ class MenuHudMap(unittest.TestCase):
         hud = [c.get('action') for c in app('CarPlayMenu-hud.xml').find("hmiStates/hmiState[@id='81']/components")]
         self.assertEqual(full[:5], ['158', '170', '186', '202', '218'])  # map size, colours, scale, detail, covers the arrow
         self.assertEqual(full[-1], '222')                                 # tester options last
-        self.assertEqual(hud, ['92', '84', '88', '108'])                  # the HUD-only menu: the effects only
+        self.assertEqual(hud, full)                                       # 1.6.0: the HUD-only menu has the same page
+        tester = [c.get('action') for c in app('CarPlayMenu-hud.xml').find("hmiStates/hmiState[@id='223']/components")]
+        self.assertEqual(tester, ['225', '241', '245'])                   # without the zoom tester row (no knob there)
+        main = [c.get('action') for c in app('CarPlayMenu-hud.xml').find("hmiStates/hmiState[@id='20']/components")]
+        self.assertEqual(main[:4], ['8', '154', '254', '262'])
 
 
 CARD_MAIN = r"""
@@ -182,7 +186,7 @@ class MenuCard(unittest.TestCase):
         self.assertEqual(rows[rows.index('154'):rows.index('154') + 3], ['154', '254', '262'])
         t = (ROOT / 'plugin' / 'CarPlayMenu-hud.xml').read_text()
         app = ET.fromstring(t[t.index('<pluginApps'):]).find('pluginApp')
-        self.assertNotIn('262', [c.get('action') for c in app.find("hmiStates/hmiState[@id='20']/components")])
+        self.assertIn('262', [c.get('action') for c in app.find("hmiStates/hmiState[@id='20']/components")])  # the HUD-only menu too
 
 
 if __name__ == '__main__':
