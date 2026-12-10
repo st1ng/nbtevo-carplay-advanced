@@ -31,6 +31,7 @@ TEXTS = {
     48: 'Sharper (1.5x)',
     49: 'Sharpest (2x)',
     50: 'Map covers the arrow',
+    61: 'Force HUD black',
     19: 'Fill toward the turn',
     20: 'Blink near the turn',
     21: 'Effect colour',

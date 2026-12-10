@@ -219,6 +219,7 @@ enum {
   OPT_CLMAP,
   OPT_ZCMD,
   OPT_CARD,
+  OPT_BLACK,
   OPT_N
 };
 Option g_options[OPT_N] = {
@@ -244,6 +245,8 @@ Option g_options[OPT_N] = {
   // 1.6.0: "native guidance": the same player and files as "CarPlay map in HUD", but the iPhone is asked for its own turn card
   // (alt_screen_url kCardUrl, urlCard) instead of the map; the three rows are exclusive (mapTicks)
   { "hud_video", 262, 263, "CarPlay guidance in HUD", false },
+  // HUD settings: the alternate display asked for the dark appearance, always (altscreen.h as_black, after each showUI)
+  { "hud_black", 266, 267, "Force HUD black", false },
 };
 const unsigned kActRestart = 9;
 bool g_media, g_padTilts;  // test switches media_gestures, touchpad_tilts
@@ -2371,6 +2374,9 @@ bool onClMap(void *, const bmw::Parcel &) {
 bool onCard(void *, const bmw::Parcel &) {
   return toggle(OPT_CARD);
 }
+bool onBlack(void *, const bmw::Parcel &) {
+  return toggle(OPT_BLACK);
+}
 bool onZoomRev(void *, const bmw::Parcel &) {
   return toggle(OPT_ZREV);
 }
@@ -2446,7 +2452,7 @@ void *g_vtbl[2 + kVtblSlots];
 
 bool appOnInit(bmw::PluginApp *self) {
   typedef bool (*Stub)(void *, const bmw::Parcel &);
-  static const Stub stubs[OPT_N] = { onFullscreen, onKnob, onPad, onTap, onTwo, onZoom, onHud, onFill, onBlink, onHudDbg, onHudVideo, onZoomRev, onClMap, onZoomCmd, onCard };
+  static const Stub stubs[OPT_N] = { onFullscreen, onKnob, onPad, onTap, onTwo, onZoom, onHud, onFill, onBlink, onHudDbg, onHudVideo, onZoomRev, onClMap, onZoomCmd, onCard, onBlack };
   static const Stub sens[3] = { onSensLow, onSensMid, onSensHigh };
   for (int i = 0; i < OPT_N; i++) {
     if (kHudOnly && !inHudMenu(i))
