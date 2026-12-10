@@ -65,6 +65,12 @@ Waze 5.23 / 5.24 sends no route guidance data: it never opts in to navigation me
 a fixed 1:8000 that ignores `changeMapZoomLevel`. In their lab, iOS drew Waze's turn card in the cluster scene on the root URL. On
 `/map`, Waze showed ETA and road name with no card. harman-f saw `/instructioncard` black on Waze. W1 decides which applies to us.
 
+Waze on other cars (web, 2026-12-10): since Waze 5.4 (February 2025) it shows in CarPlay's video cluster on BMW iDrive 8 / 8.5 / 9,
+Ford SYNC 4 and Polestar: a map, with the next turn, its distance and the speed limit according to one iX test. It does not work
+where the car draws guidance itself from the phone's data: nothing on BMW's HUD (iDrive 8 too), on iDrive 7 clusters / HUDs, or on
+Toyota / Lexus clusters (Waze 5.26, October 2026), while Apple Maps and Google Maps show there. So Waze reaches a cluster only as
+pixels in the cluster video, which is what N1 / W1 take into our HUD.
+
 LIVI (f-io/LIVI at 35223bf, 2026-12-10), read for tips:
 - What we use already, confirmed: `showUI {uuid, url}` then `forceKeyFrame {uuid}`; `.../instructioncard` with no query string (LIVI's
   card choice); `maxFPS` per display (LIVI 60 for the cluster, user can lower; we send 10); no bit-rate or keyframe-interval hint
