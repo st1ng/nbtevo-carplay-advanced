@@ -262,6 +262,8 @@ class InstallTest(Base):
         self.assertTrue((self.p['PLUGIN'] / 'libcppinch.so').exists())
         self.assertTrue((self.p['PLUGIN'] / 'libcppip.so').exists())
         self.assertFalse((self.p['SETTINGS'] / 'Connectivity').exists())
+        # ... and the original Connectivity is kept, so an uninstall can always go back to it (1.6.0)
+        self.assertEqual((self.p['BACKUPS'] / 'originals/Connectivity').read_bytes(), self.p['CONNECTIVITY'].read_bytes())
         self.assertTrue((self.p['PLUGIN'] / 'hud_only').exists())
         # 1.5.0 (issue #29): Restart to apply in the HUD-only menu (restart.sh), and the marker that lets its touchpad rows write
         # Connectivity's carplay.ini copy (iDrive 6 only)
@@ -294,7 +296,9 @@ class InstallTest(Base):
         (s / 'hud_guidance').write_bytes(b'')                          # as 1.3.2 left it
         kept = {'hud_fill': '1', 'hud_colour': '2\n', 'hud_debug': '1', 'debug_log': '1', 'hud_handles': '1 2 3 4 5 6\n',
                 'kombi_road_max': '16\n', 'kombi_road_ruler': '1',                    # 1.3.5: the KOMBI street's width too
-                'remap_touchpad': '1', 'touchpad_mm': '175', 'hud_texts_seen': '12 16 13\n'}   # 1.5.0: iDrive 6 touchpad, #28
+                'remap_touchpad': '1', 'touchpad_mm': '175', 'hud_texts_seen': '12 16 13\n',  # 1.5.0: iDrive 6 touchpad, #28
+                'hud_video': '277 160 0 0 0 438 0 1 40 1\n', 'hud_black': '1', 'alt_screen': '640 368 2 1 2 16 1 300 10\n',
+                'alt_screen_url': 'maps:/car/instrumentcluster/instructioncard\n', 'alt_view2': '248 116 158 0\n'}  # 1.6.0: the HUD picture
         for n, v in kept.items():
             (s / n).write_text(v)
         (s / 'fullscreen').write_text('1')                              # a full install's switch: not part of a turn-by-turn one
