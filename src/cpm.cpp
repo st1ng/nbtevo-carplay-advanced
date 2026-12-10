@@ -218,6 +218,7 @@ enum {
   OPT_ZREV,
   OPT_CLMAP,
   OPT_ZCMD,
+  OPT_CARD,
   OPT_N
 };
 Option g_options[OPT_N] = {
@@ -240,6 +241,9 @@ Option g_options[OPT_N] = {
   // Tester options: "Enable rotation as zoom" sends CarPlay's changeMapZoomLevel for the main screen's map (altscreen.h, pinch.c);
   // this goes back to the hidden two-finger pinch of up to 1.6.0-beta.2 (pinch.c reads it every second)
   { "zoom_pinch", 258, 259, "Rotation zoom by pinch (old)", false },
+  // 1.6.0: "native guidance": the same player and files as "CarPlay map in HUD", but the iPhone is asked for its own turn card
+  // (alt_screen_url kCardUrl, urlCard) instead of the map; the three rows are exclusive (mapTicks)
+  { "hud_video", 262, 263, "CarPlay guidance in HUD", false },
 };
 const unsigned kActRestart = 9;
 bool g_media, g_padTilts;  // test switches media_gestures, touchpad_tilts
@@ -1834,6 +1838,10 @@ void setOpt(int i, bool on) {
 const char *const kHudVideoAlt = "248 116 2 1 2 16 1 300 10";
 const char *const kHudVideoUrl = "maps:/car/instrumentcluster/map?showETA=no&maneuverLayout=topAligned&showSpeedLimit=no";
 const char *const kHudVideoDef = "248 116 64 0 0 438 0 1 40";
+// "CarPlay guidance in HUD (beta)", native guidance: CarPlay's own turn card (DashBoard's instruction card, itemType 2: maneuver arrow,
+// distance, street; no map) asked for with this URL and drawn by the same player as C05 pictures. The card changes only at a new
+// distance or maneuver (DiPlay: 0-5 kbit/s against 0.3-4 Mbit/s for the map), so few pictures go over MOST. Car-untested.
+const char *const kCardUrl = "maps:/car/instrumentcluster/instructioncard";
 void fileWrite(const char *path, const char *text) {
   int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0666);
   if (fd < 0)
@@ -1876,6 +1884,42 @@ void hudVideoSet(bool on) {
   g_options[OPT_HUDVIDEO].on = flagGet(v);
   g_altScreen = flagGet(alt);
   g_app->updateModel(g_options[OPT_HUDVIDEO].model, g_options[OPT_HUDVIDEO].on);
+}
+// alt_screen_url is the card's: what the menu shows as "CarPlay guidance in HUD" (with hud_video on)
+bool urlIsCard() {
+  char p[128], b[96] = { 0 };
+  snprintf(p, sizeof p, "%s/alt_screen_url", kCfgDir);
+  int fd = open(p, 0);
+  if (fd < 0)
+    return false;
+  long n = read(fd, b, sizeof b - 1);
+  close(fd);
+  u32 k = strLen(kCardUrl);
+  if (n < (long)k)
+    return false;
+  for (u32 j = 0; j < k; j++)
+    if (b[j] != kCardUrl[j])
+      return false;
+  return true;
+}
+// card: the card's URL in alt_screen_url, the one there before put aside as alt_screen_url.prev; not: that one back (or, with an
+// alt_screen and none put aside, the map's URL)
+void urlCard(bool card) {
+  char url[128], prev[128], alt[128];
+  snprintf(url, sizeof url, "%s/alt_screen_url", kCfgDir);
+  snprintf(prev, sizeof prev, "%s/alt_screen_url.prev", kCfgDir);
+  snprintf(alt, sizeof alt, "%s/alt_screen", kCfgDir);
+  bool is = urlIsCard();
+  if (card && !is) {
+    unlink(prev);
+    if (flagGet(url))
+      rename(url, prev);
+    fileWrite(url, kCardUrl);
+  } else if (!card && is) {
+    unlink(url);
+    if (!(flagGet(prev) && rename(prev, url) == 0) && flagGet(alt))
+      fileWrite(url, kHudVideoUrl);
+  }
 }
 
 // ---- "HUD settings": the HUD map's settings and the tester options ---------------------------------------------------------------
@@ -2031,10 +2075,13 @@ void mapTicks() {
   char v[128];
   snprintf(v, sizeof v, "%s/hud_video", kCfgDir);
   bool on = flagGet(v);
-  g_options[OPT_HUDVIDEO].on = on && size != 2;
-  g_options[OPT_CLMAP].on = on && size == 2;
+  bool card = on && urlIsCard();
+  g_options[OPT_HUDVIDEO].on = on && !card && size != 2;
+  g_options[OPT_CLMAP].on = on && !card && size == 2;
+  g_options[OPT_CARD].on = card;
   g_app->updateModel(g_options[OPT_HUDVIDEO].model, g_options[OPT_HUDVIDEO].on);
   g_app->updateModel(g_options[OPT_CLMAP].model, g_options[OPT_CLMAP].on);
+  g_app->updateModel(g_options[OPT_CARD].model, g_options[OPT_CARD].on);
   pickTick(kMapSize, 2, size);
   pickTick(kMapCol, 3, col);
   pickTick(kMapDpi, 3, dpi);
@@ -2107,13 +2154,17 @@ void pickRegister(bmw::PluginApp *self, const Pick *g, int n, bool (*const *stub
 // guidance (mm-ipod with librghook.so).
 bool toggle(int i) {
   bool on = !g_options[i].on;
-  if (i == OPT_HUDVIDEO || i == OPT_CLMAP) {  // one player: the HUD or the cluster; a row ticked while the other is on moves it
-    int size, col, dpi, det;
+  if (i == OPT_HUDVIDEO || i == OPT_CLMAP || i == OPT_CARD) {  // one player: HUD map, cluster map or the card; a row ticked while
+    int size, col, dpi, det;                                       // another is on moves it
     mapLevels(size, col, dpi, det);
     on = !g_options[i].on;
     if (on)
       mapApply(i == OPT_CLMAP ? 2 : size == 2 ? 0 : size, col, dpi, det);
+    else
+      urlCard(false);  // before hudVideoSet: an alt_screen of ours goes away with its URL
     hudVideoSet(on);
+    if (on)
+      urlCard(i == OPT_CARD);
     mapTicks();
     if (!g_safe && needConn())
       connOn();  // Connectivity with libcppinch.so (the alt-screen probe) from its next start
@@ -2317,6 +2368,9 @@ bool onZoomCmd(void *, const bmw::Parcel &) {
 bool onClMap(void *, const bmw::Parcel &) {
   return toggle(OPT_CLMAP);
 }
+bool onCard(void *, const bmw::Parcel &) {
+  return toggle(OPT_CARD);
+}
 bool onZoomRev(void *, const bmw::Parcel &) {
   return toggle(OPT_ZREV);
 }
@@ -2392,7 +2446,7 @@ void *g_vtbl[2 + kVtblSlots];
 
 bool appOnInit(bmw::PluginApp *self) {
   typedef bool (*Stub)(void *, const bmw::Parcel &);
-  static const Stub stubs[OPT_N] = { onFullscreen, onKnob, onPad, onTap, onTwo, onZoom, onHud, onFill, onBlink, onHudDbg, onHudVideo, onZoomRev, onClMap, onZoomCmd };
+  static const Stub stubs[OPT_N] = { onFullscreen, onKnob, onPad, onTap, onTwo, onZoom, onHud, onFill, onBlink, onHudDbg, onHudVideo, onZoomRev, onClMap, onZoomCmd, onCard };
   static const Stub sens[3] = { onSensLow, onSensMid, onSensHigh };
   for (int i = 0; i < OPT_N; i++) {
     if (kHudOnly && !inHudMenu(i))

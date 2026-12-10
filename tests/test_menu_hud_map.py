@@ -106,5 +106,84 @@ class MenuHudMap(unittest.TestCase):
         self.assertEqual(hud, ['92', '84', '88', '108'])                  # the HUD-only menu: the effects only
 
 
+CARD_MAIN = r"""
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <string>
+typedef unsigned u32;
+static std::string g_dir;
+#define kCfgDir g_dir.c_str()
+u32 strLen(const char *s) { return (u32)strlen(s); }
+bool flagGet(const char *p) { int fd = open(p, 0); if (fd < 0) return false; close(fd); return true; }
+void fileWrite(const char *path, const char *text) { int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0666); if (fd < 0) return; long w = write(fd, text, strLen(text)); (void)w; close(fd); }
+CONSTS
+BLOCK
+int main(int argc, char **argv) {
+  g_dir = argv[1];
+  urlCard(atoi(argv[2]));
+  printf("%d\n", urlIsCard());
+  return 0;
+}
+"""
+
+
+class MenuCard(unittest.TestCase):
+    """1.6.0: "CarPlay guidance in HUD" (native guidance) = the map player with CarPlay's turn card URL; the URL before is put aside
+    and comes back."""
+    CARD = 'maps:/car/instrumentcluster/instructioncard'
+
+    @classmethod
+    def setUpClass(cls):
+        cpm = (ROOT / 'src' / 'cpm.cpp').read_text()
+        consts = '\n'.join(l for l in cpm.splitlines() if l.startswith(('const char *const kHudVideoUrl', 'const char *const kCardUrl')))
+        block = cpm[cpm.index('bool urlIsCard()'):cpm.index('// ---- "HUD settings"')]
+        cls.tmp = tempfile.TemporaryDirectory()
+        d = Path(cls.tmp.name)
+        (d / 'c.cpp').write_text(CARD_MAIN.replace('CONSTS', consts).replace('BLOCK', block))
+        cls.exe = str(d / 'c')
+        subprocess.run(['c++', '-std=c++11', '-Wall', '-o', cls.exe, str(d / 'c.cpp')], check=True)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def card(self, d, on):
+        return subprocess.run([self.exe, str(d), str(int(on))], capture_output=True, text=True, check=True).stdout.strip()
+
+    def test_card_and_back_keeps_the_url_before(self):
+        with tempfile.TemporaryDirectory() as d:
+            u = Path(d, 'alt_screen_url')
+            u.write_text('maps:/car/instrumentcluster/map?x=1')
+            self.assertEqual(self.card(d, 1), '1')
+            self.assertEqual(u.read_text(), self.CARD)
+            self.assertEqual(self.card(d, 1), '1')  # twice: the one put aside stays
+            self.assertEqual(self.card(d, 0), '0')
+            self.assertEqual(u.read_text(), 'maps:/car/instrumentcluster/map?x=1')
+            self.assertFalse(Path(d, 'alt_screen_url.prev').exists())
+
+    def test_back_without_one_before(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.card(d, 1)
+            Path(d, 'alt_screen').write_text('248 116 2 1 2 16 1 300 10')
+            self.assertEqual(self.card(d, 0), '0')  # an alt_screen: the map's URL
+            self.assertTrue(Path(d, 'alt_screen_url').read_text().startswith('maps:/car/instrumentcluster/map?'))
+        with tempfile.TemporaryDirectory() as d:
+            self.card(d, 1)
+            self.card(d, 0)  # none: no URL (altscreen.h's own default)
+            self.assertFalse(Path(d, 'alt_screen_url').exists())
+
+    def test_main_page_row(self):
+        t = (ROOT / 'plugin' / 'CarPlayMenu.xml').read_text()
+        app = ET.fromstring(t[t.index('<pluginApps'):]).find('pluginApp')
+        rows = [c.get('action') for c in app.find("hmiStates/hmiState[@id='20']/components")]
+        self.assertEqual(rows[rows.index('154'):rows.index('154') + 3], ['154', '254', '262'])
+        t = (ROOT / 'plugin' / 'CarPlayMenu-hud.xml').read_text()
+        app = ET.fromstring(t[t.index('<pluginApps'):]).find('pluginApp')
+        self.assertNotIn('262', [c.get('action') for c in app.find("hmiStates/hmiState[@id='20']/components")])
+
+
 if __name__ == '__main__':
     unittest.main()
