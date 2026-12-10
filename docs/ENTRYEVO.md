@@ -27,8 +27,34 @@ guest: the clusterhud service (`CHS_KEEP=1 CHS_MOST_HOSTS=101`), then
 Result: the HUD showed "Baker Street", the distance and the right-turn arrow with its lanes; at the route's end (Arrived, NoRouteSet) the
 picture was taken back.
 
+## Inside Cinemo's CARPLAY: librghook-cinemo.so (src/rgcinemo.c)
+
+Cinemo (002_079) implements iAP2 route guidance completely; CARPLAY never turns it on. The preload (`LD_PRELOAD` into CARPLAY)
+interposes `CinemoCreateIAP`, swaps the new ICinemoIAP's `Open` (vtable +0x14, in a copy of the vtable) and in it:
+- adds to the identification pool (CinemoIAPConfig +0x04) `IAP_RGD_COMPONENT_NAME` and the five `IAP_RGD_MAX_*` at index 1
+  (Cinemo searches from 1; an entry at 0 fails identification) and 0x5200/0x5203 to `SEND_MSGS`, 0x5201/0x5202 to `RECV_MSGS`
+  (Cinemo does not add them);
+- sets the route guidance listener (CinemoIAPConfig +0x34; without one Cinemo drops the updates);
+- after the real `Open` returns 0 (identification accepted), calls `StartRouteGuidanceUpdates({1, &id})` (vtable +0x10c; 13 =
+  not open), retried for 10 s.
+Cinemo's two callbacks get its decoded structs (0x78 / 0x44 bytes); they are written back as iAP2 0x5201 / 0x5202 and handed to
+rghook.c's decoder, so the rest is the NBT Evo path. This Cinemo ignores lane guidance and exit info: arrows, distances, roads.
+The layout and the call sequence come from our own disassembly of 3bb8 002_079_004 (addresses in the session notes'
+cinemo-rgd.md).
+
+Checked in the emulated unit (2026-12-10), no iPhone:
+- `RGCINEMO_SELFTEST=1` (outside CARPLAY, on the real libNmeSDK): CinemoCreateIAP interposed and Open hooked; every
+  identification item accepted (the pool holds 1 route guidance component and 2 message ids per list); Start before Open = 13.
+  Then a route through the two callbacks in Cinemo's struct layout: the 6WA HUD drew "Station Road" and the left-turn arrow.
+- Preloaded into the real CARPLAY: it loads and CARPLAY runs on. CARPLAY reports itself off in the emulator (coding / feature
+  activation 0 0 0), so it never opens an iPhone link there.
+
+Not checked: a real `Open` with an iPhone (Bluetooth `iap://dbus://<mac>/3` through the Entry Evo BT stack's D-Bus, or the Wi-Fi
+transport inside the CarPlay session), the phone's acceptance of the component, the updates arriving. Emulating that needs
+CarPlay switched on in CARPLAY, a stand-in for the BT stack's D-Bus iAP2 interface and one for the Apple authentication chip
+(I2C), plus a link-level phone (IDEmu's fakephone).
+
 ## Not done
 
-- The real source: a preload into Cinemo's CARPLAY that adds the route-guidance component and passes the 0x52xx messages to
-  `rge_message()` (clusterhud docs/ENTRYNAV2.md step 5). Needs Cinemo's CARPLAY from the car's version and a real iPhone to test.
+- A car test of librghook-cinemo.so with an iPhone, and the systemd drop-in that preloads it into CARPLAY.
 - Installer, boot-crash guard, menu switches (read from `RGHOOK_CFG`), a car.

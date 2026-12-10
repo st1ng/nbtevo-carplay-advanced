@@ -1,0 +1,428 @@
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* rgcinemo.c - librghook-cinemo.so: an LD_PRELOAD into Entry Evo's CARPLAY (Cinemo NME SDK, 002_079) that turns on the iPhone's
+   iAP2 route guidance and draws it in the HUD through clusterhud, with the NBT Evo decoder and pictures (rgentry.c -> rghook.c,
+   rgchs.c). Written from our own disassembly of 3bb8 002_079_004 (docs/ENTRYEVO.md, "Cinemo"); tried in emulation without a phone only.
+
+   Cinemo implements route guidance completely, CARPLAY never asks for it. So:
+   1. CinemoCreateIAP is interposed: after the real one, the new ICinemoIAP's primary vtable is copied and its slot +0x14 (Open)
+      replaced in the copy (the SDK's own vtable is read-only and shared).
+   2. Our Open adds to the identification pool (CinemoIAPConfig +0x04) the RouteGuidanceDisplayComponent (IAP_RGD_COMPONENT_NAME
+      and the five IAP_RGD_MAX_* at index 1: Cinemo looks from index 1 on, an entry at 0 makes identification fail) and the
+      messages 0x5200 / 0x5203 (SEND_MSGS) and 0x5201 / 0x5202 (RECV_MSGS), which Cinemo does not add itself; and sets the route
+      guidance listener (config +0x34, NULL in CARPLAY: Cinemo drops the updates without one).
+   3. The real Open returns once the iPhone accepted the identification; a thread then calls StartRouteGuidanceUpdates({1, &id})
+      (vtable +0x10c, 13 = not open yet: retried for 10 s).
+   4. Cinemo's two callbacks (RouteGuidanceUpdate, RouteGuidanceManeuverUpdate) get its decoded structs; they are written back as
+      the iAP2 messages they came from (0x5201 / 0x5202) and handed to rghook.c's decoder (rge_message), so everything after it is
+      the NBT Evo path. This Cinemo keeps no lane guidance and no exit info (parameters it ignores): arrows, distances, roads only.
+
+   Switches: RGHOOK_LOG (log file, default /tmp/rghook.log here), RGHOOK_CINEMO_OFF=1 (pass everything through untouched),
+   RGCINEMO_SELFTEST=1 (outside CARPLAY: dlopen the SDK, run steps 1-2 on a real ICinemoIAP and a real metapool, read the items
+   back, then feed a short route through the callbacks; for the emulated unit, where no iPhone can connect). */
+#define RGE_CINEMO
+#include "rgentry.c"
+
+extern int pthread_create(int *, const void *, void *(*)(void *), void *);
+extern void *malloc(unsigned long);
+
+typedef int CinemoError;
+#define OPT(T, n) \
+  struct {        \
+    u8 valid;     \
+    T value;      \
+  } n
+typedef unsigned long long u64;
+struct CinemoRGUpdate { /* CinemoIAPRouteGuidanceUpdate, 0x78 bytes (libNmeVfs 0x13edb8, libNmeBaseClasses Update::store) */
+  u32 componentIdCount;
+  u16 *componentIds;
+  OPT(u8, routeGuidanceState);
+  OPT(u8, maneuverState);
+  OPT(const char *, currentRoadName);
+  OPT(const char *, destinationName);
+  OPT(u64, eta);
+  OPT(u64, timeRemaining);
+  OPT(u32, distanceRemaining);
+  OPT(const char *, distRemStr);
+  OPT(u8, distRemUnits);
+  OPT(u32, distNextMan);
+  OPT(const char *, distNextManStr);
+  OPT(u8, distNextManUnits);
+  u32 maneuverCurrentListCount;
+  u16 *maneuverCurrentList;
+  OPT(u16, maneuverCount);
+  OPT(u8, visibleInApp);
+};
+struct CinemoRGManeuver { /* CinemoIAPRouteGuidanceManeuverUpdate, 0x44 bytes (libNmeVfs 0x13f818) */
+  u32 componentIdCount;
+  u16 *componentIds;
+  u16 index;
+  OPT(const char *, description);
+  OPT(u8, type);
+  OPT(const char *, afterRoadName);
+  OPT(u32, distBetween);
+  OPT(const char *, distBetweenStr);
+  OPT(u8, distBetweenUnits);
+  OPT(u8, drivingSide);
+  OPT(u8, junctionType);
+  u32 junctionAngleCount;
+  s16 *junctionAngles;
+  OPT(s16, exitAngle);
+};
+_Static_assert(sizeof(struct CinemoRGUpdate) == 0x78, "Update size");
+_Static_assert(sizeof(struct CinemoRGManeuver) == 0x44, "ManeuverUpdate size");
+_Static_assert(__builtin_offsetof(struct CinemoRGUpdate, eta) == 0x20, "eta");
+_Static_assert(__builtin_offsetof(struct CinemoRGUpdate, maneuverCurrentListCount) == 0x68, "list");
+_Static_assert(__builtin_offsetof(struct CinemoRGUpdate, visibleInApp) == 0x74, "visible");
+_Static_assert(__builtin_offsetof(struct CinemoRGManeuver, junctionAngleCount) == 0x38, "angles");
+_Static_assert(__builtin_offsetof(struct CinemoRGManeuver, exitAngle) == 0x40, "exit");
+
+struct CinemoIAPConfig { /* 0x38 bytes: options, identification pool, the listeners; +0x34 route guidance */
+  const char *topts;
+  void *identify;
+  void *other[11];
+  void *nrg;
+};
+_Static_assert(__builtin_offsetof(struct CinemoIAPConfig, nrg) == 0x34, "nrg");
+
+/* ---- the iAP2 messages, written back from Cinemo's structs ---------------------------------------------------------------- */
+static u8 enc_buf[4096];
+static u32 enc_n;
+static void enc_begin(u32 mid) {
+  enc_buf[0] = 0x40;
+  enc_buf[1] = 0x40;
+  wbe16(enc_buf + 4, mid);
+  enc_n = 6;
+}
+static void enc_param(u32 id, const void *d, u32 n) {
+  if (enc_n + 4 + n > sizeof enc_buf)
+    return;
+  wbe16(enc_buf + enc_n, n + 4);
+  wbe16(enc_buf + enc_n + 2, id);
+  memcpy(enc_buf + enc_n + 4, d, n);
+  enc_n += 4 + n;
+}
+static void enc_u8(u32 id, u32 v) {
+  u8 b = (u8)v;
+  enc_param(id, &b, 1);
+}
+static void enc_u16(u32 id, u32 v) {
+  u8 b[2] = { (u8)(v >> 8), (u8)v };
+  enc_param(id, b, 2);
+}
+static void enc_u32(u32 id, u32 v) {
+  u8 b[4] = { (u8)(v >> 24), (u8)(v >> 16), (u8)(v >> 8), (u8)v };
+  enc_param(id, b, 4);
+}
+static void enc_u64(u32 id, u64 v) {
+  u8 b[8];
+  for (int i = 0; i < 8; i++)
+    b[i] = (u8)(v >> (56 - 8 * i));
+  enc_param(id, b, 8);
+}
+static void enc_str(u32 id, const char *s) {
+  enc_param(id, s ? s : "", (s ? strlen(s) : 0) + 1);
+}
+static void enc_end(void) {
+  wbe16(enc_buf + 2, enc_n);
+  rge_message(enc_buf, enc_n);
+}
+static volatile int enc_word; /* Cinemo may call from more than one thread */
+static void enc_lock(void) {
+  while (__atomic_exchange_n(&enc_word, 1, __ATOMIC_ACQUIRE))
+    usleep(1000);
+}
+static void enc_unlock(void) {
+  __atomic_store_n(&enc_word, 0, __ATOMIC_RELEASE);
+}
+static u32 n_upd, n_man;
+
+static CinemoError rg_on_update(void *self, const struct CinemoRGUpdate *u) {
+  (void)self;
+  if (!u)
+    return 0;
+  enc_lock();
+  enc_begin(0x5201);
+  for (u32 i = 0; i < u->componentIdCount && u->componentIds; i++)
+    enc_u16(0, u->componentIds[i]);
+  if (u->routeGuidanceState.valid)
+    enc_u8(1, u->routeGuidanceState.value);
+  if (u->maneuverState.valid)
+    enc_u8(2, u->maneuverState.value);
+  if (u->currentRoadName.valid)
+    enc_str(3, u->currentRoadName.value);
+  if (u->destinationName.valid)
+    enc_str(4, u->destinationName.value);
+  if (u->eta.valid)
+    enc_u64(5, u->eta.value);
+  if (u->timeRemaining.valid)
+    enc_u64(6, u->timeRemaining.value);
+  if (u->distanceRemaining.valid)
+    enc_u32(7, u->distanceRemaining.value);
+  if (u->distRemStr.valid)
+    enc_str(8, u->distRemStr.value);
+  if (u->distRemUnits.valid)
+    enc_u8(9, u->distRemUnits.value);
+  if (u->distNextMan.valid)
+    enc_u32(10, u->distNextMan.value);
+  if (u->distNextManStr.valid)
+    enc_str(11, u->distNextManStr.value);
+  if (u->distNextManUnits.valid)
+    enc_u8(12, u->distNextManUnits.value);
+  if (u->maneuverCurrentList && u->maneuverCurrentListCount) {
+    u8 b[128];
+    u32 n = 0;
+    for (u32 i = 0; i < u->maneuverCurrentListCount && n + 2 <= sizeof b; i++) {
+      b[n++] = (u8)(u->maneuverCurrentList[i] >> 8);
+      b[n++] = (u8)u->maneuverCurrentList[i];
+    }
+    enc_param(13, b, n);
+  }
+  if (u->maneuverCount.valid)
+    enc_u16(14, u->maneuverCount.value);
+  if (u->visibleInApp.valid)
+    enc_u8(15, u->visibleInApp.value);
+  enc_end();
+  n_upd++;
+  enc_unlock();
+  return 0;
+}
+static CinemoError rg_on_maneuver(void *self, const struct CinemoRGManeuver *m) {
+  (void)self;
+  if (!m)
+    return 0;
+  enc_lock();
+  enc_begin(0x5202);
+  for (u32 i = 0; i < m->componentIdCount && m->componentIds; i++)
+    enc_u16(0, m->componentIds[i]);
+  enc_u16(1, m->index);
+  if (m->description.valid)
+    enc_str(2, m->description.value);
+  if (m->type.valid)
+    enc_u8(3, m->type.value);
+  if (m->afterRoadName.valid)
+    enc_str(4, m->afterRoadName.value);
+  if (m->distBetween.valid)
+    enc_u32(5, m->distBetween.value);
+  if (m->distBetweenStr.valid)
+    enc_str(6, m->distBetweenStr.value);
+  if (m->distBetweenUnits.valid)
+    enc_u8(7, m->distBetweenUnits.value);
+  if (m->drivingSide.valid)
+    enc_u8(8, m->drivingSide.value);
+  if (m->junctionType.valid)
+    enc_u8(9, m->junctionType.value);
+  for (u32 i = 0; i < m->junctionAngleCount && m->junctionAngles; i++)
+    enc_u16(10, (u16)m->junctionAngles[i]);
+  if (m->exitAngle.valid)
+    enc_u16(11, (u16)m->exitAngle.value);
+  enc_end();
+  n_man++;
+  enc_unlock();
+  return 0;
+}
+static void rg_nop(void *self) {
+  (void)self;
+}
+static void *const rg_vtbl[4] = { (void *)rg_on_update, (void *)rg_on_maneuver, (void *)rg_nop, (void *)rg_nop };
+static struct {
+  void *const *vtbl;
+} rg_listener = { rg_vtbl };
+
+/* ---- the identification pool ------------------------------------------------------------------------------------------------ */
+#define RGD_ID 1
+typedef CinemoError (*add_item_fn)(void *pool, const char *name, u32 type, u32 lang, u32 a, u32 b, const void *data, u32 size,
+                                   u32 flags);
+static const char *metaname(const char *n) {
+  char sym[96];
+  snprintf(sym, sizeof sym, "CINEMO_METANAME_IAP_%s", n);
+  const char **p = (const char **)dlsym((void *)0, sym);
+  return p ? *p : 0;
+}
+static void logf2(const char *f, const char *a, int b) {
+  char t[200];
+  snprintf(t, sizeof t, f, a, b);
+  log_text(t);
+}
+static int add_rgd(void *pool) {
+  add_item_fn add = (add_item_fn)(*(void ***)pool)[0x3c / 4];
+  static const char *const maxes[5] = { "RGD_MAX_CURRENT_ROAD_NAME_LENGTH", "RGD_MAX_DESTINATION_NAME_LENGTH",
+                                        "RGD_MAX_AFTER_MANEUVER_ROAD_NAME_LENGTH", "RGD_MAX_MANEUVER_DESCRIPTION_LENGTH",
+                                        "RGD_MAX_GUIDANCE_MANEUVER_CAPACITY" };
+  static const u32 maxv[5] = { 64, 64, 64, 128, 30 };
+  static const char comp[] = "CarPlay Advanced HUD";
+  const char *nm = metaname("RGD_COMPONENT_NAME"), *snd = metaname("SEND_MSGS"), *rcv = metaname("RECV_MSGS");
+  int bad = 0;
+  if (!nm || !snd || !rcv) {
+    log_text("cinemo: metanames not found: route guidance left off\n");
+    return -1;
+  }
+  int r = add(pool, nm, 1, 0, 0, RGD_ID, comp, sizeof comp - 1, 0);
+  bad |= r;
+  logf2("cinemo: add %s -> %d\n", "RGD_COMPONENT_NAME", r);
+  for (int i = 0; i < 5; i++) {
+    const char *n = metaname(maxes[i]);
+    if (n) {
+      r = add(pool, n, 2, 0, 0, RGD_ID, &maxv[i], 4, 0);
+      if (r)
+        logf2("cinemo: add %s -> %d\n", maxes[i], r);
+    }
+  }
+  static const u32 sm[2] = { 0x5200, 0x5203 }, rm[2] = { 0x5201, 0x5202 };
+  for (int i = 0; i < 2; i++) {
+    r = add(pool, snd, 2, 0, 0, sm[i], &sm[i], 4, 0); /* index = the message id: never one CARPLAY uses (0, 1, 2 ...) */
+    bad |= r;
+    r = add(pool, rcv, 2, 0, 0, rm[i], &rm[i], 4, 0);
+    bad |= r;
+  }
+  logf2("cinemo: identification: %s (%d)\n", bad ? "some items refused" : "route guidance component 1 and 0x5200-0x5203 added", bad);
+  return bad;
+}
+
+/* ---- the interposed CinemoCreateIAP and Open ---------------------------------------------------------------------------------- */
+typedef CinemoError (*open_fn)(void *self, const void *url, u32 flags, struct CinemoIAPConfig *cfg, void *attrs);
+typedef CinemoError (*start_fn)(void *self, u32 count, const u16 *ids); /* the {count, ids} struct by value: r1, r2 */
+static open_fn real_open;
+static start_fn real_start;
+static void *start_iap;
+
+static void *start_thread(void *a) {
+  (void)a;
+  static const u16 ids[1] = { RGD_ID };
+  for (int i = 0; i < 20; i++) {
+    int r = real_start(start_iap, 1, ids);
+    logf2("cinemo: StartRouteGuidanceUpdates -> %s%d\n", "", r);
+    if (r == 0)
+      return 0;
+    usleep(500000);
+  }
+  return 0;
+}
+static CinemoError my_open(void *self, const void *url, u32 flags, struct CinemoIAPConfig *cfg, void *attrs) {
+  if (cfg && !getenv("RGHOOK_CINEMO_OFF")) {
+    if (cfg->identify)
+      add_rgd(cfg->identify);
+    if (!cfg->nrg)
+      cfg->nrg = &rg_listener;
+  }
+  CinemoError r = real_open(self, url, flags, cfg, attrs);
+  logf2("cinemo: Open -> %s%d\n", "", r);
+  if (r == 0 && cfg && cfg->nrg == &rg_listener && real_start) {
+    start_iap = self;
+    int t;
+    pthread_create(&t, 0, start_thread, 0);
+  }
+  return r;
+}
+typedef CinemoError (*create_fn)(void **pp);
+CinemoError CinemoCreateIAP(void **pp) {
+  static create_fn real;
+  if (!real)
+    real = (create_fn)dlsym((void *)-1 /* RTLD_NEXT */, "CinemoCreateIAP");
+  if (!real)
+    return 12;
+  CinemoError r = real(pp);
+  if (r || !pp || !*pp || getenv("RGHOOK_CINEMO_OFF"))
+    return r;
+  void **vt = *(void ***)*pp; /* primary vtable: 69 slots (0x000..0x110), two header words before it */
+  void **copy = (void **)malloc((2 + 69) * sizeof(void *));
+  if (!copy)
+    return r;
+  memcpy(copy, vt - 2, (2 + 69) * sizeof(void *));
+  if (!real_open)
+    real_open = (open_fn)vt[0x14 / 4];
+  if (!real_start)
+    real_start = (start_fn)vt[0x10c / 4];
+  copy[2 + 0x14 / 4] = (void *)my_open;
+  *(void ***)*pp = copy + 2;
+  log_text("cinemo: CinemoCreateIAP: Open hooked\n");
+  return r;
+}
+
+/* ---- self test (the emulated unit: no iPhone) --------------------------------------------------------------------------------- */
+typedef CinemoError (*mp_create_fn)(void **pp);
+typedef CinemoError (*mp_count_fn)(void *pool, const char *name, u32 type, u32 lang, u32 a, u32 b, u32 *n);
+static void *selftest(void *a) {
+  (void)a;
+  char t[160];
+  void *sdk = dlopen("libNmeSDK.so", 2 | 0x100 /* RTLD_NOW | RTLD_GLOBAL */);
+  snprintf(t, sizeof t, "selftest: libNmeSDK %s\n", sdk ? "loaded" : "NOT loaded");
+  log_text(t);
+  if (!sdk)
+    return 0;
+  create_fn mk = (create_fn)dlsym((void *)0, "CinemoCreateIAP"); /* ours: the preload comes first */
+  mp_create_fn mkpool = (mp_create_fn)dlsym(sdk, "CinemoCreateMetapool");
+  void *iap = 0, *pool = 0;
+  int r1 = mk ? mk(&iap) : -1, r2 = mkpool ? mkpool(&pool) : -1;
+  snprintf(t, sizeof t, "selftest: CinemoCreateIAP %d (%p, ours %d), CinemoCreateMetapool %d (%p)\n", r1, iap,
+           iap && (*(void ***)iap)[0x14 / 4] == (void *)my_open, r2, pool);
+  log_text(t);
+  if (iap && pool) {
+    struct CinemoIAPConfig cfg;
+    memset(&cfg, 0, sizeof cfg);
+    cfg.identify = pool;
+    add_rgd(pool);
+    cfg.nrg = &rg_listener;
+    /* read back: ICinemoMetapool GetItemCount-like call (vtable +0x64, as Identify_RouteGuidance uses it) */
+    mp_count_fn cnt = (mp_count_fn)(*(void ***)pool)[0x64 / 4];
+    const char *nm = metaname("RGD_COMPONENT_NAME"), *snd = metaname("SEND_MSGS");
+    u32 n1 = 0, n2 = 0;
+    int c1 = cnt(pool, nm, 0, 0, (u32)-1, (u32)-1, &n1), c2 = cnt(pool, snd, 0, 0, (u32)-1, (u32)-1, &n2);
+    snprintf(t, sizeof t, "selftest: pool holds RGD_COMPONENT_NAME x%u (%d), SEND_MSGS x%u (%d)\n", n1, c1, n2, c2);
+    log_text(t);
+    snprintf(t, sizeof t, "selftest: StartRouteGuidanceUpdates before Open -> %d (13 = not open, as expected)\n",
+             real_start ? real_start(iap, 1, (const u16[]){ RGD_ID }) : -1);
+    log_text(t);
+  }
+  /* the route, as Cinemo would hand it over: two maneuvers, then updates counting down */
+  static u16 cid[1] = { RGD_ID };
+  struct CinemoRGManeuver m;
+  memset(&m, 0, sizeof m);
+  m.componentIdCount = 1;
+  m.componentIds = cid;
+  m.index = 0;
+  m.description.valid = 1, m.description.value = "Turn left onto Station Road";
+  m.type.valid = 1, m.type.value = 1;
+  m.afterRoadName.valid = 1, m.afterRoadName.value = "Station Road";
+  m.distBetween.valid = 1, m.distBetween.value = 400;
+  m.exitAngle.valid = 1, m.exitAngle.value = -90;
+  rg_on_maneuver(0, &m);
+  m.index = 1;
+  m.description.value = "Arrive at destination";
+  m.type.value = 12;
+  m.afterRoadName.value = "";
+  m.distBetween.value = 200;
+  m.exitAngle.value = 0;
+  rg_on_maneuver(0, &m);
+  static u16 cur[2] = { 0, 1 };
+  for (int d = 400; d >= 0; d -= 20) {
+    struct CinemoRGUpdate u;
+    char ds[16];
+    memset(&u, 0, sizeof u);
+    snprintf(ds, sizeof ds, "%d m", d);
+    u.componentIdCount = 1;
+    u.componentIds = cid;
+    u.routeGuidanceState.valid = 1, u.routeGuidanceState.value = 1;
+    u.maneuverState.valid = 1, u.maneuverState.value = d > 200 ? 0 : 2;
+    u.currentRoadName.valid = 1, u.currentRoadName.value = "Cinemo Lane";
+    u.destinationName.valid = 1, u.destinationName.value = "Selftest";
+    u.distNextMan.valid = 1, u.distNextMan.value = (u32)d;
+    u.distNextManStr.valid = 1, u.distNextManStr.value = ds;
+    u.distNextManUnits.valid = 1, u.distNextManUnits.value = 2;
+    u.maneuverCurrentListCount = 2;
+    u.maneuverCurrentList = cur;
+    u.maneuverCount.valid = 1, u.maneuverCount.value = 2;
+    rg_on_update(0, &u);
+    usleep(3000000);
+  }
+  snprintf(t, sizeof t, "selftest: done, %u updates and %u maneuvers through the callbacks\n", n_upd, n_man);
+  log_text(t);
+  return 0;
+}
+__attribute__((constructor)) static void rgc_init(void) {
+  rge_init(); /* the libc pointers first (constructor order is not fixed) */
+  log_text("cinemo: librghook-cinemo loaded\n");
+  if (getenv("RGCINEMO_SELFTEST")) {
+    int t;
+    pthread_create(&t, 0, selftest, 0);
+  }
+}

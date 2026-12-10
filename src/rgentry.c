@@ -163,6 +163,8 @@ static void *rge_feed(void *a) {
 }
 
 __attribute__((constructor)) static void rge_init(void) {
+  if (inited)
+    return;
   void *c = dlopen("libc.so.6", 2);
   if (!c)
     return;
@@ -185,6 +187,10 @@ __attribute__((constructor)) static void rge_init(void) {
   rg_clear();
   if (getenv("RGHOOK_NO_FEED"))
     return;
+#ifdef RGE_CINEMO
+  if (!getenv("RGHOOK_FEED")) /* inside CARPLAY the messages come from Cinemo (rgcinemo.c); the TCP feed only when asked for */
+    return;
+#endif
   int t;
   pthread_create(&t, 0, rge_feed, 0);
 }

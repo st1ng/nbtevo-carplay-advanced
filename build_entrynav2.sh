@@ -30,3 +30,9 @@ clang "${CF[@]}" -std=gnu99 -w -DRGHOOK_CHS -Isrc -c src/rgentry.c -o $B/rgentry
   $B/rgentry.o $B/rgchs.o $B/rgchsdraw.o "${objs[@]}" \
   -z defs -L"$ROOT/lib" -l:libc.so.6 -l:libdl.so.2 -l:libpthread.so.0 -l:librt.so.1 -l:libgcc_s.so.1
 echo "$OUT/librghook-entry.so: $(wc -c < $OUT/librghook-entry.so) bytes"
+# the same inside Cinemo's CARPLAY (src/rgcinemo.c: CinemoCreateIAP interposed, route guidance turned on; the TCP feed only with RGHOOK_FEED)
+clang "${CF[@]}" -std=gnu99 -w -DRGHOOK_CHS -Isrc -c src/rgcinemo.c -o $B/rgcinemo.o
+"$LLD" -shared --hash-style=both -z noexecstack -soname librghook-cinemo.so -o $OUT/librghook-cinemo.so \
+  $B/rgcinemo.o $B/rgchs.o $B/rgchsdraw.o "${objs[@]}" \
+  -z defs -L"$ROOT/lib" -l:libc.so.6 -l:libdl.so.2 -l:libpthread.so.0 -l:librt.so.1 -l:libgcc_s.so.1
+echo "$OUT/librghook-cinemo.so: $(wc -c < $OUT/librghook-cinemo.so) bytes"
