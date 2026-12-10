@@ -1,36 +1,52 @@
-# Next car session: HUD video on the unit (software decoder), faster pictures, the cluster map's scale (MINI F54, HMI 1703)
+# Next car session: 1.6.0-beta.3 - arrow lag, the HUD map from the menu, CarPlay's own zoom and appearance (MINI F54, HMI 1703)
 
-The plan for the next session in the car, in order. Each step says what to run, what to expect and what to record. Run everything from
-the combined worktree **`car-session-next`** (path `~/Trees/nbtevo-carplay-advanced/car-session`: `clusterhud-client` 7d5c151 merged
-with `claude/altscreen-showui` e9d0c60, step 0 built there; `plugin/` is that build). Background: `AGENTS.md` (alternate-screen probe,
-test channel), `src/hudvideo.h` (header comment), `third_party/openh264/README.md`. **The commands in order: "Run sheet" below.**
+Run everything from **`car-session-next`** (`~/Trees/nbtevo-carplay-advanced/car-session`, at `0a9966c` = `clusterhud-client` with
+1.6.0-beta.3; `plugin/` is that build, with clusterhud 0.5.1). Builds in a worktree need `CLUSTERHUD_SRC=~/Work/clusterhud`.
+Car data goes to `BACKUP/session-<date>/` only. Rules as before: CONN_MOCCA is never stopped, reboots only through the installer's
+restart, nothing outside this plan that changes the car without asking, no phone names / addresses / VIN / street names / cluster
+photos in commits, `sloginfo` only through `car_session.py bootlog` (it blanks Wi-Fi credentials and BT addresses), 5-minute limit
+on every long command.
 
-**Order (the user's decision, 2026-12-03): the clusterhud service FIRST** (section "First: clusterhud on the F54" after step 0),
-then every other step with clusterhud as the sender, not the app's own drawing. Where a step needs something clusterhud lacks, the
-table in that section says so: such a step is listed and decided on in the car, never run on the own drawing by silent fall-back.
+## Plan for the session (in order; about 2.5 h, driving parts marked)
 
-## Next: factory take-over through the HMI plugin (clusterhud 0.4.0) - NOT RUN YET
+Commands: `python3 tools/car_session.py <cmd>` is written `cs <cmd>` below.
 
-Item 6 of 2026-12-09 failed because the service never sees BMW's own HUD traffic over DSI. Since clusterhud 0.4.0 the HMI plugin
-forwards it (`src/hudseen.h`, clusterhud `docs/PROTOCOL.md` "Factory signs"). Build: branch `clusterhud-client` (plugin/ holds the
-build with clusterhud 0.4.0; merge it into `car-session-next` for the combined build). The installer replaces the 0.3.0 service (newer
-version). Keep the 2026-12-09 prefs (`log` 2, `keep`, `most_tx` 1); `urgent_off_carplay` / `near_off_carplay` do not matter here.
+| # | step | how | look for / record |
+|---|---|---|---|
+| A1 | Unit reachable, state as left on 2026-12-09 | `./carplay-advanced.sh status --yes` | 1.6.0-beta.1-era build, `hud_video.off`, `alt_screen` "408 120 2 1 2 16 1 300 10" |
+| A2 | **Why CarPlay did not connect by itself** (morning of 2026-12-10): before anything else, from a cold start (ignition off > 2 min, on, wait) | `cs bootlog` (then `cs bootlog <word>` to narrow) | is the iPhone seen (Wi-Fi association, Bonjour), does iAP2 start, a TEARDOWN / error at the start; clusterhud's start time against CarPlay's (the client spawns the service without waiting) |
+| B1 | Install 1.6.0-beta.3 with clusterhud as the sender; one reboot | `./carplay-advanced.sh install --cluster chs --yes --restart-hmi` | installer output: clusterhud 0.5.0 -> 0.5.1 replaced; menu entry back after the reboot |
+| B2 | Menu walk (parked): CarPlay Advanced Settings -> every page | photo of each page | main: CarPlay map in HUD / in cluster (beta); HUD settings: Map size, Map colours, Map scale, Map detail, Map covers the arrow, Effect colour, Fill, Blink, HUD debug log, Tester options (MOST type, All calls on MOST High, clusterhud detailed log, Rotation zoom by pinch (old)); iDrive control: Reverse zoom direction. Ticks match the files (`cs snap menu`) |
+| B3 | Service prefs for the session | `cs prefs log=2 keep=1` | (no `most_tx`: the fall-back decides; `most_mix` default on) |
+| C1 | **Arrow lag** (drive, run sheet 5b): Apple Maps route, the HUD map OFF; a few turns with the default (small calls on type 0, bitmaps on type 1) | `cs log 60` after each turn | how late the arrow comes against the phone (seconds); the log's call times |
+| C2 | Same turns with every call on type 1 | Tester options > All calls on MOST High, Restart to apply | lag compared with C1; keep the better one as the default |
+| C3 | MOST type by the menu: Type 0 / Type 1 / Automatic (parked) | Tester options > MOST type, Restart to apply each | the arrow draws with each; Automatic ends on 1 (F54 refuses 4) |
+| C4 | MOST High types 2 / 3 against 1 (5a, optional, parked) | `cs tx 3`, `cs bitmap checker 408x119 -158,0`, `cs fps combo-lean 248x56`; `cs tx 2`; `cs tx auto` | 3 or 2 draw like 1? bigger C05 segments with 3 (`cs prefs bmp_seg=4000`) |
+| D1 | **HUD map from the menu** (5c): CarPlay map in HUD on, Restart to apply | menu; `cs snap map` | `hud_video` back from `.off` (full width), the HUD map moves |
+| D2 | Map size Normal / Full HUD; Map colours 64 / 128 / All; Map scale 100 / 200 / 300 | each choice + Restart to apply | photos; `cat` of `hud_video` / `alt_screen` |
+| D3 | **Map detail 1x / 1.5x / 2x** (the iPhone told a bigger screen, the player averages it down) | each + Restart to apply; `/dev/shmem/cppip.log` (decoded size) | sharper text and lines, or just more map? time a picture |
+| D4 | Map covers the arrow on / off during guidance (drive) | menu | near a turn: map stays (on) or the arrow wins (off) |
+| E1 | **Knob zoom by CarPlay's command** (5d, parked): iDrive control > Enable rotation as zoom on, Restart to apply; Apple Maps on the CarPlay screen; turn both ways | `cs log` not needed: `/dev/shmem/cppinch.log` (`zoom: main display uuid ...`, `zoom: changeMapZoomLevel in for <uuid> -> <err>`, the completion's response) | does the main map zoom? smoothly? Google Maps / Waze too. Then Tester options > Rotation zoom by pinch (old) to compare. Not zooming: note the completion's error; next build tries the cluster display's uuid |
+| F1 | **Appearance** (5f, parked, HUD map on; the first `cpcmd` turns `cp_cmds` on: Restart to apply once) | `cs cpcmd 'mapAppearanceUpdate @alt appearanceMode=1 appearanceSetting=1'`, then mode 0; settings 0 / 1 / 2; `uiAppearanceUpdate @alt ...`; `mapAppearanceUpdate @main ...`, `uiAppearanceUpdate @main ...`; `setNightMode nightMode=true` / `false` | the send result and the iPhone's answer (printed); photos of HUD and screen: a night HUD map? |
+| F2 | **View area** (5g, parked): `echo '248 116 158 0' > /var/opt/hmi/data/rw/carplaymenu/alt_view2` with Full HUD, Restart to apply | `cs cpcmd 'updateViewArea @alt viewAreaIndex=1'`, then `=0`; `updateViewArea @main viewAreaIndex=0` | the map drawn into the 248 x 116 part only? the main one: an error expected. Optional: `setLimitedUI limitedUI=true` / `false` |
+| G1 | **Reason-248 A/B** (open since 2026-12-09, parked): screen away and back five times with the HUD map off, then five times with it on | BMW menu / CarPlay button; `cs mmipod`; `/dev/shmem/cppinch.log` TEARDOWN lines | drops (reason 248) only with the map on? |
+| H1 | Open items while driving: long street names (item 10), the HUD going blank mid-drive (`cs prefs hud_sel_poll=1`, watch `cs log`), BMW navigation started during CarPlay guidance (factory signs from the HMI, clusterhud 0.4.0) | `cs log 80`, photos | what shows; `factory` lines in the log |
+| Z1 | Wrap up: leave the car on the best settings found (map on, default MOST), copy everything | `cs fetch`, `cs report` | `BACKUP/session-<date>/`; the clusterhud report for the clusterhud session |
 
-| # | what | expect / record |
-|---|---|---|
-| F1 | install; iPhone, Apple Maps route, CarPlay guidance on the HUD | `/dev/shmem/carplaymenu.log`: "cluster 'chs': other clients' HUD calls ... go to clusterhud as factory signs", then "first factory signs sent to clusterhud" once the service draws (its own calls come back); `/dev/shmem/clusterhud.log`: "MOST messages from another process (SEEN)" and NO "other client on 82/00" line while only CarPlay draws (the service recognised its own calls). An "other client" line here = the hash does not match: record it, it holds the first data bytes |
-| F2 | start BMW route guidance (the iPhone ends its own) | clusterhud.log: "other client on 82/00: 0101 -> 201f fkt ... op 13 ...: 4 picture calls in 3 s, the BMW navigation draws" (the cluster's answers to the navigation's client: all the HMI sees of it; the device may not be 201f on the F54: record it), "BMW's own output holds the display" within ~1 s; the HUD shows BMW's arrow alone, ours never over it. `python3 tools/car_session.py snap factory` |
-| F3 | let BMW guide 1-2 min, a turn or two | the display stays BMW's (no "ended" while it draws; if it does end mid-route, note the gap: BMW redraws less than once every 5 s?) |
-| F4 | stop BMW guidance; start the CarPlay route again | clusterhud.log "BMW's own output ended" about 5 s after BMW's last call, then our picture is drawn again (no service restart needed). This was the FAIL of 2026-12-09 |
-| F5 | a check-control warning or speed camera over our picture (if one comes) | "another client drew over our picture (a warning?)", then "the other client is done" 4 s after it: our picture back |
-| F6 | HUDSelection: anything in clusterhud.log "HUDSelection ..." (first seen / changes) | now comes from the HMI's view (was 7c78 when asked by the service); record each value and what the HUD showed |
-| F7 | rate: carplaymenu.log once a minute "factory signs to clusterhud: N datagrams, N messages, N left out" | "left out" should stay 0 or small; a large number = the 8-a-datagram / 50 ms limit is too tight for this unit |
+Not for the F54: CarPlay map in cluster (5e) is for G30 / Supra clusters with picture-in-picture; on the F54 only check that ticking
+it moves the map off the HUD and back (no cluster picture expected).
 
-If F2 fails: `debug_log` on (or the menu's HUD debug log), `carplaymenu.log` "HUD seen" lines show what the HMI saw while BMW
-guided: which device the answers go to, which functions (21D / 220 / 20E = picture calls; only 204 / 210 = no burst, then only the
-cover rule holds our picture back). No "HUD seen" line at all while BMW guides = the HMI does not see the navigation's traffic on
-this unit: record it, the design needs another source. Fallback in the car: `python3 tools/car_session.py term` restarts the
-service, as on 2026-12-09.
+Built for this session (car-untested; details in AGENTS.md):
+- 1.6.0-beta.3 menu: CarPlay map in HUD / in cluster, HUD settings page (map size, colours, scale, detail, covers the arrow, tester
+  options), Reverse zoom direction; choices rewrite only their own fields of `hud_video` / `alt_screen` (or the `.off` copies).
+- Knob zoom = CarPlay's `changeMapZoomLevel` for the main display (a session thread of its own; no alternate-screen probe needed);
+  `zoom_pinch` = the old pinch.
+- `cp_cmds` + `cs cpcmd`: CarPlay commands by hand; `alt_view2`: a second view area on the alternate display.
+- HUD video: a bigger decoded picture is averaged down (Map detail).
+- clusterhud 0.5.1: `most_mix` on by default (small calls on type 0 while on MOST High; `most_mix` 0 = everything on MOST High).
+- `cs bootlog`: the system log since boot, filtered.
+
+The older run sheet below (2026-12-03) stays for its commands; its steps 5a-5g are the ones referred to above.
 
 ## Results of the session of 2026-12-09 (MINI F54, HMI 1703)
 
@@ -85,6 +101,11 @@ five times with `hud_video` off, then on) - set up, not run.
 now and then (the unit keeps running); the probe's log had a 4000-line budget eaten by CONTROL iAPSendMessage in 4 minutes
 (now sampled).
 
+**Morning drive 2026-12-10 (user):** guidance came as arrows, not the map: expected, `hud_video.off` is still in place from the
+A/B set-up (rename it back to `hud_video`). CarPlay did not connect by itself after the start (HUD video off, so not the
+reason-248 case): pull `sloginfo` from the boot on, filter the Wi-Fi/BT lines; clusterhud's start does not hold the client up
+(spawned P_NOWAITO from its own thread). Arrows came several seconds late with `most_tx` 1: clusterhud now mixes by default (`most_mix`), check it in run sheet 5b.
+
 **Open for next time:** the 248 A/B test; item 10 (long street names) and item 5 (menu looks) while driving; mid-drive blanks
 (`hud_sel_poll` 1 and watch the log); factory signs from the HMI process; the decode errors' cause; ask for a keyframe only after
 2 s without a picture; installer: copy backups to the computer only on request, keep 2-3 on the unit, bring settings back after
@@ -104,6 +125,13 @@ steps; `tools/speedprobe.py` the timings of step 4; `tools/altscreen_car.sh` the
 | 3a | the service's own view (items 2, 11): caps, area info, palette, bitmap probe | `python3 tools/car_session.py caps` (clusterhud's chs_tool, run from /dev/shmem; nothing installed) |
 | 4 | guidance through clusterhud (First 4, items 4 / 5 / 10); photos | `python3 tools/car_session.py log 60`; menu: Fill, Blink, colours, comma, street, mono, convex |
 | 5 | transmission types (First 5, item 3) | `python3 tools/car_session.py tx 4` / `tx 0` / `tx 1` / `tx auto`, reconnect between, `snap tx4` etc. |
+| 5a | MOST High types 3 and 2 against 1 (needs a clusterhud build with `most_tx` 2/3, main after d59e4e0): the head unit's `most` sends 1, 2 and 3 down the same path and passes the number on, so only the J5 can make them differ; does 3 (or 2) draw where 1 does, as fast, and does it take bigger C05 segments | `python3 tools/car_session.py tx 3`, guidance + `bitmap checker 408x119 -158,0` + `fps combo-lean 248x56`, `snap tx3`; same with `tx 2`, then `tx 1` for the times side by side; with `tx 3` also `prefs bmp_seg=4000` and `bmp_seg=32000`; `tx auto` at the end |
+| 5b | arrow lag while driving with `most_tx` 1 (2026-12-10: arrows several seconds late): `most_mix` is on by default since clusterhud f6af381+ (small calls on type 0, C05 on type 1); drive the same few turns with it and with `most_mix` 0 (every call on type 1), note how late the arrow comes and the service log's call times | default first: `tx 1`, drive, `log 60`; then `python3 tools/car_session.py prefs most_mix=0`, `tx 1`, same turns; `prefs most_mix=-` at the end |
+| 5c | the HUD settings menu (clusterhud-client after 1.6.0-beta.2): CarPlay map in HUD on, then Map size Normal / Full HUD, Map colours 64 / 128 / All, Map scale 100 / 200 / 300, Map detail 1x / 1.5x / 2x (the iPhone told a bigger screen, the player averages it down: sharper text, or only more map?), Map covers the arrow; each after Restart to apply; photos of the HUD for each detail | menu, `cat` of `carplaymenu/hud_video` and `alt_screen` after each choice, `/dev/shmem/cppip.log` (decoded size = the alt_screen size) |
+| 5d | knob rotation as zoom by CarPlay's `changeMapZoomLevel` (main display): iDrive control > Enable rotation as zoom on, Restart to apply, Apple Maps on the CarPlay screen; turn the knob both ways: does the map zoom, smoothly? (`cppinch.log`: `zoom: main display uuid ...`, `zoom: changeMapZoomLevel in for <uuid> -> <err>`, the completion's response). Also Google Maps / Waze. Then Tester options > Rotation zoom by pinch (old) for comparison. If the main screen ignores the command: try the cluster display's uuid, as the references do | menu; photos; `log 60` |
+| 5e | CarPlay map in cluster (G30 / Supra owners only, `--cluster chs`): the menu row, Restart to apply; the cluster's picture-in-picture | menu; `/dev/shmem/cppip.log` |
+| 5f | CarPlay appearance commands (clusterhud-client after 1.6.0-beta.2; CarPlay map in HUD on, Apple Maps route; first `cpcmd` turns on `cp_cmds`, then Restart to apply once). HUD map: `cpcmd 'mapAppearanceUpdate @alt appearanceMode=1 appearanceSetting=1'` (night map in the HUD?), then `appearanceMode=0`; then `appearanceSetting` 0 / 1 / 2 with mode 1 (which value means what). Card: `uiAppearanceUpdate @alt appearanceMode=1 appearanceSetting=1`. CarPlay screen: `mapAppearanceUpdate @main ...` and `uiAppearanceUpdate @main ...`, then `setNightMode nightMode=true` / `false`. Each: the send's result, the completion's response, a photo of HUD and screen. Also: does the HUD map already follow the car's lights without them (dusk drive)? | `python3 tools/car_session.py cpcmd '<command>'` (prints the log lines) |
+| 5g | `updateViewArea` (same build): `alt_screen` Full HUD 408 x 120 plus the switch `alt_view2` "248 116 158 0" (a second view area = the nominal box inside the full HUD; `echo '248 116 158 0' > carplaymenu/alt_view2`, Restart to apply; cppinch.log's display entry has 2 view areas). Then `cpcmd 'updateViewArea @alt viewAreaIndex=1'`: does the iPhone draw the map into the 248 x 116 part only (the rest black)? `viewAreaIndex=0` back. Then the main screen: `updateViewArea @main viewAreaIndex=0` (the stock main display has no view areas: expect an error). If index 1 works: a menu choice "Map area" later. Optional: `setLimitedUI limitedUI=true` / `false` while parked (shorter lists?) | `cpcmd`, `snap viewarea`, photos |
 | 6 | factory take-over (First 6) | BMW route guidance on and off; `python3 tools/car_session.py snap factory` |
 | 7 | stop / kill (First 7, item 7) | `python3 tools/car_session.py term`, then `python3 tools/car_session.py kill9` |
 | 8 | mm-ipod alive all session (item 9) | `python3 tools/car_session.py mmipod` now and then (a new pid = a reset) |

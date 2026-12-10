@@ -10,7 +10,7 @@ Everything it copies lands in BACKUP/session-<YYYYMMDD>/ (car data: gitignored, 
                                                               prefs, kept state (state/), clusterhud-state's text, the log's head and
                                                               tail, mm-ipod's start; saved as chs/<nn>-<label>.txt, the raw state and
                                                               log beside it
-    python3 tools/car_session.py tx <0|1|4|auto>              force the transmission type (prefs/most_tx; auto removes it), then restart the service (it reads the switch at start)
+    python3 tools/car_session.py tx <0|1|2|3|4|auto>          force the transmission type (prefs/most_tx; auto removes it), then restart the service (it reads the switch at start)
     python3 tools/car_session.py term                         SIGTERM to the pid of /dev/shmem/clusterhud-pid; pid file gone?
                                                               the log's last lines; then waits up to 20 s for a new service
     python3 tools/car_session.py kill9                        kill -9 the service (exefile checked: /bin/cat); times until the
@@ -193,10 +193,10 @@ def cmd_tx(car, args):
     v = args[0] if args else ''
     if v == 'auto':
         cmd_prefs(car, ['most_tx=-'])
-    elif v in ('0', '1', '4'):
+    elif v in ('0', '1', '2', '3', '4'):
         cmd_prefs(car, ['most_tx=' + v])
     else:
-        sys.exit('tx 0 | 1 | 4 | auto')
+        sys.exit('tx 0 | 1 | 2 | 3 | 4 | auto')
     # the service reads its MOST switches only when it starts (car 2026-12-09: a reconnect kept the old type while keep was set)
     pid = car.pid()
     if pid:
@@ -460,8 +460,43 @@ def cmd_report(car, args):
     print('written:', p)
 
 
+SECRET = re.compile(r'(?i)(ssid|passphrase|psk|password|passkey|wpa)\S*\s*[:=]?\s*\S+')
+MAC = re.compile(r'(?i)\b([0-9a-f]{2}[:-]){5}[0-9a-f]{2}\b')
+
+
+def cmd_bootlog(car, args):
+    """bootlog [pattern]: the unit's system log since boot (sloginfo) into BACKUP/session-<date>/sloginfo-<time>.txt (car data, never
+    committed) with Wi-Fi credentials and Bluetooth / MAC addresses blanked; prints the CarPlay connection lines (iAP2, CarPlay, WiFi
+    association, mm-ipod, Connectivity) or those matching the pattern. For "CarPlay did not connect by itself after the start"."""
+    text = car.sh('sloginfo 2>&1; true')
+    text = MAC.sub('xx:xx:xx:xx:xx:xx', SECRET.sub(lambda m: m.group(1) + '=<hidden>', text))
+    os.makedirs(SESSION, exist_ok=True)
+    out = os.path.join(SESSION, 'sloginfo-%s.txt' % time.strftime('%H%M%S'))
+    with open(out, 'w') as f:
+        f.write(text)
+    pat = re.compile(args[0] if args else r'(?i)carplay|iap2|mm-ipod|connectivity|airplay|wifi|wlan|bonjour|mdns|teardown|session')
+    lines = [l for l in text.splitlines() if pat.search(l)]
+    print('\n'.join(lines[-200:]))
+    print('-- %d of %d lines shown; all in %s' % (min(len(lines), 200), len(text.splitlines()), out))
+
+
+def cmd_cpcmd(car, args):
+    """cpcmd '<type> [@main|@alt] key=value ...' [...]: CarPlay commands by hand through the session thread (switch cp_cmds, on
+    with this; Restart to apply once); waits 4 s and prints the new cppinch.log lines (the send's result and its completion)."""
+    if not args:
+        sys.exit("cpcmd '<type> [@main|@alt] key=value ...' ...")
+    car.sh('[ -f %s/cp_cmds ] || echo 1 > %s/cp_cmds' % (SW, SW))
+    start = len(car.raw(SHM + '/cppinch.log').splitlines())
+    body = '\n'.join(args)
+    car.sh('echo %s > %s/cppinch.cmd.tmp && mv %s/cppinch.cmd.tmp %s/cppinch.cmd' % (shlex.quote(body), SHM, SHM, SHM))
+    time.sleep(4)
+    new = car.raw(SHM + '/cppinch.log').decode('latin1').splitlines()[start:]
+    print('\n'.join(l for l in new if 'cmd' in l or 'cp_cmds' in l or 'zoom:' in l) or '(nothing logged: cp_cmds needs a Restart to apply first)')
+
+
 CMDS = {'prefs': cmd_prefs, 'snap': cmd_snap, 'tx': cmd_tx, 'term': cmd_term, 'kill9': cmd_kill9, 'log': cmd_log,
-        'mmipod': cmd_mmipod, 'caps': cmd_caps, 'bitmap': cmd_bitmap, 'fps': cmd_fps, 'url': cmd_url, 'offers': cmd_offers, 'fetch': cmd_fetch, 'report': cmd_report}
+        'mmipod': cmd_mmipod, 'caps': cmd_caps, 'bitmap': cmd_bitmap, 'fps': cmd_fps, 'url': cmd_url, 'offers': cmd_offers, 'fetch': cmd_fetch, 'report': cmd_report,
+        'cpcmd': cmd_cpcmd, 'bootlog': cmd_bootlog}
 
 
 def main(argv):
