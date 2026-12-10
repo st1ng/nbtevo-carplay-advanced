@@ -82,7 +82,40 @@ The exit number (ExitInfo, or "Take exit 23B" in the description) now leads the 
 KOMBI: "Exit 23B  Ring Road" (rgchs.c, so every librghook-chs build has it, NBT Evo included; also in
 chs_guidance.road for clusters that draw their own picture). Seen on the emulated 6WA: "Exit 23B  Ring Road", 300 m, arrow, lanes.
 
+## Installing on a car: carplay-advanced-entrynav2.sh
+
+From a computer (macOS or Linux) with SSH to the head unit (ENET cable, root password: not part of this project), car parked,
+ignition on. Step by step: every step says what it will do and waits for "y"; `check` changes nothing.
+
+    ./carplay-advanced-entrynav2.sh --host 169.254.1.0 check
+    ./carplay-advanced-entrynav2.sh --host 169.254.1.0 install
+    ./carplay-advanced-entrynav2.sh status | disable | enable | reset-guard | uninstall | restore BACKUP/<time>-<action>-before
+
+1. Check (read-only): an ARMv7 EntryNav2 with Cinemo CarPlay; the md5 of libNmeSDK, libNmeBaseClasses and libNmeVfs against the builds
+   the library was written for (002_079_004 and the 2021-11 build, stamp 202111011321; both checked by disassembly to have the same
+   layouts): any other build stops here, nothing changed; free space; what is installed already.
+2. The files go to /tmp (RAM), are read back, the unit's own loader checks every library and name they need (nothing runs), and the
+   library is loaded once into /bin/true.
+3. Backup to this computer, BACKUP/<time>-install-before/: our two folders and the CARPLAY drop-in folder as they are (backup.tar),
+   the firmware stamp, md5 of the CARPLAY unit, program and Cinemo, the mounts (manifest.txt). Every action that changes something
+   makes one first; `restore` puts one back exactly (a backup from before the first install = uninstall).
+4. Files on /opt/app/cisu (persistent, no remount): written next to the old ones, read back, then renamed into place (a running
+   CARPLAY keeps the old file mapped); markers `.installed-by-carplay-advanced`.
+5. The only change to the read-only system, asked for separately: `/etc/systemd/system/CARPLAY.service.d/50-carplay-advanced.conf`
+   (LD_PRELOAD and RGCINEMO_HOME for CARPLAY). / is writable only for that file, then read-only again (checked; if not, a restart
+   does it). A missing library is skipped by the loader (CARPLAY starts as before); a firmware update that replaces / drops it.
+6. Restart of the head unit (offered, not forced).
+
+Safety in the library: `/opt/app/cisu/carplay-advanced/disabled` (`disable`) switches everything off without touching /; a crash
+guard (state/guard) counts CARPLAY starts that end within 60 s and after 3 in a row keeps the hooks off until `reset-guard`. Outside
+CARPLAY (its unit's helper commands inherit the environment) the library does nothing. Log: /dev/shm/carplay-advanced-rghook.log.
+
+Tested in the emulated unit (IDEmu, the 2021-11 build, its own sshd on a forwarded port, /opt/app/cisu stood in by a RAM folder,
+the unit's GPU-only ExecStartPre cleared by a /run override): check, install, reinstall over it, CARPLAY started by systemd as user
+carplay with the library loaded, guard (3 early ends -> safe mode, logged), disable / enable / reset-guard, status, uninstall,
+restore of the uninstall backup (identical files), restore of the pre-install backup (= uninstall). Not tried on a car.
+
 ## Not done
 
 - A car test of librghook-cinemo.so with an iPhone, and the systemd drop-in that preloads it into CARPLAY.
-- Installer, boot-crash guard, menu switches (read from `RGHOOK_CFG`), a car.
+- Menu switches (read from `RGHOOK_CFG`, `<home>/cfg`), a car.

@@ -711,8 +711,102 @@ static void selftest_link(void) {
            gn == in && !memcmp(got, st_in, in) ? "unchanged" : "CHANGED");
   log_text(t);
 }
+/* ---- safety on the head unit ------------------------------------------------------------------------------------------------
+   Home: $RGCINEMO_HOME, default /opt/app/cisu/carplay-advanced (the persistent partition; carplay-advanced-entrynav2.sh puts it there).
+   - <home>/disabled present: everything passes through untouched (RGHOOK_CINEMO_OFF), no change to the read-only system needed.
+   - crash guard, inside CARPLAY only: <home>/state/guard holds "<pending> <strikes>". A start sets pending; 60 s later it is cleared
+     with the strikes. A start that finds pending still set (the last CARPLAY did not live 60 s) counts a strike; at 3 the hooks stay
+     off ("safe mode") until the file is removed (carplay-advanced-entrynav2.sh reset-guard, or a new install).
+   - defaults for the Linux paths: log and routeguidance record in /dev/shm (RAM), the switches in <home>/cfg. */
+extern int setenv(const char *, const char *, int);
+static char rgc_home[128];
+static int rgc_read_file(const char *path, char *b, unsigned cap) {
+  int fd = l_open(path, 0);
+  if (fd < 0)
+    return -1;
+  long n = l_read(fd, b, cap - 1);
+  r_close(fd);
+  if (n < 0)
+    return -1;
+  b[n] = 0;
+  return (int)n;
+}
+static void rgc_write_file(const char *path, const char *t) {
+  int fd = l_open(path, 0x1 | 0x40 | 0x200, 0666); /* O_WRONLY | O_CREAT | O_TRUNC (Linux) */
+  if (fd < 0)
+    return;
+  l_write(fd, t, strlen(t));
+  r_close(fd);
+}
+static int rgc_in_carplay(void) {
+  char b[32];
+  if (rgc_read_file("/proc/self/comm", b, sizeof b) <= 0)
+    return 0;
+  return !strcmp(b, "CARPLAY\n") || !strcmp(b, "CARPLAY");
+}
+static void *rgc_guard_clear(void *a) {
+  (void)a;
+  usleep(60000000);
+  char p[160];
+  snprintf(p, sizeof p, "%s/state/guard", rgc_home);
+  rgc_write_file(p, "0 0\n");
+  log_text("guard: CARPLAY ran 60 s, strikes cleared\n");
+  return 0;
+}
+static void rgc_safety(void) {
+  const char *h = getenv("RGCINEMO_HOME");
+  snprintf(rgc_home, sizeof rgc_home, "%s", h && *h ? h : "/opt/app/cisu/carplay-advanced");
+  char p[160], v[64];
+  if (!getenv("RGHOOK_LOG"))
+    setenv("RGHOOK_LOG", "/dev/shm/carplay-advanced-rghook.log", 1);
+  if (!getenv("RGHOOK_PPS"))
+    setenv("RGHOOK_PPS", "/dev/shm/carplay-advanced-routeguidance", 1);
+  snprintf(p, sizeof p, "%s/cfg", rgc_home);
+  if (!getenv("RGHOOK_CFG"))
+    setenv("RGHOOK_CFG", p, 1);
+  snprintf(p, sizeof p, "%s/disabled", rgc_home);
+  if (rgc_read_file(p, v, sizeof v) >= 0) {
+    setenv("RGHOOK_CINEMO_OFF", "1", 1);
+    log_text("switched off (disabled file): everything passes through\n");
+    return;
+  }
+  if (!rgc_in_carplay())
+    return;
+  unsigned pending = 0, strikes = 0;
+  snprintf(p, sizeof p, "%s/state/guard", rgc_home);
+  if (rgc_read_file(p, v, sizeof v) > 0) {
+    const char *q = v;
+    while (*q >= '0' && *q <= '9')
+      pending = pending * 10 + (unsigned)(*q++ - '0');
+    while (*q == ' ')
+      q++;
+    while (*q >= '0' && *q <= '9')
+      strikes = strikes * 10 + (unsigned)(*q++ - '0');
+  }
+  if (pending)
+    strikes++;
+  if (strikes >= 3) {
+    setenv("RGHOOK_CINEMO_OFF", "1", 1);
+    snprintf(v, sizeof v, "1 %u\n", strikes);
+    rgc_write_file(p, v);
+    log_text("guard: SAFE MODE, CARPLAY ended early 3 times in a row: everything passes through until state/guard is removed\n");
+    return;
+  }
+  snprintf(v, sizeof v, "1 %u\n", strikes);
+  rgc_write_file(p, v);
+  int t;
+  pthread_create(&t, 0, rgc_guard_clear, 0);
+}
+
 __attribute__((constructor)) static void rgc_init(void) {
   rge_init(); /* the libc pointers first (constructor order is not fixed) */
+  if (!l_open)
+    return;
+  /* CARPLAY.service's environment also reaches its helper commands (ExecStartPost iptables ...): there the library stays silent
+     (no log, which would cut CARPLAY's, no guard) */
+  if (!getenv("RGCINEMO_SELFTEST") && !getenv("RGHOOK_FEED") && !rgc_in_carplay())
+    return;
+  rgc_safety();
   log_text("cinemo: librghook-cinemo loaded\n");
   if (getenv("RGCINEMO_SELFTEST")) {
     int t;
