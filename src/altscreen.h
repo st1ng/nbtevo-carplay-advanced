@@ -1556,12 +1556,33 @@ static void as_ui_stats(u32 gen, const char *url) {
     as_log(b);
   }
 }
+/* "Force HUD black" (switch hud_black, 1.6.0; car-untested): the alternate display's map and UI asked for the dark appearance,
+   always (LIVI's stack/events.rs: appearanceMode 1 = night, appearanceSetting 0 automatic / 1 user / 2 always), so the HUD picture
+   has a black ground (black = no light in the HUD). Sent after each showUI and, with alt_screen_url_live, when the switch changes
+   (off: appearanceMode 0, appearanceSetting 0 = back to automatic). The same as `cs cpcmd '<type> @alt appearanceMode=1
+   appearanceSetting=2'` by hand. */
+static void as_black(void *ses, int on) {
+  static const char *const types[2] = { "mapAppearanceUpdate", "uiAppearanceUpdate" };
+  for (int i = 0; i < 2; i++) {
+    char l[120], copy[120], m[200];
+    snprintf(l, sizeof l, "%s @alt appearanceMode=%d appearanceSetting=%d", types[i], on ? 1 : 0, on ? 2 : 0);
+    memcpy(copy, l, sizeof l);
+    int r = as_cmd_send(ses, l);
+    snprintf(m, sizeof m, "black: %s -> %d", copy, r);
+    as_log(m);
+  }
+}
 /* alt_screen_url_live: alt_screen_url every second while the session is up; a new URL: showUI with it + forceKeyFrame */
 static void as_ui_watch(void *ses, u32 gen) {
   as_log("showUI: watching alt_screen_url (every second)");
   char u[sizeof g_as_url], b[260];
   u32 keys = 0;
+  int black = flag_set("hud_black");
   while (as_ui_sleep(gen, 1000)) {
+    if (flag_set("hud_black") != black) {
+      black = !black;
+      as_black(ses, black);
+    }
     /* the HUD video player's keyframe request (hudvideo.h HvIo.needKey): its decoder gives nothing after a damaged picture until
        the next keyframe */
     int kf = open("/dev/shmem/cppip.needkey", 0);
@@ -1589,6 +1610,8 @@ static void as_ui_watch(void *ses, u32 gen) {
     as_log(b);
     int r1 = as_ui_send(ses, "showUI", g_as_url, 1);
     int r2 = as_ui_send(ses, "forceKeyFrame", 0, 1);
+    if (!r1 && black)
+      as_black(ses, 1);  /* a new scene: its appearance again */
     if (!r1 && !r2)
       as_ui_stats(gen, g_as_url);
   }
@@ -1626,6 +1649,8 @@ static void *as_ui_thread(void *arg) {
       snprintf(b, sizeof b, "showUI: no new keyframe within 3 s (keyframes %u, frames %u -> %u)", k0, f0, g_as_frames_seen);
     as_log(b);
   }
+  if (alive && flag_set("hud_black"))
+    as_black(ses, 1);
   if (!alive)
     as_log("showUI: torn down: stopped");
   else if (!done)

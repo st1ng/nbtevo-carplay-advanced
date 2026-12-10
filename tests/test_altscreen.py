@@ -535,6 +535,17 @@ class AltScreenShowUI(unittest.TestCase):
         self.assertRegex(log, r'altscreen: showUI: new keyframe after \d+ ms \(keyframes 0 -> 1, frames 0 -> \d\)')
         self.assertIn('sends 2 retains 1 releases 1', out, all_ + log)              # the session held only while it ran
 
+    def test_force_hud_black_after_showui(self):
+        # "Force HUD black" (hud_black): the alternate display's map and UI asked for the dark appearance, always, after showUI
+        out, all_, log, files = run('640 480 2 1 2 1\n', car_stream(), opt='main waitcmd linger800', sw={'hud_black': '1'})
+        self.assertEqual(self.cmds(out), ['cmd showUI uuid %s url %s session ok main 1' % (UUID, MAP),
+                                          'cmd forceKeyFrame uuid %s url - session ok main 1' % UUID,
+                                          'cmd mapAppearanceUpdate uuid %s url - session ok main 1' % UUID,
+                                          'cmd uiAppearanceUpdate uuid %s url - session ok main 1' % UUID], all_ + log)
+        self.assertEqual(out.count('param appearanceMode 1'), 2, out)
+        self.assertEqual(out.count('param appearanceSetting 2'), 2, out)
+        self.assertIn('altscreen: black: mapAppearanceUpdate @alt appearanceMode=1 appearanceSetting=2 -> 0', log)
+
     def test_showui_when_110_came_before_111(self):
         out, all_, log, files = run('640 480 2 1 2 1 1\n', car_stream(), opt='mainfirst waitcmd linger300')
         self.assertEqual(self.cmds(out), ['cmd showUI uuid %s url %s session ok main 1' % (UUID, MAP),
