@@ -1,7 +1,7 @@
 # Next car session: 1.6.0-beta.3 - arrow lag, the HUD map from the menu, CarPlay's own zoom and appearance (MINI F54, HMI 1703)
 
 Run everything from **`car-session-next`** (`~/Trees/nbtevo-carplay-advanced/car-session`: `clusterhud-client`'s 1.6.0-beta.3
-(`0a9966c`) + "CarPlay guidance in HUD" (`c2f0c20`) + "Force HUD black" (`44cd3c0`); `plugin/` is that build, with clusterhud 0.5.1). Builds in a worktree need `CLUSTERHUD_SRC=~/Work/clusterhud`.
+(`0a9966c`) + "CarPlay guidance in HUD" (`c2f0c20`) + "Force HUD black" (`44cd3c0`) + the HUD picture rows in the HUD-only install (`8af910d`); `plugin/` is that build, with clusterhud 0.5.1). Builds in a worktree need `CLUSTERHUD_SRC=~/Work/clusterhud`.
 Car data goes to `BACKUP/session-<date>/` only. Rules as before: CONN_MOCCA is never stopped, reboots only through the installer's
 restart, nothing outside this plan that changes the car without asking, no phone names / addresses / VIN / street names / cluster
 photos in commits, `sloginfo` only through `car_session.py bootlog` (it blanks Wi-Fi credentials and BT addresses), 5-minute limit
@@ -30,10 +30,11 @@ Commands: `python3 tools/car_session.py <cmd>` is written `cs <cmd>` below.
 | W1 | **Waze** (parked, then drive; the user's question: does Waze put directions, not the map, on the second display?): a Waze route, Waze on the CarPlay screen | `cs mmipod` (route guidance: expect none, `sourceSupportsRouteGuidance` 0); CarPlay guidance in HUD on; then `cs url 3` (card), `cs url 1` (root: map + card), `cs url 2` (map), `cs url 7` (card top); `cs offers` | for each URL: Waze's turn card (arrow, distance, street) / its map / road name and ETA only / black; photo of the HUD each (`BACKUP/.../cluster-urls/`, suffix `_waze`). Then another app on the CarPlay screen with Waze's route running: does the card keep updating (ftojke: iOS Waze sends nothing while in the background)? If a URL gives Waze's card, it becomes the native guidance URL |
 | E1 | **Knob zoom by CarPlay's command** (5d, parked): iDrive control > Enable rotation as zoom on, Restart to apply; Apple Maps on the CarPlay screen; turn both ways | `cs log` not needed: `/dev/shmem/cppinch.log` (`zoom: main display uuid ...`, `zoom: changeMapZoomLevel in for <uuid> -> <err>`, the completion's response) | does the main map zoom? smoothly? Google Maps / Waze too. Then Tester options > Rotation zoom by pinch (old) to compare. Not zooming: note the completion's error; next build tries the cluster display's uuid |
 | F1 | **Appearance** (5f, parked, HUD map on; the first `cpcmd` turns `cp_cmds` on: Restart to apply once) | `cs cpcmd 'mapAppearanceUpdate @alt appearanceMode=1 appearanceSetting=1'`, then mode 0; settings 0 / 1 / 2; `uiAppearanceUpdate @alt ...`; `mapAppearanceUpdate @main ...`, `uiAppearanceUpdate @main ...`; `setNightMode nightMode=true` / `false` | the send result and the iPhone's answer (printed); photos of HUD and screen: a night HUD map? |
-| F1b | **Force HUD black** from the menu (parked, HUD map on, after F1): HUD settings > Force HUD black, Restart to apply; then off / on again live (`alt_screen_url_live` from N1) | `/dev/shmem/cppinch.log` (`black: mapAppearanceUpdate @alt appearanceMode=1 appearanceSetting=2 -> 0`, the completions) | the HUD map / card with a black ground in daylight? the CarPlay screen unchanged (only the alternate display asked)? If F1 found other values that work, note them: the menu sends mode 1 / setting 2 |
+| F1b | **Force HUD black** from the menu (parked, HUD map on, after F1): HUD settings > Force HUD black, Restart to apply; then off / on again live (`alt_screen_url_live` from N1) | `/dev/shmem/cppinch.log` (`black: mapAppearanceUpdate @alt appearanceMode=1 appearanceSetting=2 -> 0`, the completions) | the HUD map / card with a black ground in daylight from the first picture (the display entry says dark too)? the CarPlay screen unchanged (only the alternate display asked)? If F1 found other values that work, note them: the menu sends mode 1 / setting 2 |
 | F2 | **View area** (5g, parked): `echo '248 116 158 0' > /var/opt/hmi/data/rw/carplaymenu/alt_view2` with Full HUD, Restart to apply | `cs cpcmd 'updateViewArea @alt viewAreaIndex=1'`, then `=0`; `updateViewArea @main viewAreaIndex=0` | the map drawn into the 248 x 116 part only? the main one: an error expected. Optional: `setLimitedUI limitedUI=true` / `false` |
 | G1 | **Reason-248 A/B** (open since 2026-12-09, parked): screen away and back five times with the HUD map off, then five times with it on | BMW menu / CarPlay button; `cs mmipod`; `/dev/shmem/cppinch.log` TEARDOWN lines | drops (reason 248) only with the map on? |
 | H1 | Open items while driving: long street names (item 10), the HUD going blank mid-drive (`cs prefs hud_sel_poll=1`, watch `cs log`), BMW navigation started during CarPlay guidance (factory signs from the HMI, clusterhud 0.4.0) | `cs log 80`, photos | what shows; `factory` lines in the log |
+| Y1 | *Optional, ask first (reinstalls):* **the HUD-only install** on the F54 (`./carplay-advanced.sh install --hud --cluster chs --yes`), then CarPlay map in HUD / CarPlay guidance in HUD from the HUD-only menu, Restart to apply | `cs snap map`; `pidin -p Connectivity` arguments / `/dev/shmem/cppinch.log` after the reboot | the wrapper only while a picture row is on, `no_pinch` written; the HUD picture as in D1 / N1; touchpad and knob as stock; row off + Restart: the original Connectivity again. Then back to the full install (B1's command) |
 | Z1 | Wrap up: leave the car on the best settings found (map on, default MOST), copy everything | `cs fetch`, `cs report` | `BACKUP/session-<date>/`; the clusterhud report for the clusterhud session |
 
 Not for the F54: CarPlay map in cluster (5e) is for G30 / Supra clusters with picture-in-picture; on the F54 only check that ticking
@@ -51,6 +52,8 @@ Built for this session (car-untested; details in AGENTS.md):
 - "CarPlay guidance in HUD (beta)" (native guidance, N1 / W1): the HUD video player with `alt_screen_url`
   `maps:/car/instrumentcluster/instructioncard`, the iPhone's own turn card sent as C05 pictures; the URL before kept in
   `alt_screen_url.prev`.
+- The HUD-only install (`--hud`) has the HUD picture rows and their HUD settings too (Y1); Connectivity is wrapped only while
+  one is on.
 - "Force HUD black" (HUD settings, F1b): after each showUI `mapAppearanceUpdate` + `uiAppearanceUpdate` @alt with
   appearanceMode 1 / appearanceSetting 2 (what `cs cpcmd` would send by hand).
 
@@ -61,6 +64,22 @@ says `sourceSupportsRouteGuidance` = 0, and Waze must stay visible on the CarPla
 Waze 5.23 / 5.24 sends no route guidance data: it never opts in to navigation metadata. It does have its own cluster scene, a map at
 a fixed 1:8000 that ignores `changeMapZoomLevel`. In their lab, iOS drew Waze's turn card in the cluster scene on the root URL. On
 `/map`, Waze showed ETA and road name with no card. harman-f saw `/instructioncard` black on Waze. W1 decides which applies to us.
+
+LIVI (f-io/LIVI at 35223bf, 2026-12-10), read for tips:
+- What we use already, confirmed: `showUI {uuid, url}` then `forceKeyFrame {uuid}`; `.../instructioncard` with no query string (LIVI's
+  card choice); `maxFPS` per display (LIVI 60 for the cluster, user can lower; we send 10); no bit-rate or keyframe-interval hint
+  exists, only `forceKeyFrame`.
+- Taken into this build: the dark appearance also in the alternate display's entry (`uiAppearanceMode` / `mapAppearanceMode` 1,
+  `...Setting` 2 = always), so the first picture is already dark (Force HUD black). `setNightMode` is the main display's map only.
+- For later, if needed: `stopUI {uuid}` stops the alternate picture (the phone stops encoding it) while the HUD map is not shown;
+  `requestUI {url}` / `suggestUI {urls}` from the phone (log them: `cs offers`); `initialURL` in the display entry (we have it as
+  show 2).
+- CarPlay Ultra (vehicleState, uiSync layouts / palettes, themes, image archives) runs over type-130 data streams with their own
+  client UUIDs, offered by the phone in SETUP `features` and answered in `enabledFeatures`, plus a car maker's theme asset id in iAP2
+  identification. Our 2017 receiver (sourceVersion 280.33.8; LIVI says 950.7.1) has the data-stream keys but no `enabledFeatures`,
+  `clientTypeUUID`, `uiSync` or `vehicleState` strings, so Ultra is out of reach from hooks. Its navigation data is route sharing
+  (legs, destination), not turn-by-turn, so it would not help Waze either. Not tried: a higher `sourceVersion` in `/info` (the phone may
+  then use protocol parts the old receiver lacks; a session drop at worst).
 
 The older run sheet below (2026-12-03) stays for its commands; its steps 5a-5g are the ones referred to above.
 
