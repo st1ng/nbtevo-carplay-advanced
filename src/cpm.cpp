@@ -214,6 +214,10 @@ enum {
   OPT_FILL,
   OPT_BLINK,
   OPT_HUDDBG,
+  OPT_HUDVIDEO,
+  OPT_ZREV,
+  OPT_CLMAP,
+  OPT_ZCMD,
   OPT_N
 };
 Option g_options[OPT_N] = {
@@ -227,6 +231,15 @@ Option g_options[OPT_N] = {
   { "hud_fill", 84, 85, "Fill toward the turn", false },
   { "hud_blink", 88, 89, "Blink near the turn", false },
   { "hud_debug", 108, 109, "HUD debug log", false },  // hud.h checks the file every 5 s: in the HMI and in mm-ipod (HUD-only)
+  // 1.6.0: the HUD video (hudvideo.h in libcppip.so, started by the alt-screen probe): its own switch files, see hudVideoSet
+  { "hud_video", 154, 155, "CarPlay map in HUD", false },
+  { "zoom_reverse", 250, 251, "Reverse zoom direction", false },  // pinch.c reads it (cached_flag): applies after restart
+  // 1.6.0: the same player and files as "CarPlay map in HUD", hud_video's display 1 = the G30 / Supra cluster's picture-in-picture
+  // through clusterhud's someip-pip back end (800 x 480); the two rows are exclusive (mapTicks)
+  { "hud_video", 254, 255, "CarPlay map in cluster", false },
+  // Tester options: "Enable rotation as zoom" sends CarPlay's changeMapZoomLevel for the main screen's map (altscreen.h, pinch.c);
+  // this goes back to the hidden two-finger pinch of up to 1.6.0-beta.2 (pinch.c reads it every second)
+  { "zoom_pinch", 258, 259, "Rotation zoom by pinch (old)", false },
 };
 const unsigned kActRestart = 9;
 bool g_media, g_padTilts;  // test switches media_gestures, touchpad_tilts
@@ -1807,12 +1820,308 @@ void setOpt(int i, bool on) {
   flagSet(p, on);
   g_app->updateModel(o.model, on);
 }
+// "CarPlay map in HUD (beta)": the iPhone's cluster map (CarPlay's alternate screen, altscreen.h) decoded and drawn in the HUD's map
+// area through clusterhud (hudvideo.h, sender 1). Needs two switch files with numbers, so not setOpt's "1":
+//  - hud_video: on = back from hud_video.off (the numbers set before, e.g. the full-width HUD of the F54) or, the first time, the
+//    nominal map box "248 116 64 0 0 438 0 1 40" (64 colours, sender 1 = clusterhud, palette kept at 40 %; full width stays an opt-in
+//    by hand); off = renamed to hud_video.off, numbers kept;
+//  - alt_screen (and alt_screen_url) when there is none: "248 116 2 1 2 16 1 300 10" (LIVI's description, stream 111 taken, show the
+//    map, 300 dpi, 10 fps) and URL 9 of the car session of 2026-12-09 (map only, the car centred); written only then, marked by
+//    hud_video.ours, and removed again with the option. One set by hand stays.
+// Connectivity reads alt_screen when it starts and libcppinch.so comes with the wrapper (needConn): applies after Restart to apply.
+// Full install only (the HUD-only install has no libcppinch.so). Car 2026-12-09: CarPlay dropped with reason 248 at times with the
+// video on (open): hence beta, off by default.
+const char *const kHudVideoAlt = "248 116 2 1 2 16 1 300 10";
+const char *const kHudVideoUrl = "maps:/car/instrumentcluster/map?showETA=no&maneuverLayout=topAligned&showSpeedLimit=no";
+const char *const kHudVideoDef = "248 116 64 0 0 438 0 1 40";
+void fileWrite(const char *path, const char *text) {
+  int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+  if (fd < 0)
+    return;
+  long w = write(fd, text, strLen(text));
+  (void)w;
+  close(fd);
+}
+void hudVideoSet(bool on) {
+  char v[128], off[128], alt[128], altOff[128], url[128], ours[128];
+  snprintf(v, sizeof v, "%s/hud_video", kCfgDir);
+  snprintf(off, sizeof off, "%s/hud_video.off", kCfgDir);
+  snprintf(alt, sizeof alt, "%s/alt_screen", kCfgDir);
+  snprintf(altOff, sizeof altOff, "%s/alt_screen.off", kCfgDir);
+  snprintf(url, sizeof url, "%s/alt_screen_url", kCfgDir);
+  snprintf(ours, sizeof ours, "%s/hud_video.ours", kCfgDir);
+  mkdir(kCfgDir, 0777);
+  if (on) {
+    if (!flagGet(v) && !(flagGet(off) && rename(off, v) == 0))
+      fileWrite(v, kHudVideoDef);
+    if (!flagGet(alt)) {
+      if (!(flagGet(altOff) && rename(altOff, alt) == 0))
+        fileWrite(alt, kHudVideoAlt);
+      if (!flagGet(url))
+        fileWrite(url, kHudVideoUrl);
+      flagSet(ours, true);
+    }
+  } else {
+    if (flagGet(v)) {
+      unlink(off);
+      rename(v, off);
+    }
+    if (flagGet(ours)) {  // ours: written with the option, so put away with it (its numbers kept for the map settings)
+      unlink(altOff);
+      rename(alt, altOff);
+      unlink(url);
+      flagSet(ours, false);
+    }
+  }
+  g_options[OPT_HUDVIDEO].on = flagGet(v);
+  g_altScreen = flagGet(alt);
+  g_app->updateModel(g_options[OPT_HUDVIDEO].model, g_options[OPT_HUDVIDEO].on);
+}
+
+// ---- "HUD settings": the HUD map's settings and the tester options ---------------------------------------------------------------
+// The map's numbers live in hud_video (what is drawn: w h colours x y seg tx sender keep display) and alt_screen (what the iPhone is
+// told: w h description main 111 MB show dpi maxFPS appearance); with the map off in hud_video.off / alt_screen.off. A choice
+// rewrites only its own fields there, so numbers set by hand in the other fields stay. What the menu shows is read back from them.
+//  - Map size: Normal = the map box 248 x 116 at 0 (the iPhone 248 x 116); Full HUD = 408 x 119 at -158 (the F54's whole HUD,
+//    car 2026-12-09; the iPhone 408 x 120).
+//  - Map colours: hud_video's colours and clusterhud's bmp_colours: 64, 128 or all (0 / 1 = no cut; ~400 ms a picture at full width).
+//  - Map scale: the dpi told to the iPhone (100 more map, 300 bigger; it caps the density at about 300).
+//  - Map detail: the iPhone is told a screen 1x, 1.5x or 2x the drawn size (and the dpi times the same, so the scale stays); the
+//    player averages it down to the drawn size (hudvideo.h toBgra). Whether the iPhone draws finer or just more map: a car test.
+// Applies after Restart to apply (Connectivity and the player read the files when they start; clusterhud its prefs).
+struct Pick {
+  unsigned action, model;
+  const char *word, *label;
+};
+const Pick kMapSize[2] = { { 161, 162, "normal", "Normal" }, { 165, 166, "full", "Full HUD" } };
+const Pick kMapCol[3] = { { 173, 174, "64", "64 colours" }, { 177, 178, "128", "128 colours" }, { 181, 182, "all", "All colours" } };
+const Pick kMapDpi[3] = { { 189, 190, "100", "Wide (100 dpi)" }, { 193, 194, "200", "Medium (200 dpi)" },
+                          { 197, 198, "300", "Large (300 dpi)" } };
+const Pick kMapDet[3] = { { 205, 206, "10", "Normal (1x)" }, { 209, 210, "15", "Sharper (1.5x)" },
+                          { 213, 214, "20", "Sharpest (2x)" } };
+const Pick kMostTx[3] = { { 228, 229, "auto", "Automatic" }, { 232, 233, "0", "Type 0" }, { 236, 237, "1", "Type 1" } };
+// clusterhud prefs as checkboxes: the file with its value when ticked, none when not (read when the service starts)
+const Pick kPrefBox[3] = { { 218, 219, "near_off_carplay", "Map covers the arrow" },
+                           { 241, 242, "most_mix", "All calls on MOST High" },
+                           { 245, 246, "log", "clusterhud detailed log" } };
+const char *const kPrefOn[3] = { "1", "0", "2" };
+const char *const kChsPrefs = "/var/opt/hmi/data/rw/clusterhud/prefs";
+// size 2: the cluster's picture-in-picture (CarPlay map in cluster), hud_video's display 1
+const int kMapW[3] = { 248, 408, 800 }, kMapH[3] = { 116, 119, 480 }, kMapX[3] = { 0, -158, 0 }, kAltH[3] = { 116, 120, 480 };
+const int kCols[3] = { 64, 128, 0 }, kDpis[3] = { 100, 200, 300 }, kDets[3] = { 10, 15, 20 };
+
+int numsRead(const char *path, int *v, int cap) {
+  char b[128];
+  int fd = open(path, 0);
+  if (fd < 0)
+    return -1;
+  long n = read(fd, b, sizeof b - 1);
+  close(fd);
+  if (n < 0)
+    n = 0;
+  b[n] = 0;
+  int k = 0;
+  for (const char *p = b; *p && k < cap;) {
+    while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')
+      p++;
+    if (!*p)
+      break;
+    int neg = *p == '-';
+    if (neg)
+      p++;
+    if (*p < '0' || *p > '9')
+      break;
+    int x = 0;
+    while (*p >= '0' && *p <= '9')
+      x = x * 10 + (*p++ - '0');
+    v[k++] = neg ? -x : x;
+  }
+  return k;
+}
+void numsWrite(const char *path, const int *v, int n) {
+  char b[128];
+  int k = 0;
+  for (int i = 0; i < n && k < (int)sizeof b - 16; i++)
+    k += snprintf(b + k, sizeof b - (unsigned)k, i ? " %d" : "%d", v[i]);
+  b[k] = 0;
+  fileWrite(path, b);
+}
+// the file in use (on) or put away (off); with neither, the put-away one with the defaults
+void mapFile(const char *name, const char *def, char *out, unsigned cap) {
+  snprintf(out, cap, "%s/%s", kCfgDir, name);
+  if (flagGet(out))
+    return;
+  snprintf(out, cap, "%s/%s.off", kCfgDir, name);
+  if (!flagGet(out)) {
+    mkdir(kCfgDir, 0777);
+    fileWrite(out, def);
+  }
+}
+void mapRead(int *hv, int *as) {
+  char p[128];
+  int dh[10] = { 248, 116, 64, 0, 0, 438, 0, 1, 40, 0 }, da[10] = { 248, 116, 2, 1, 2, 16, 1, 300, 10, 0 };
+  for (int i = 0; i < 10; i++)
+    hv[i] = dh[i], as[i] = da[i];
+  int t[10];
+  snprintf(p, sizeof p, "%s/hud_video", kCfgDir);
+  int n = numsRead(p, t, 10);
+  if (n < 0) {
+    snprintf(p, sizeof p, "%s/hud_video.off", kCfgDir);
+    n = numsRead(p, t, 10);
+  }
+  for (int i = 0; i < n; i++)
+    hv[i] = t[i];
+  snprintf(p, sizeof p, "%s/alt_screen", kCfgDir);
+  n = numsRead(p, t, 10);
+  if (n < 0) {
+    snprintf(p, sizeof p, "%s/alt_screen.off", kCfgDir);
+    n = numsRead(p, t, 10);
+  }
+  for (int i = 0; i < n; i++)
+    as[i] = t[i];
+}
+int nearest(int v, const int *set, int n) {
+  int best = 0;
+  for (int k = 1; k < n; k++)
+    if ((v > set[k] ? v - set[k] : set[k] - v) < (v > set[best] ? v - set[best] : set[best] - v))
+      best = k;
+  return best;
+}
+// the menu's view of the files: size, colours (-1 none of the three), dpi, detail
+void mapLevels(int &size, int &col, int &dpi, int &det) {
+  int hv[10], as[10];
+  mapRead(hv, as);
+  size = hv[9] == 1 ? 2 : hv[3] < 0 ? 1 : 0;
+  col = hv[2] == 64 ? 0 : hv[2] == 128 ? 1 : hv[2] == 0 ? 2 : -1;
+  det = nearest(as[0] * 10 / (kMapW[size] ? kMapW[size] : 248), kDets, 3);
+  dpi = nearest(as[7] * 10 / kDets[det], kDpis, 3);
+}
+void prefWrite(const char *key, const char *value) {
+  char p[160];
+  mkdir(kChsPrefs, 0777);
+  snprintf(p, sizeof p, "%s/%s", kChsPrefs, key);
+  if (value)
+    fileWrite(p, value);
+  else
+    unlink(p);
+}
+void mapApply(int size, int col, int dpi, int det) {
+  char hp[128], ap[128];
+  int hv[10], as[10];
+  mapRead(hv, as);
+  hv[0] = kMapW[size], hv[1] = kMapH[size], hv[3] = kMapX[size], hv[9] = size == 2;
+  if (col >= 0)
+    hv[2] = kCols[col];
+  as[0] = (kMapW[size] * kDets[det] / 10 + 1) & ~1, as[1] = (kAltH[size] * kDets[det] / 10 + 1) & ~1;
+  as[7] = kDpis[dpi] * kDets[det] / 10;
+  mapFile("hud_video", kHudVideoDef, hp, sizeof hp);
+  mapFile("alt_screen", kHudVideoAlt, ap, sizeof ap);
+  numsWrite(hp, hv, 9 + (hv[9] != 0));
+  numsWrite(ap, as, 9 + (as[9] != 0));
+  if (col >= 0)
+    prefWrite("bmp_colours", col == 2 ? "1" : kMapCol[col].word);
+}
+void pickTick(const Pick *g, int n, int k) {
+  for (int j = 0; j < n; j++)
+    g_app->updateModel(g[j].model, j == k);
+}
+void mapTicks() {
+  int size, col, dpi, det;
+  mapLevels(size, col, dpi, det);
+  char v[128];
+  snprintf(v, sizeof v, "%s/hud_video", kCfgDir);
+  bool on = flagGet(v);
+  g_options[OPT_HUDVIDEO].on = on && size != 2;
+  g_options[OPT_CLMAP].on = on && size == 2;
+  g_app->updateModel(g_options[OPT_HUDVIDEO].model, g_options[OPT_HUDVIDEO].on);
+  g_app->updateModel(g_options[OPT_CLMAP].model, g_options[OPT_CLMAP].on);
+  pickTick(kMapSize, 2, size);
+  pickTick(kMapCol, 3, col);
+  pickTick(kMapDpi, 3, dpi);
+  pickTick(kMapDet, 3, det);
+}
+int mostTxLevel() {
+  char p[160];
+  int v[1];
+  snprintf(p, sizeof p, "%s/most_tx", kChsPrefs);
+  int n = numsRead(p, v, 1);
+  return n == 1 && v[0] == 0 ? 1 : n == 1 && v[0] == 1 ? 2 : 0;
+}
+bool prefBoxOn(int k) {
+  char p[160], b[8] = { 0 };
+  snprintf(p, sizeof p, "%s/%s", kChsPrefs, kPrefBox[k].word);
+  int fd = open(p, 0);
+  if (fd < 0)
+    return false;
+  long n = read(fd, b, sizeof b - 1);
+  close(fd);
+  return n > 0 && b[0] == kPrefOn[k][0];
+}
+// G: 0 size, 1 colours, 2 scale, 3 detail, 4 MOST type, 5 a clusterhud pref checkbox
+bool pickSet(int G, int k) {
+  const char *group = "?", *label = "?";
+  if (G <= 3) {
+    int size, col, dpi, det;
+    mapLevels(size, col, dpi, det);
+    if (G == 0)
+      size = k, group = "Map size", label = kMapSize[k].label;
+    if (G == 1)
+      col = k, group = "Map colours", label = kMapCol[k].label;
+    if (G == 2)
+      dpi = k, group = "Map scale", label = kMapDpi[k].label;
+    if (G == 3)
+      det = k, group = "Map detail", label = kMapDet[k].label;
+    mapApply(size, col, dpi, det);
+    mapTicks();
+  } else if (G == 4) {
+    prefWrite("most_tx", k ? kMostTx[k].word : 0);
+    pickTick(kMostTx, 3, k);
+    group = "MOST type", label = kMostTx[k].label;
+  } else {
+    bool on = !prefBoxOn(k);
+    prefWrite(kPrefBox[k].word, on ? kPrefOn[k] : 0);
+    g_app->updateModel(kPrefBox[k].model, on);
+    group = kPrefBox[k].label, label = on ? "ON" : "OFF";
+  }
+  char b[160];
+  snprintf(b, sizeof b, "CarPlayMenu: %s -> %s (applies after restart)", group, label);
+  logLine(b);
+  return true;
+}
+template <int G, int K>
+bool onPick(void *, const bmw::Parcel &) {
+  return pickSet(G, K);
+}
+void pickRegister(bmw::PluginApp *self, const Pick *g, int n, bool (*const *stubs)(void *, const bmw::Parcel &)) {
+  for (int k = 0; k < n; k++) {
+    bmw::ActionDelegate d;
+    d.object = self;
+    d.stub = stubs[k];
+    self->addHandler(g[k].action, d);
+  }
+}
+
 // What applies at once: the HUD drawing and "Tap touchpad as click" / "Two fingers" with the touchpad hook already installed (it reads the
 // options at every touch). After "Restart to apply": full screen (layout read at the HMI start), controller tilts (patch at the plugin's
 // start), the touchpad, the sensitivity and the zoom (carplay.ini and libcppinch.so, read when Connectivity starts) and the iPhone's
 // guidance (mm-ipod with librghook.so).
 bool toggle(int i) {
   bool on = !g_options[i].on;
+  if (i == OPT_HUDVIDEO || i == OPT_CLMAP) {  // one player: the HUD or the cluster; a row ticked while the other is on moves it
+    int size, col, dpi, det;
+    mapLevels(size, col, dpi, det);
+    on = !g_options[i].on;
+    if (on)
+      mapApply(i == OPT_CLMAP ? 2 : size == 2 ? 0 : size, col, dpi, det);
+    hudVideoSet(on);
+    mapTicks();
+    if (!g_safe && needConn())
+      connOn();  // Connectivity with libcppinch.so (the alt-screen probe) from its next start
+    char b[160];
+    snprintf(b, sizeof b, "CarPlayMenu: %s -> %s (applies after restart)", g_options[i].label, g_options[i].on ? "ON" : "OFF");
+    logLine(b);
+    return true;
+  }
   setOpt(i, on);
   if (g_safe) {  // saved only: applied after Restart to apply, which leaves safe mode
     char b[160];
@@ -2002,6 +2311,18 @@ bool onFill(void *, const bmw::Parcel &) {
 bool onHudDbg(void *, const bmw::Parcel &) {
   return toggle(OPT_HUDDBG);
 }
+bool onZoomCmd(void *, const bmw::Parcel &) {
+  return toggle(OPT_ZCMD);
+}
+bool onClMap(void *, const bmw::Parcel &) {
+  return toggle(OPT_CLMAP);
+}
+bool onZoomRev(void *, const bmw::Parcel &) {
+  return toggle(OPT_ZREV);
+}
+bool onHudVideo(void *, const bmw::Parcel &) {
+  return toggle(OPT_HUDVIDEO);
+}
 bool onBlink(void *, const bmw::Parcel &) {
   return toggle(OPT_BLINK);
 }
@@ -2071,7 +2392,7 @@ void *g_vtbl[2 + kVtblSlots];
 
 bool appOnInit(bmw::PluginApp *self) {
   typedef bool (*Stub)(void *, const bmw::Parcel &);
-  static const Stub stubs[OPT_N] = { onFullscreen, onKnob, onPad, onTap, onTwo, onZoom, onHud, onFill, onBlink, onHudDbg };
+  static const Stub stubs[OPT_N] = { onFullscreen, onKnob, onPad, onTap, onTwo, onZoom, onHud, onFill, onBlink, onHudDbg, onHudVideo, onZoomRev, onClMap, onZoomCmd };
   static const Stub sens[3] = { onSensLow, onSensMid, onSensHigh };
   for (int i = 0; i < OPT_N; i++) {
     if (kHudOnly && !inHudMenu(i))
@@ -2113,6 +2434,21 @@ bool appOnInit(bmw::PluginApp *self) {
     r.stub = onRestart;
     self->addHandler(kActRestart, r);
   }
+  if (!kHudOnly) {  // "HUD settings": the map and the tester options (full install only)
+    typedef bool (*PStub)(void *, const bmw::Parcel &);
+    static const PStub size[2] = { onPick<0, 0>, onPick<0, 1> };
+    static const PStub col[3] = { onPick<1, 0>, onPick<1, 1>, onPick<1, 2> };
+    static const PStub dpi[3] = { onPick<2, 0>, onPick<2, 1>, onPick<2, 2> };
+    static const PStub det[3] = { onPick<3, 0>, onPick<3, 1>, onPick<3, 2> };
+    static const PStub tx[3] = { onPick<4, 0>, onPick<4, 1>, onPick<4, 2> };
+    static const PStub box[3] = { onPick<5, 0>, onPick<5, 1>, onPick<5, 2> };
+    pickRegister(self, kMapSize, 2, size);
+    pickRegister(self, kMapCol, 3, col);
+    pickRegister(self, kMapDpi, 3, dpi);
+    pickRegister(self, kMapDet, 3, det);
+    pickRegister(self, kMostTx, 3, tx);
+    pickRegister(self, kPrefBox, 3, box);
+  }
   bool ok = self->onInit();  // non-virtual call = the base implementation
   for (int i = 0; i < OPT_N; i++)
     if (!kHudOnly || inHudMenu(i))
@@ -2126,6 +2462,12 @@ bool appOnInit(bmw::PluginApp *self) {
   int ct = carLevel();
   for (int k = 0; k < kCarN; k++)
     self->updateModel(kCars[k].model, k == ct);
+  if (!kHudOnly) {
+    mapTicks();
+    pickTick(kMostTx, 3, mostTxLevel());
+    for (int k = 0; k < 3; k++)
+      self->updateModel(kPrefBox[k].model, prefBoxOn(k));
+  }
   logLine("CarPlayMenu: onInit, handlers registered");
   return ok;
 }

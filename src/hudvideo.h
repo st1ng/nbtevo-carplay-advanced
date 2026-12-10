@@ -443,7 +443,7 @@ struct HudVideo {
   void *sw;            // the software decoder (h264sw.h; OpenH264): no renderer context, nothing shared with CarPlay's own video
   u8 *yuv;             // the newest decoded picture, I420 without padding (yw x yh)
   u32 yw, yh, yuvCap;
-  u16 xmap[kHvMaxW], ymap[kHvMaxH];  // nearest-neighbour columns / rows of the decoded picture for cfg.w x cfg.h
+  u16 xmap[kHvMaxW + 1], ymap[kHvMaxH + 1];  // the decoded picture's columns / rows that make up each of cfg.w x cfg.h (box edges)
   u32 mapW, mapH, errors;
   Sock feed;
   int feedFd;
@@ -574,27 +574,49 @@ struct HudVideo {
     }
     return true;
   }
-  // yuv -> pic (cfg.w x cfg.h BGRA): nearest neighbour when the sizes differ; BT.601 full range (the iPhone's stream: yuvj420p,
-  // smpte170m), in 16.16 fixed point
+  // yuv -> pic (cfg.w x cfg.h BGRA); BT.601 full range (the iPhone's stream: yuvj420p, smpte170m), in 16.16 fixed point. Each pixel is
+  // the mean of the box of decoded pixels it covers, so a bigger screen told to the iPhone (alt_screen's size a multiple of hud_video's,
+  // the menu's "Map detail") comes out sharper instead of as a nearest-neighbour pick; a smaller one is enlarged (one source pixel).
+  static void yuvRgb(int c, int d, int e, int &r, int &g, int &b) {
+    r = c + ((91881 * e) >> 16), g = c - ((22554 * d + 46802 * e) >> 16), b = c + ((116130 * d) >> 16);
+    r = r < 0 ? 0 : r > 255 ? 255 : r;
+    g = g < 0 ? 0 : g > 255 ? 255 : g;
+    b = b < 0 ? 0 : b > 255 ? 255 : b;
+  }
   void toBgra() {
     if (mapW != yw || mapH != yh) {
-      for (u32 x = 0; x < cfg.w; x++)
-        xmap[x] = (u16)hvDiv(x * yw + yw / 2, cfg.w);
-      for (u32 y = 0; y < cfg.h; y++)
-        ymap[y] = (u16)hvDiv(y * yh + yh / 2, cfg.h);
+      for (u32 x = 0; x <= cfg.w; x++)
+        xmap[x] = (u16)hvDiv(x * yw, cfg.w);
+      for (u32 y = 0; y <= cfg.h; y++)
+        ymap[y] = (u16)hvDiv(y * yh, cfg.h);
       mapW = yw, mapH = yh;
     }
     const u8 *Y = yuv, *U = yuv + yw * yh, *V = U + (yw / 2) * (yh / 2);
     for (u32 y = 0; y < cfg.h; y++) {
-      u32 sy = ymap[y] < yh ? ymap[y] : yh - 1;
+      u32 y0 = ymap[y] < yh ? ymap[y] : yh - 1, y1 = ymap[y + 1] < yh ? ymap[y + 1] : yh;
+      if (y1 <= y0)
+        y1 = y0 + 1;
       u8 *o = pic + y * cfg.w * 4;
       for (u32 x = 0; x < cfg.w; x++, o += 4) {
-        u32 sx = xmap[x] < yw ? xmap[x] : yw - 1;
-        int c = Y[sy * yw + sx], d = U[(sy / 2) * (yw / 2) + sx / 2] - 128, e = V[(sy / 2) * (yw / 2) + sx / 2] - 128;
-        int r = c + ((91881 * e) >> 16), g = c - ((22554 * d + 46802 * e) >> 16), b = c + ((116130 * d) >> 16);
-        o[0] = (u8)(b < 0 ? 0 : b > 255 ? 255 : b);
-        o[1] = (u8)(g < 0 ? 0 : g > 255 ? 255 : g);
-        o[2] = (u8)(r < 0 ? 0 : r > 255 ? 255 : r);
+        u32 x0 = xmap[x] < yw ? xmap[x] : yw - 1, x1 = xmap[x + 1] < yw ? xmap[x + 1] : yw;
+        if (x1 <= x0)
+          x1 = x0 + 1;
+        int r, g, b;
+        if (x1 - x0 == 1 && y1 - y0 == 1) {
+          yuvRgb(Y[y0 * yw + x0], U[(y0 / 2) * (yw / 2) + x0 / 2] - 128, V[(y0 / 2) * (yw / 2) + x0 / 2] - 128, r, g, b);
+        } else {
+          u32 sr = 0, sg = 0, sb = 0, n = 0;
+          for (u32 sy = y0; sy < y1; sy++)
+            for (u32 sx = x0; sx < x1; sx++, n++) {
+              int pr, pg, pb;
+              yuvRgb(Y[sy * yw + sx], U[(sy / 2) * (yw / 2) + sx / 2] - 128, V[(sy / 2) * (yw / 2) + sx / 2] - 128, pr, pg, pb);
+              sr += (u32)pr, sg += (u32)pg, sb += (u32)pb;
+            }
+          r = (int)hvDiv(sr + n / 2, n), g = (int)hvDiv(sg + n / 2, n), b = (int)hvDiv(sb + n / 2, n);
+        }
+        o[0] = (u8)b;
+        o[1] = (u8)g;
+        o[2] = (u8)r;
         o[3] = 255;
       }
     }

@@ -655,6 +655,8 @@ static void *zoom_thread(void *a) {
   }
   return 0;
 }
+/* altscreen.h (included below): the knob's steps for changeMapZoomLevel, and whether its zoom thread runs (a CarPlay session) */
+static volatile int g_as_zin, g_as_zout, g_as_watching;
 /* CCarplayServiceMgr::setKnobEvt(select, home, back, x, y, wheel): rotation, press and back from the HMI, passed on unchanged, except
    a rotation with "Enable rotation as zoom" once the two-finger touchscreen exists */
 int _ZN18CCarplayServiceMgr10setKnobEvtEbbbiii(void *mgr, int select, int home, int back, int x, int y, int wheel) {
@@ -662,7 +664,17 @@ int _ZN18CCarplayServiceMgr10setKnobEvtEbbbiii(void *mgr, int select, int home, 
   if (!f)
     f = (knob_fn)original_fn("_ZN18CCarplayServiceMgr10setKnobEvtEbbbiii");
   knob_start(mgr);
-  static struct cached_flag zoom = { "knob_zoom" }, reverse = { "zoom_reverse" };
+  static struct cached_flag zoom = { "knob_zoom" }, reverse = { "zoom_reverse" }, zpinch = { "zoom_pinch" };
+  /* "Enable rotation as zoom": a rotation is CarPlay's own changeMapZoomLevel for the main screen's map (altscreen.h's zoom thread,
+     once the session runs and the main display's uuid is known); the hidden two-finger pinch below only with the tester switch
+     zoom_pinch ("Rotation zoom by pinch (old)") or before the zoom thread is ready */
+  if (wheel && !select && !home && !back && !x && !y && g_as_watching && flag_cached(&zoom) && !flag_cached(&zpinch)) {
+    if ((wheel > 0) != flag_cached(&reverse))
+      g_as_zin++;
+    else
+      g_as_zout++;
+    return 1;
+  }
   if (wheel && !select && !home && !back && !x && !y && flag_cached(&zoom)) {
     static int started, told;
     if (g_ts2) {

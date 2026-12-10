@@ -299,6 +299,9 @@ static void as_log(const char *s) {
 
 static int as_is(const void *o, u32 type);
 static const char *as_text(const void *s, char *b, long n);
+static int as_eq(const char *a, const char *b);
+static int as_zoom_wanted(void);
+static void as_zoom_uuid(const void *displays);
 
 /* a CF object as text into o (cap bytes), depth-limited; strings quoted, data as its length */
 struct as_out {
@@ -483,6 +486,23 @@ static void *as_alt_display(void) {
       as_set(view, "viewAreaSupportsFocusTransfer", g_cf.no);
     }
     g_cf.append(views, view);
+    /* switch alt_view2 "<w> <h> <x> <y>": a second view area (its safe area the same), for updateViewArea {uuid, viewAreaIndex 1} */
+    int v2[4];
+    if (switch_numsn("alt_view2", v2, 4) == 4 && v2[0] > 0 && v2[1] > 0) {
+      void *view2 = as_rect(v2[0], v2[1], v2[2], v2[3]), *safe2 = as_rect(v2[0], v2[1], v2[2], v2[3]);
+      if (view2 && safe2) {
+        as_set(view2, "safeArea", safe2);
+        if (g_as_ext == 2) {
+          as_set(view2, "viewAreaTransitionControl", g_cf.no);
+          as_set(view2, "viewAreaSupportsFocusTransfer", g_cf.no);
+        }
+        g_cf.append(views, view2);
+      }
+      if (view2)
+        g_cf.release(view2);
+      if (safe2)
+        g_cf.release(safe2);
+    }
     as_set(d, "viewAreas", views);
     as_set_int(d, "initialViewArea", 0);
   }
@@ -546,6 +566,12 @@ void *AirPlayReceiverSessionPlatformCopyProperty(void *session, u32 flags, void 
     return 0;
   }
   void *r = orig(session, flags, key, qualifier, err);
+  if (as_zoom_wanted()) {
+    char z[48];
+    as_text(key, z, sizeof z);
+    if (as_eq(z, "displays"))
+      as_zoom_uuid(r);
+  }
   if (!as_on())
     return r;
   char k[48];
@@ -1278,6 +1304,237 @@ static int as_ui_send(void *ses, const char *type, const char *url, int attempt)
   as_log(b);
   return r;
 }
+/* changeMapZoomLevel ("Enable rotation as zoom", switch knob_zoom; zoom_pinch = the old pinch instead): CarPlay's semantic zoom of the
+   map on a display; the iPhone
+   forwards it to the navigation app (LIVI's livi-cp events.rs change_map_zoom, upstream 2026-11-24; luka-dev/mib2q-carplay-rgi
+   ALTSCREEN_INPUT_COMMANDS.md: the steering-wheel roller, 50 ms apart, at most 8 pending). {type: changeMapZoomLevel, params:
+   {zoomDirection: 0 in / 1 out, uuid: the MAIN display}}: the CarPlay screen's map (both references send it for their cluster
+   display; the main screen is our choice, car-untested). Works without the alternate-screen probe: the CF functions are loaded for it
+   alone, the main display's uuid is read from the stock `displays` property (as_zoom_uuid), and a thread of its own holds the
+   session (retained at its first SETUP, released at a TEARDOWN of the whole session) and sends the steps pinch.c's knob hook counts
+   (g_as_zin / g_as_zout): a send from the knob's thread or a completion would wait on the session's queue. */
+static volatile int g_as_zin, g_as_zout, g_as_watching; /* g_as_watching: the zoom thread runs (pinch.c takes the rotation then) */
+static char g_as_main_uuid[80];
+static void *volatile g_as_zoom_sess;
+static volatile u32 g_as_zoom_gen;
+/* the session thread: for the knob's zoom, or for commands by hand (switch cp_cmds, below) */
+static int as_zoom_wanted(void) {
+  static int cf = -1;
+  if (!(flag_set("knob_zoom") && !flag_set("zoom_pinch")) && !flag_set("cp_cmds"))
+    return 0;
+  if (cf < 0)
+    cf = g_cf.str ? 1 : as_cf_load();
+  return cf;
+}
+static int as_zoom_send(void *ses, int dir) {
+  void *d = g_cf.dict_new(0, 0, g_cf.key_cb, g_cf.val_cb), *p = g_cf.dict_new(0, 0, g_cf.key_cb, g_cf.val_cb);
+  void *t = g_cf.str(0, "changeMapZoomLevel", AS_UTF8), *u = g_cf.str(0, g_as_main_uuid, AS_UTF8);
+  int r = -6728; /* kNoMemoryErr */
+  if (d && p && t && u) {
+    as_set(p, "uuid", u);
+    as_set_int(p, "zoomDirection", dir);
+    as_set(d, "type", t);
+    as_set(d, "params", p);
+    r = g_as_send(ses, d, as_ui_done, (void *)"changeMapZoomLevel");
+  }
+  void *rel[] = { d, p, t, u };
+  for (u32 i = 0; i < 4; i++)
+    if (rel[i])
+      g_cf.release(rel[i]);
+  return r;
+}
+/* Commands by hand (switch cp_cmds; tools/car_session.py cpcmd): each line of /dev/shmem/cppinch.cmd, read once a second by the
+   session thread and removed, is sent as {type: <first word>, params: {...}}:
+     <type> [@main | @alt | @<uuid>] [key=value ...]
+   @main = the main display's uuid, @alt = the alternate one's (AS_UUID); a value of digits (optionally -) is a number, true / false a
+   boolean, anything else a string. For car tests of mapAppearanceUpdate / uiAppearanceUpdate / setNightMode / updateViewArea /
+   setLimitedUI and the like; each send and its completion are logged. */
+static int as_cmd_send(void *ses, char *line) {
+  char *w[16];
+  int n = 0;
+  for (char *p = line; *p && n < 16;) {
+    while (*p == ' ' || *p == '\t')
+      *p++ = 0;
+    if (!*p)
+      break;
+    w[n++] = p;
+    while (*p && *p != ' ' && *p != '\t')
+      p++;
+  }
+  if (!n)
+    return 0;
+  void *d = g_cf.dict_new(0, 0, g_cf.key_cb, g_cf.val_cb), *p = g_cf.dict_new(0, 0, g_cf.key_cb, g_cf.val_cb);
+  void *t = g_cf.str(0, w[0], AS_UTF8);
+  int r = -6728;
+  if (d && p && t) {
+    for (int i = 1; i < n; i++) {
+      char *k = w[i], *v = 0;
+      if (k[0] == '@') {
+        const char *u = as_eq(k + 1, "main") ? g_as_main_uuid : as_eq(k + 1, "alt") ? AS_UUID : k + 1;
+        void *us = g_cf.str(0, u, AS_UTF8);
+        as_set(p, "uuid", us);
+        if (us)
+          g_cf.release(us);
+        continue;
+      }
+      for (char *q = k; *q; q++)
+        if (*q == '=') {
+          *q = 0;
+          v = q + 1;
+          break;
+        }
+      if (!v)
+        continue;
+      int num = *v != 0;
+      for (const char *q = (*v == '-') ? v + 1 : v; *q; q++)
+        num &= *q >= '0' && *q <= '9';
+      if (num && !(*v == '-' && !v[1])) {
+        long long x = 0;
+        for (const char *q = (*v == '-') ? v + 1 : v; *q; q++)
+          x = x * 10 + (*q - '0');
+        as_set_int(p, k, *v == '-' ? -x : x);
+      } else if (as_eq(v, "true") || as_eq(v, "false")) {
+        if (g_cf.yes && g_cf.no)
+          as_set(p, k, as_eq(v, "true") ? g_cf.yes : g_cf.no);
+        else
+          as_set_int(p, k, as_eq(v, "true")); /* no CF booleans exported: 1 / 0 */
+      } else {
+        void *vs = g_cf.str(0, v, AS_UTF8);
+        as_set(p, k, vs);
+        if (vs)
+          g_cf.release(vs);
+      }
+    }
+    as_set(d, "type", t);
+    as_set(d, "params", p);
+    r = g_as_send(ses, d, as_ui_done, (void *)"cp_cmds");
+  }
+  void *rel[] = { d, p, t };
+  for (u32 i = 0; i < 3; i++)
+    if (rel[i])
+      g_cf.release(rel[i]);
+  return r;
+}
+static void as_cmd_file(void *ses) {
+  int fd = open("/dev/shmem/cppinch.cmd", 0);
+  if (fd < 0)
+    return;
+  static char b[1024];
+  long n = read(fd, b, sizeof b - 1);
+  close(fd);
+  unlink("/dev/shmem/cppinch.cmd");
+  if (n <= 0)
+    return;
+  b[n] = 0;
+  for (char *l = b; *l;) {
+    char *e = l;
+    while (*e && *e != '\n' && *e != '\r')
+      e++;
+    int last = !*e;
+    *e = 0;
+    char copy[256], m[320];
+    u32 i = 0;
+    for (; l[i] && i + 1 < sizeof copy; i++)
+      copy[i] = l[i];
+    copy[i] = 0;
+    if (l[0]) {
+      int r = as_cmd_send(ses, l);
+      snprintf(m, sizeof m, "cmd: %s -> %d", copy, r);
+      as_log(m);
+    }
+    if (last)
+      break;
+    l = e + 1;
+  }
+}
+struct as_zoom_arg {
+  void *session; /* retained by as_zoom_start, released by the thread */
+  u32 gen;
+};
+static void *as_zoom_thread(void *arg) {
+  struct as_zoom_arg *a = (struct as_zoom_arg *)arg;
+  void *ses = a->session;
+  u32 gen = a->gen, sent = 0;
+  free(a);
+  int zin = g_as_zin, zout = g_as_zout;
+  char b[200];
+  snprintf(b, sizeof b, "zoom: session thread ready (main display %s)%s", g_as_main_uuid[0] ? g_as_main_uuid : "uuid not known yet",
+           flag_set("cp_cmds") ? ", commands from /dev/shmem/cppinch.cmd" : "");
+  as_log(b);
+  g_as_watching = 1;
+  u32 tick = 0;
+  int cmds = flag_set("cp_cmds");
+  while (g_as_zoom_gen == gen) {
+    usleep(50000);
+    if (cmds && ++tick % 20 == 0)
+      as_cmd_file(ses);
+    /* one step a tick (50 ms), at most 8 waiting (more are dropped); a reversal drops the old direction's rest */
+    int ni = g_as_zin - zin, no = g_as_zout - zout;
+    if (ni > 8)
+      zin = g_as_zin - 8, ni = 8;
+    if (no > 8)
+      zout = g_as_zout - 8, no = 8;
+    if ((ni <= 0 && no <= 0) || !g_as_main_uuid[0])
+      continue;
+    int dir = ni > 0 ? 0 : 1;
+    if (dir == 0)
+      zin++;
+    else
+      zout++;
+    int r = as_zoom_send(ses, dir);
+    if (sent++ < 20 || sent % 100 == 0) {
+      snprintf(b, sizeof b, "zoom: changeMapZoomLevel %s for %s -> %d (%u)", dir ? "out" : "in", g_as_main_uuid, r, sent);
+      as_log(b);
+    }
+  }
+  g_as_watching = 0;
+  as_log("zoom: session torn down: stopped");
+  g_cf.release(ses);
+  return 0;
+}
+/* the session's first SETUP: its zoom thread (called from the SETUP hook, where the session is alive) */
+static void as_zoom_start(void *ses) {
+  if (!ses || g_as_zoom_sess == ses || !as_zoom_wanted())
+    return;
+  if (!g_as_send || !g_as_retain) {
+    void *h = dlopen("libconn_carplay.so", 2);
+    g_as_send = h ? (as_send_fn)dlsym(h, "AirPlayReceiverSessionSendCommand") : 0;
+    g_as_retain = h ? (const void *(*)(const void *))dlsym(h, "CFRetain") : 0;
+  }
+  if (!g_as_send || !g_as_retain) {
+    as_log("zoom: AirPlayReceiverSessionSendCommand or CFRetain not found: rotation stays the list's");
+    return;
+  }
+  struct as_zoom_arg *a = (struct as_zoom_arg *)malloc(sizeof *a);
+  if (!a)
+    return;
+  g_as_zoom_gen++; /* an older session's thread stops */
+  g_as_zoom_sess = ses;
+  a->session = ses;
+  a->gen = g_as_zoom_gen;
+  g_as_retain(ses);
+  long long tid;
+  if (pthread_create((int *)&tid, 0, as_zoom_thread, a)) {
+    g_cf.release(ses);
+    free(a);
+    g_as_zoom_sess = 0;
+    as_log("zoom: no thread");
+  }
+}
+/* the stock displays property (an array, the main display first): its uuid */
+static void as_zoom_uuid(const void *displays) {
+  if (!as_zoom_wanted() || !as_is(displays, g_cf.array_type()) || g_cf.count(displays) < 1)
+    return;
+  const void *m = g_cf.at(displays, 0);
+  const void *u = as_is(m, g_cf.dict_type()) ? as_get(m, "uuid") : 0;
+  char t[80];
+  if (!u || !as_text(u, t, sizeof t) || !t[0] || as_eq(t, g_as_main_uuid))
+    return;
+  memcpy(g_as_main_uuid, t, sizeof t);
+  char b[140];
+  snprintf(b, sizeof b, "zoom: main display uuid %s", t);
+  as_log(b);
+}
 /* ms in 50 ms steps; 0 as soon as the session (or stream 110 / 111) is torn down */
 static int as_ui_sleep(u32 gen, u32 ms) {
   for (u32 t = 0; t < ms; t += 50) {
@@ -1418,8 +1675,12 @@ int AirPlayReceiverSessionSetup(void *session, void *request, void **response) {
     orig = (as_setup_fn)as_original("AirPlayReceiverSessionSetup", (void *)AirPlayReceiverSessionSetup);
   if (!orig)
     return -6735;
-  if (!as_on())
-    return orig(session, request, response);
+  if (!as_on()) {
+    int r0 = orig(session, request, response);
+    if (!r0)
+      as_zoom_start(session);
+    return r0;
+  }
   char line[160];
   int n = snprintf(line, sizeof line, "SETUP"), has_main = 0;
   const void *streams = as_is(request, g_cf.dict_type()) ? as_get(request, "streams") : 0;
@@ -1492,6 +1753,8 @@ int AirPlayReceiverSessionSetup(void *session, void *request, void **response) {
     }
     as_log_obj("SETUP response:", *response);
   }
+  if (!r)
+    as_zoom_start(session);
   if (!r && has_main && session) { /* the main screen is set up: with 111 taken, time to ask for the cluster map */
     g_as_main_sess = session;
     if (g_as_take_sess == session)
@@ -1506,6 +1769,13 @@ void AirPlayReceiverSessionTearDown(void *session, void *request, int reason, u8
     orig = (as_teardown_fn)as_original("AirPlayReceiverSessionTearDown", (void *)AirPlayReceiverSessionTearDown);
   if (!orig)
     return;
+  if (session && session == g_as_zoom_sess && as_zoom_wanted()) {
+    const void *zs = as_is(request, g_cf.dict_type()) ? as_get(request, "streams") : 0;
+    if (!as_is(zs, g_cf.array_type())) { /* the whole session */
+      g_as_zoom_gen++;
+      g_as_zoom_sess = 0;
+    }
+  }
   if (as_on()) {
     char h[64];
     snprintf(h, sizeof h, "TEARDOWN reason %d, request:", reason);

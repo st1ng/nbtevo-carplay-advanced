@@ -172,6 +172,7 @@ int main(int argc, char **argv) {
   pip::HvIo io = { put, pending, done, clearDone, 0, 0, 0, 0 };
   bool chs = argc > 3 && !strcmp(argv[3], "chs");
   if (chs) { c.parse("248 116 8 0 0 438 0 1"); io.picture = picture; io.idle = idle; io.end = end; }
+  if (argc > 4) c.parse(argv[4]);  // loop <file> cfg "<hud_video numbers>"
   feedListen = socket(AF_INET, SOCK_STREAM, 0);
   struct sockaddr_in a = {0}; a.sin_family = AF_INET; a.sin_addr.s_addr = htonl(0x7f000001);
   bind(feedListen, (struct sockaddr *)&a, sizeof a); listen(feedListen, 1);
@@ -396,6 +397,39 @@ class HudVideo(unittest.TestCase):
         self.assertLess(right, base + 8, (right, base))
         self.assertLess(right, swapped)
 
+
+    def test_bigger_screen_is_averaged_down(self):
+        """alt_screen twice hud_video's size ("Map detail" 2x): each HUD pixel is the mean of the 2 x 2 it covers, not one of them.
+        One-pixel black / white stripes: averaged they are grey, picked they are black or white."""
+        d = self.d
+        clip2 = d / 'stripes.h264'
+        subprocess.run(['ffmpeg', '-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'color=c=black:size=496x232:rate=25',
+                        '-vf', "geq=lum='255*mod(X,2)':cb=128:cr=128", '-frames:v', '5', '-c:v', 'libx264', '-profile:v', 'high',
+                        '-qp', '4', '-bf', '0', '-pix_fmt', 'yuvj420p', '-f', 'h264', str(clip2)], check=True)
+        data = clip2.read_bytes()
+        idx = [i for i in range(len(data) - 3) if data[i:i + 3] == b'\0\0\1']
+        aus, cur = [], b''
+        for k, s0 in enumerate(idx):
+            b0 = s0 - 1 if s0 > 0 and data[s0 - 1] == 0 else s0
+            e = (idx[k + 1] - 1 if data[idx[k + 1] - 1] == 0 else idx[k + 1]) if k + 1 < len(idx) else len(data)
+            nal = data[b0:e]
+            cur += nal
+            if nal[nal.index(b'\0\0\1') + 3] & 31 in (1, 5):
+                aus.append(cur)
+                cur = b''
+        f = d / 'stripes.bin'
+        f.write_bytes(b''.join(len(a).to_bytes(4, 'big') + a for a in aus))
+        out = self.run_exe('loop', f, 'cfg', '248 116 0 0 0 2002 1 0')  # no colour cut
+        self.assertIn('first picture decoded on the unit, 496 x 232', out)
+        pic = [l for l in out.splitlines() if l.startswith('BATCH ')][0]
+        raw = b''.join(bytes.fromhex(l[24:]) for l in pic[6:].split('|') if l.startswith('c05 '))
+        w, h, rows = hud_c05.unrle16(raw)
+        self.assertEqual((w, h), (248, 116))
+        g = [hud_c05.rgb16(v)[1] for r in rows for v in r]
+        mean = sum(g) / len(g)
+        far = sum(1 for v in g if abs(v - 128) > 40)
+        self.assertLess(abs(mean - 128), 16, mean)
+        self.assertLess(far, len(g) // 20, (far, mean))  # nearly every pixel grey, none picked black or white
 
 if __name__ == '__main__':
     unittest.main()

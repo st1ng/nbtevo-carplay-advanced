@@ -97,7 +97,9 @@ class MenuCarType(unittest.TestCase):
         for f in ('CarPlayMenu.xml', 'CarPlayMenu-hud.xml'):
             app = app_of(ROOT / 'plugin' / f)
             rows = [(c.tag, c.get('action')) for c in app.find("hmiStates/hmiState[@id='81']/components")]
-            self.assertEqual(rows, [('button', '92'), ('checkbox', '84'), ('checkbox', '88'), ('checkbox', '108')], f)
+            # 1.6.0: the full menu's "HUD settings" has the map rows above and "Tester options >" below (tests/test_menu_hud_map.py)
+            effects = [r for r in rows if r[1] in ('92', '84', '88', '108')]
+            self.assertEqual(effects, [('button', '92'), ('checkbox', '84'), ('checkbox', '88'), ('checkbox', '108')], f)
 
     def test_hud_reads_the_same_words(self):
         hud = (ROOT / 'src' / 'hud.h').read_text()

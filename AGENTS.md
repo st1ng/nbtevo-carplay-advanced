@@ -185,7 +185,18 @@ boot.sh (from /bin/start_screen.sh): path-manager links for the layout, carplay.
 |---|---|---|---|
 | Full-screen CarPlay (20) | 5 / 12 | `fullscreen` | after Restart to apply |
 | CarPlay directions in HUD | 8 / 19 | `hud_guidance` | drawing at once; the iPhone's guidance from mm-ipod's next start |
-| HUD effects > (81) Fill toward the turn | 84 / 85 | `hud_fill` | after restart (read when the HUD starts) |
+| CarPlay map in HUD (beta) | 154 / 155 | `hud_video` (off: renamed `hud_video.off`, numbers kept) | after Restart to apply: on brings `hud_video.off` back or writes the nominal box `248 116 64 0 0 438 0 1 40` (sender 1, clusterhud); with no `alt_screen` it also writes `alt_screen` `248 116 2 1 2 16 1 300 10` and `alt_screen_url` (map only, car centred) and marks them `hud_video.ours`, removed again when the option goes off. Full install only; off by default (reason-248 drops seen with the video on, car 2026-12-09) |
+| CarPlay map in cluster (beta) | 254 / 255 | `hud_video` with its 10th number 1 (800 x 480 at 0, alt_screen 800 x 480 times Map detail): the G30 / Supra cluster's picture-in-picture through clusterhud's someip-pip back end (0.3.0+, QNX Screen on display 2; needs the `chs` cluster sender). Shares the player and files with "CarPlay map in HUD": ticking one moves the map there, the other goes off | after Restart to apply. Car-unverified |
+| HUD settings > (81; "HUD effects" up to 1.6.0-beta.2) Map size > (159) Normal / Full HUD | 161, 165 / 162, 166 | fields of `hud_video` (w h x: 248 116 0 / 408 119 -158) and `alt_screen` (w h: 248 116 / 408 120, times Map detail); with the map off the `.off` copies | after Restart to apply. Full install only (the HUD-only menu's page 81 keeps the effects, build.sh) |
+| ... > Map colours > (171) 64 / 128 / All colours | 173, 177, 181 / 174, 178, 182 | `hud_video` colours 64 / 128 / 0 and clusterhud `prefs/bmp_colours` 64 / 128 / 1 | after restart |
+| ... > Map scale > (187) Wide (100 dpi) / Medium (200) / Large (300) | 189, 193, 197 / 190, 194, 198 | `alt_screen` dpi (8th) = the dpi times Map detail (the iPhone caps the density at about 300, car 2026-12-09) | after restart |
+| ... > Map detail > (203) Normal (1x) / Sharper (1.5x) / Sharpest (2x) | 205, 209, 213 / 206, 210, 214 | `alt_screen` w h and dpi times 1 / 1.5 / 2: the iPhone draws a bigger screen, the player averages it down to the drawn size (`hudvideo.h` `toBgra`, box mean; `tests/test_hudvideo.py` stripes test). Whether the iPhone draws finer or only more map: a car test | after restart |
+| ... > Map covers the arrow | 218 / 219 | clusterhud `prefs/near_off_carplay` (arbiter rule 6: CarPlay's near turn does not raise the arrow over the map) | after restart (service start) |
+| ... > Tester options > (223) MOST type > (226) Automatic / Type 0 / Type 1 | 228, 232, 236 / 229, 233, 237 | clusterhud `prefs/most_tx`: none / 0 / 1 | after restart |
+| ... > Tester options > All calls on MOST High | 241 / 242 | clusterhud `prefs/most_mix` = 0 (default: small calls on type 0, bitmaps on MOST High) | after restart |
+| ... > Tester options > clusterhud detailed log | 245 / 246 | clusterhud `prefs/log` = 2 | after restart |
+| ... > Tester options > Rotation zoom by pinch (old) | 258 / 259 | `zoom_pinch` | within a second (pinch.c): "Enable rotation as zoom" goes back to the hidden two-finger pinch of up to 1.6.0-beta.2 instead of CarPlay's `changeMapZoomLevel` |
+| ... > Fill toward the turn | 84 / 85 | `hud_fill` | after restart (read when the HUD starts) |
 | ... > Blink near the turn | 88 / 89 | `hud_blink` | after restart |
 | ... > HUD debug log | 108 / 109 | `hud_debug` | within 5 s (`hud.h` checks the file; the HUD-only menu's lines go to `/var/iap/rghook.log`): a summary line (layout, host, calls), then the next 600 HUDTerminal messages |
 | ... > Effect colour > (93) Orange / Grey / Black | 96-98 / 99-101 | `hud_colour` = 5 / 3 / 9 (no file: 5, Orange; 4, the White of up to 1.5.1, counts as 9) | after restart |
@@ -195,8 +206,9 @@ boot.sh (from /bin/start_screen.sh): path-manager links for the layout, carplay.
 | ... > Touchpad > (44) Enable touchpad | 7 / 18 | `remap_touchpad` | after restart (HUD-only menu, iDrive 6 only: `carplaymenu/carplay-conn.ini` with `[TouchPadInput]`, 1.5.0) |
 | ... > Touchpad > Tap touchpad as click | 46 / 47 | `tap_click` | at once (hook installed) |
 | ... > Touchpad > Touchpad sensitivity > (50) Low / Medium / High | 52-54 / 55-57 | `touchpad_mm` = 100 / 175 / 250 (no file: 250, High) | after restart |
+| ... > Reverse zoom direction | 250 / 251 | `zoom_reverse` (pinch.c) | after restart |
 | ... > Touchpad > Two fingers tap to back | 30 / 32 | `two_finger` | at once (hook installed) |
-| iDrive control > Enable rotation as zoom | 61 / 62 | `knob_zoom` | after restart |
+| iDrive control > Enable rotation as zoom | 61 / 62 | `knob_zoom` | after restart: CarPlay's `changeMapZoomLevel` for the main screen (1.6.0; `zoom_pinch` = the old pinch) |
 | Restart to apply | 9 | - | runs `restart.sh` |
 
   How to add or change rows: the `hmi-menu` skill (`check_menu.py` checks that the XML, `texts.py` and `cpm.cpp` agree).
@@ -421,6 +433,20 @@ on the next library. Log: `/dev/shmem/cppinch.log` (with `debug_log`: the first 
   report; finger 2 comes from `/dev/shmem/carplaymenu-pad`, scaled by finger 1's ratio. In the car the iPhone ignores a second
   touchpad contact (and the controller gives none), so **pinch on the touchpad does not work**. Test switch `no_pinch`: the one-finger
   HID only.
+- **CarPlay commands by hand** (switch `cp_cmds`; car tests, 1.6.0): the session thread of `altscreen.h` (the one the knob's zoom uses)
+  reads `/dev/shmem/cppinch.cmd` once a second, removes it and sends each line as `{type, params}`: `<type> [@main|@alt|@<uuid>]
+  [key=value ...]`, numbers, `true` / `false` and strings typed; `cmd: <line> -> <err>` and the completion in `cppinch.log`.
+  `tools/car_session.py cpcmd '<line>'` writes it (car-session branch). For `mapAppearanceUpdate` / `uiAppearanceUpdate` /
+  `setNightMode` / `updateViewArea` / `setLimitedUI` (LIVI livi-cp events.rs, luka-dev/mib2q-carplay-rgi). Switch `alt_view2`
+  "<w> <h> <x> <y>": a second view area on the alternate display, for `updateViewArea {viewAreaIndex 1}`. Tests:
+  `tests/test_altscreen.py` test_commands_by_hand, test_second_view_area.
+- **Rotation as map zoom by CarPlay's command** (`knob_zoom`, since 1.6.0; car-untested): a knob rotation is CarPlay's `changeMapZoomLevel`
+  {zoomDirection 0 in / 1 out, uuid of the MAIN display, read from the stock `displays` property}, sent by a thread of its own that
+  holds the session (from its first SETUP to a TEARDOWN of the whole session), 50 ms apart, at most 8 waiting; the rotation is not
+  passed on (`altscreen.h` as_zoom_*, `pinch.c` setKnobEvt). No alternate-screen probe needed. The references (LIVI livi-cp
+  `change_map_zoom`, luka-dev/mib2q-carplay-rgi ALTSCREEN_INPUT_COMMANDS.md) send it for their cluster display; the main screen is
+  ours to try. Until the thread is ready, and with the tester switch `zoom_pinch`, the pinch below. Test: `tests/test_altscreen.py`
+  test_rotation_*.
 - **Rotation as map zoom** (`knob_zoom`; in the car 2026-11-13: Apple Maps zooms, Google Maps does not). The knob HID has no zoom
   usage and the library declares no zoom key, but Apple Maps pinches on a two-contact touchscreen.
   - `readConfig` reads a `[TouchScreen]` section; the plugin adds one without `PrimaryInput`, so the knob and touchpad stay primary.
@@ -1445,7 +1471,7 @@ built and checked against the package's layouts only, **untested in a car** (nor
 | `/var/opt/hmi/data/rw/carplaymenu/` | switches; the generated `Spec_State_Merged.pbw` (MINI) or `Spec_State_Merged-common.pbw` (BMW), `carplay.ini`, `carplay-conn.ini`; the wrappers `mm-ipod` and `Connectivity`; `bin/` copies of the originals; `cluster`; `boot_pending`, `boot_strikes`, `safe_mode`; `menu_v2` |
 | switch files | `fullscreen`, `remap_knob`, `remap_touchpad`, `tap_click`, `two_finger`, `touchpad_mm`, `knob_zoom`, `hud_guidance`, `hud_fill`, `hud_blink`, `hud_colour`, `hud_debug`, `hud_car` |
 | kept by the plugin / installer | `hud_handles`, `hud_handles_2` (the navigation's set-up), `hud_texts_seen` (its text fields, 1.5.0), `idrive6` (the HUD-only install on iDrive 6, 1.5.0), `carplay-conn.ours` (the HUD-only menu wrote `carplay-conn.ini`, 1.5.0), `cluster` |
-| test switches | `fullscreen_ini`, `no_pinch`, `knob_nudge`, `knob_repeat`, `no_knob_repeat`, `zoom_reverse`, `touchpad_tilts`, `media_gestures`, `alt_screen`, `touch_log`, `ctl_log`, `hud_box_6wa`, `hud_box`, `hud_comma`, `hud_tx`, `hud_inst`, `hud_text`, `hud_text_enc`, `hud_text_handles`, `hud_box_2`, `hud_street`, `hud_car`, `hud_mono`, `hud_convex`, `hud_outline`, `hud_profile`, `hud_colours`, `keep_start_marker`, `screen_size`, `zoom_at`, `kombi_road_max`, `kombi_road_ruler`, `alt_screen_url`, `pip`, `pip_address`, `pip_controller` (the G30 PiP; all off by default) |
+| test switches | `fullscreen_ini`, `no_pinch`, `knob_nudge`, `knob_repeat`, `no_knob_repeat`, `zoom_reverse`, `touchpad_tilts`, `media_gestures`, `alt_screen`, `touch_log`, `ctl_log`, `hud_box_6wa`, `hud_box`, `hud_comma`, `hud_tx`, `hud_inst`, `hud_text`, `hud_text_enc`, `hud_text_handles`, `hud_box_2`, `hud_street`, `hud_car`, `hud_mono`, `hud_convex`, `hud_outline`, `hud_profile`, `hud_colours`, `keep_start_marker`, `screen_size`, `zoom_at`, `kombi_road_max`, `kombi_road_ruler`, `alt_screen_url`, `pip`, `pip_address`, `pip_controller` (the G30 PiP), `cp_cmds`, `alt_view2`, `zoom_pinch` (all off by default) |
 | `/dev/shmem/carplaymenu-knob`, `-pad` | plugin -> libcppinch: directions, both touchpad fingers |
 | `/dev/shmem/carplaymenu-hudcmd` | the HUDTerminal test channel |
 | `/dev/shmem/carplaymenu-kombi.shown`, `-most.shown` | markers: the pid of the mm-ipod with an arrow shown |

@@ -51,7 +51,34 @@
       <raAction id="127"/>
       <raAction id="128"/>
       <raAction id="147"/>
+      <raAction id="154"/>
+      <raAction id="254"/>
+      <raAction id="258"/>
       <raAction id="144"/>
+      <raAction id="161"/>
+      <raAction id="165"/>
+      <hmiAction id="158" target="159"/>
+      <raAction id="173"/>
+      <raAction id="177"/>
+      <raAction id="181"/>
+      <hmiAction id="170" target="171"/>
+      <raAction id="189"/>
+      <raAction id="193"/>
+      <raAction id="197"/>
+      <hmiAction id="186" target="187"/>
+      <raAction id="205"/>
+      <raAction id="209"/>
+      <raAction id="213"/>
+      <hmiAction id="202" target="203"/>
+      <raAction id="218"/>
+      <raAction id="228"/>
+      <raAction id="232"/>
+      <raAction id="236"/>
+      <hmiAction id="225" target="226"/>
+      <raAction id="241"/>
+      <raAction id="245"/>
+      <hmiAction id="222" target="223"/>
+      <raAction id="250"/>
     </actions>
     <models>
       <imageIdModel id="153" imageId="56001"/>
@@ -107,8 +134,56 @@
       <raBoolModel id="132"/>
       <raBoolModel id="133"/>
       <raBoolModel id="148"/>
+      <raBoolModel id="155"/>
+      <raBoolModel id="255"/>
+      <raBoolModel id="259"/>
+      <textIdModel id="260" textId="59"><synonyms/></textIdModel>
+      <textIdModel id="256" textId="58"><synonyms/></textIdModel>
+      <textIdModel id="156" textId="34"><synonyms/></textIdModel>
       <textIdModel id="145" textId="32"><synonyms/></textIdModel>
       <raIntModel id="151" modelType="NativeStateID" value="3"/>
+      <raBoolModel id="162"/>
+      <textIdModel id="163" textId="36"><synonyms/></textIdModel>
+      <raBoolModel id="166"/>
+      <textIdModel id="167" textId="37"><synonyms/></textIdModel>
+      <textIdModel id="160" textId="35"><synonyms/></textIdModel>
+      <raBoolModel id="174"/>
+      <textIdModel id="175" textId="39"><synonyms/></textIdModel>
+      <raBoolModel id="178"/>
+      <textIdModel id="179" textId="40"><synonyms/></textIdModel>
+      <raBoolModel id="182"/>
+      <textIdModel id="183" textId="41"><synonyms/></textIdModel>
+      <textIdModel id="172" textId="38"><synonyms/></textIdModel>
+      <raBoolModel id="190"/>
+      <textIdModel id="191" textId="43"><synonyms/></textIdModel>
+      <raBoolModel id="194"/>
+      <textIdModel id="195" textId="44"><synonyms/></textIdModel>
+      <raBoolModel id="198"/>
+      <textIdModel id="199" textId="45"><synonyms/></textIdModel>
+      <textIdModel id="188" textId="42"><synonyms/></textIdModel>
+      <raBoolModel id="206"/>
+      <textIdModel id="207" textId="47"><synonyms/></textIdModel>
+      <raBoolModel id="210"/>
+      <textIdModel id="211" textId="48"><synonyms/></textIdModel>
+      <raBoolModel id="214"/>
+      <textIdModel id="215" textId="49"><synonyms/></textIdModel>
+      <textIdModel id="204" textId="46"><synonyms/></textIdModel>
+      <raBoolModel id="219"/>
+      <textIdModel id="220" textId="50"><synonyms/></textIdModel>
+      <raBoolModel id="229"/>
+      <textIdModel id="230" textId="27"><synonyms/></textIdModel>
+      <raBoolModel id="233"/>
+      <textIdModel id="234" textId="53"><synonyms/></textIdModel>
+      <raBoolModel id="237"/>
+      <textIdModel id="238" textId="54"><synonyms/></textIdModel>
+      <textIdModel id="227" textId="52"><synonyms/></textIdModel>
+      <raBoolModel id="242"/>
+      <textIdModel id="243" textId="55"><synonyms/></textIdModel>
+      <raBoolModel id="246"/>
+      <textIdModel id="247" textId="56"><synonyms/></textIdModel>
+      <textIdModel id="224" textId="51"><synonyms/></textIdModel>
+      <raBoolModel id="251"/>
+      <textIdModel id="252" textId="57"><synonyms/></textIdModel>
     </models>
     <events>
       <focusEvent id="152" targetModel="151"/>
@@ -118,6 +193,8 @@
         <components>
           <checkbox action="5" id="21" model="12" text="" textModel="11"/>
           <checkbox action="8" id="24" model="19" text="" textModel="15"/>
+          <checkbox action="154" id="157" model="155" text="" textModel="156"/>
+          <checkbox action="254" id="257" model="255" text="" textModel="256"/>
           <button action="80" id="83" model="82" text=""/>
           <button action="120" id="123" model="122" text=""/>
           <button action="144" id="146" model="145" text=""/>
@@ -130,6 +207,7 @@
           <checkbox action="6" id="22" model="17" text="" textModel="13"/>
           <button action="43" id="71" model="45" text=""/>
           <checkbox action="61" id="72" model="62" text="" textModel="63"/>
+          <checkbox action="250" id="253" model="251" text="" textModel="252"/>
         </components>
       </hmiState>
       <hmiState id="44" text="Touchpad" textModel="45">
@@ -140,12 +218,18 @@
           <checkbox action="30" id="26" model="32" text="" textModel="34"/>
         </components>
       </hmiState>
-      <hmiState id="81" text="HUD effects" textModel="82">
+      <hmiState id="81" text="HUD settings" textModel="82">
         <components>
+          <button action="158" id="169" model="160" text=""/>
+          <button action="170" id="185" model="172" text=""/>
+          <button action="186" id="201" model="188" text=""/>
+          <button action="202" id="217" model="204" text=""/>
+          <checkbox action="218" id="221" model="219" text="" textModel="220"/>
           <button action="92" id="95" model="94" text=""/>
           <checkbox action="84" id="87" model="85" text="" textModel="86"/>
           <checkbox action="88" id="91" model="89" text="" textModel="90"/>
           <checkbox action="108" id="111" model="109" text="" textModel="110"/>
+          <button action="222" id="249" model="224" text=""/>
         </components>
       </hmiState>
       <hmiState id="121" text="Car and HUD type" textModel="122">
@@ -170,6 +254,48 @@
           <radiobutton action="52" id="75" model="55" text="" textModel="58"/>
           <radiobutton action="53" id="76" model="56" text="" textModel="59"/>
           <radiobutton action="54" id="77" model="57" text="" textModel="60"/>
+        </components>
+      </hmiState>
+      <hmiState id="159" text="Map size" textModel="160">
+        <components>
+          <radiobutton action="161" id="164" model="162" text="" textModel="163"/>
+          <radiobutton action="165" id="168" model="166" text="" textModel="167"/>
+        </components>
+      </hmiState>
+      <hmiState id="171" text="Map colours" textModel="172">
+        <components>
+          <radiobutton action="173" id="176" model="174" text="" textModel="175"/>
+          <radiobutton action="177" id="180" model="178" text="" textModel="179"/>
+          <radiobutton action="181" id="184" model="182" text="" textModel="183"/>
+        </components>
+      </hmiState>
+      <hmiState id="187" text="Map scale" textModel="188">
+        <components>
+          <radiobutton action="189" id="192" model="190" text="" textModel="191"/>
+          <radiobutton action="193" id="196" model="194" text="" textModel="195"/>
+          <radiobutton action="197" id="200" model="198" text="" textModel="199"/>
+        </components>
+      </hmiState>
+      <hmiState id="203" text="Map detail" textModel="204">
+        <components>
+          <radiobutton action="205" id="208" model="206" text="" textModel="207"/>
+          <radiobutton action="209" id="212" model="210" text="" textModel="211"/>
+          <radiobutton action="213" id="216" model="214" text="" textModel="215"/>
+        </components>
+      </hmiState>
+      <hmiState id="226" text="MOST type" textModel="227">
+        <components>
+          <radiobutton action="228" id="231" model="229" text="" textModel="230"/>
+          <radiobutton action="232" id="235" model="233" text="" textModel="234"/>
+          <radiobutton action="236" id="239" model="237" text="" textModel="238"/>
+        </components>
+      </hmiState>
+      <hmiState id="223" text="Tester options" textModel="224">
+        <components>
+          <button action="225" id="240" model="227" text=""/>
+          <checkbox action="241" id="244" model="242" text="" textModel="243"/>
+          <checkbox action="245" id="248" model="246" text="" textModel="247"/>
+          <checkbox action="258" id="261" model="259" text="" textModel="260"/>
         </components>
       </hmiState>
     </hmiStates>
