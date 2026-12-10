@@ -24,6 +24,8 @@
 
 extern int pthread_create(int *, const void *, void *(*)(void *), void *);
 extern void *malloc(unsigned long);
+extern int memcmp(const void *, const void *, unsigned long);
+static void selftest_link(void);
 
 typedef int CinemoError;
 #define OPT(T, n) \
@@ -138,7 +140,7 @@ static u32 n_upd, n_man;
 
 static CinemoError rg_on_update(void *self, const struct CinemoRGUpdate *u) {
   (void)self;
-  if (!u)
+  if (!u || rg_raw_seen) /* the link hook has the whole messages (lanes, exit info): Cinemo's copy is not needed */
     return 0;
   enc_lock();
   enc_begin(0x5201);
@@ -188,7 +190,7 @@ static CinemoError rg_on_update(void *self, const struct CinemoRGUpdate *u) {
 }
 static CinemoError rg_on_maneuver(void *self, const struct CinemoRGManeuver *m) {
   (void)self;
-  if (!m)
+  if (!m || rg_raw_seen)
     return 0;
   enc_lock();
   enc_begin(0x5202);
@@ -267,10 +269,12 @@ static int add_rgd(void *pool) {
         logf2("cinemo: add %s -> %d\n", maxes[i], r);
     }
   }
-  static const u32 sm[2] = { 0x5200, 0x5203 }, rm[2] = { 0x5201, 0x5202 };
-  for (int i = 0; i < 2; i++) {
-    r = add(pool, snd, 2, 0, 0, sm[i], &sm[i], 4, 0); /* index = the message id: never one CARPLAY uses (0, 1, 2 ...) */
+  static const u32 sm[2] = { 0x5200, 0x5203 }, rm[3] = { 0x5201, 0x5202, 0x5204 };
+  for (int i = 0; i < 2; i++) { /* index = the message id: never one CARPLAY uses (0, 1, 2 ...) */
+    r = add(pool, snd, 2, 0, 0, sm[i], &sm[i], 4, 0);
     bad |= r;
+  }
+  for (int i = 0; i < 3; i++) { /* 0x5204 LaneGuidanceInformation: Cinemo has no handler (logged, ignored); the link hook reads it */
     r = add(pool, rcv, 2, 0, 0, rm[i], &rm[i], 4, 0);
     bad |= r;
   }
@@ -338,12 +342,111 @@ CinemoError CinemoCreateIAP(void **pp) {
   return r;
 }
 
+/* ---- the iAP2 link itself: NmeTransport::Send / Recv (libNmeBaseClasses, reached from libNmeVfs through its PLT) ----------------
+   Cinemo's iAP2 link layer (libNmeVfs) hands every link packet (ff 5a ...) whole to NmeTransport::Send and reads the byte stream with
+   NmeTransport::Recv, the same on every transport (USB, Wi-Fi, Bluetooth over D-Bus). Both go through rghook.c's NBT Evo read/write
+   logic on a pseudo descriptor: the IdentificationInformation gets the lane guidance fields of the route guidance component, Cinemo's
+   StartRouteGuidanceUpdates the exit info request, and every incoming 0x5201 / 0x5202 / 0x5204 is decoded whole (lanes, exit info,
+   which Cinemo drops). Nothing is injected and the packets keep their numbers (RGE_CINEMO in rghook.c). RGHOOK_CINEMO_LINK=0: off. */
+#define RGC_PFD 0x7ffffff0
+struct NmeArray {
+  u8 *data;
+  u32 count, cap, gran;
+};
+typedef int (*tsend_fn)(void *self, const u8 *buf, u32 len, u32 *sent);
+typedef int (*trecv_fn)(void *self, struct NmeArray *a);
+static tsend_fn real_tsend;
+static trecv_fn real_trecv;
+static void *link_obj; /* the transport whose first packet was an iAP2 one */
+static void *send_self, *recv_self;
+static struct NmeArray *recv_arr;
+static int last_err;
+static u32 last_cnt; /* bytes the last real Recv brought */
+static int link_on(void) {
+  const char *e = getenv("RGHOOK_CINEMO_LINK");
+  return !(e && e[0] == '0') && !getenv("RGHOOK_CINEMO_OFF");
+}
+static long rgc_write(int fd, const void *b, size_t n) {
+  if (fd != RGC_PFD)
+    return l_write(fd, b, n);
+  u32 sent = 0;
+  int r = real_tsend(send_self, (const u8 *)b, (u32)n, &sent);
+  last_err = r;
+  return r ? -1 : (long)sent;
+}
+static long rgc_read(int fd, void *b, size_t n) {
+  if (fd != RGC_PFD)
+    return l_read(fd, b, n);
+  struct NmeArray a = { (u8 *)b, (u32)n, (u32)n, recv_arr ? recv_arr->gran : 1 };
+  int r = real_trecv(recv_self, &a);
+  last_err = r;
+  last_cnt = r ? 0 : a.count;
+  if (r)
+    return -1;
+  if (a.data != (u8 *)b) /* the array was grown elsewhere: copy what came (not expected, the buffer is as large as asked) */
+    memcpy(b, a.data, a.count < n ? a.count : n);
+  return a.count < n ? (long)a.count : (long)n;
+}
+int _ZN12NmeTransport4SendEPKhjPj(void *self, const u8 *buf, u32 len, u32 *sent) {
+  if (!real_tsend)
+    real_tsend = (tsend_fn)dlsym((void *)-1, "_ZN12NmeTransport4SendEPKhjPj");
+  if (!real_tsend)
+    return 12;
+  if (!inited || !link_on() || (link_obj && self != link_obj) || (!link_obj && !(len >= 2 && buf[0] == 0xff && (buf[1] == 0x5a || buf[1] == 0x55))))
+    return real_tsend(self, buf, len, sent);
+  if (!link_obj) {
+    link_obj = self;
+    transport_fd = RGC_PFD;
+    r_write = rgc_write;
+    r_read = rgc_read;
+    log_text("cinemo: iAP2 link found on NmeTransport::Send: route guidance messages read and patched there\n");
+  }
+  send_self = self;
+  long r = rg_write_hook(RGC_PFD, buf, len);
+  if (r < 0)
+    return last_err ? last_err : 40;
+  if (sent)
+    *sent = len; /* Cinemo checks *sent against what it handed over (a patched packet is longer) */
+  return 0;
+}
+int _ZN12NmeTransport4RecvER8NmeArrayIhE(void *self, struct NmeArray *a) {
+  if (!real_trecv)
+    real_trecv = (trecv_fn)dlsym((void *)-1, "_ZN12NmeTransport4RecvER8NmeArrayIhE");
+  if (!real_trecv)
+    return 12;
+  if (!link_obj || self != link_obj || !a || !a->data || !a->count)
+    return real_trecv(self, a);
+  recv_self = self;
+  recv_arr = a;
+  u32 cap = a->count;
+  long r;
+  int tries = 0;
+  do /* all the bytes held back (the start of a packet that cannot be decided yet): read on, Cinemo must not see an empty success */
+    r = rg_read_hook(RGC_PFD, a->data, cap);
+  while (r == 0 && last_cnt && !last_err && ++tries < 64);
+  if (r == 0 && !last_err) { /* the transport itself brought nothing: as it was */
+    a->count = 0;
+    return 0;
+  }
+  if (r <= 0) {
+    a->count = 0;
+    return last_err ? last_err : 39;
+  }
+  a->count = (u32)r;
+  return 0;
+}
+
 /* ---- self test (the emulated unit: no iPhone) --------------------------------------------------------------------------------- */
 typedef CinemoError (*mp_create_fn)(void **pp);
 typedef CinemoError (*mp_count_fn)(void *pool, const char *name, u32 type, u32 lang, u32 a, u32 b, u32 *n);
 static void *selftest(void *a) {
   (void)a;
   char t[160];
+  const char *mode = getenv("RGCINEMO_SELFTEST");
+  if (mode && !strcmp(mode, "link")) {
+    selftest_link();
+    return 0;
+  }
   void *sdk = dlopen("libNmeSDK.so", 2 | 0x100 /* RTLD_NOW | RTLD_GLOBAL */);
   snprintf(t, sizeof t, "selftest: libNmeSDK %s\n", sdk ? "loaded" : "NOT loaded");
   log_text(t);
@@ -417,6 +520,196 @@ static void *selftest(void *a) {
   snprintf(t, sizeof t, "selftest: done, %u updates and %u maneuvers through the callbacks\n", n_upd, n_man);
   log_text(t);
   return 0;
+}
+/* RGCINEMO_SELFTEST=link: the real NmeTransport::Send / Recv (libNmeBaseClasses) on a stand-in transport (ctli_context: +0x04 handle,
+   +0x0c recv(h, buf, len), +0x10 send(h, buf, len)), through these hooks, as Cinemo's link layer would call them: a SYN, Cinemo's
+   IdentificationInformation (route guidance component fields 0-6 only) and StartRouteGuidanceUpdates (component id only) go out
+   and are checked; then a phone's IdentificationAccepted, a maneuver with exit info, its lanes and route updates come in. */
+static u8 st_out[8192], st_in[8192];
+static u32 st_out_n, st_in_n, st_in_at;
+static int st_send(void *h, const u8 *b, u32 n) {
+  (void)h;
+  if (st_out_n + n <= sizeof st_out) {
+    memcpy(st_out + st_out_n, b, n);
+    st_out_n += n;
+  }
+  return (int)n;
+}
+static int st_recv(void *h, u8 *b, u32 n) {
+  (void)h;
+  while (st_in_at >= st_in_n)
+    usleep(100000);
+  u32 k = st_in_n - st_in_at < n ? st_in_n - st_in_at : n;
+  if (k > 7) /* in pieces, as a radio link delivers them */
+    k = 7 + (st_in_at % 5);
+  if (k > st_in_n - st_in_at)
+    k = st_in_n - st_in_at;
+  memcpy(b, st_in + st_in_at, k);
+  st_in_at += k;
+  return (int)k;
+}
+static u32 st_pkt(u8 *o, u32 ctl, u32 seq, u32 ack, u32 sess, const u8 *pay, u32 n) {
+  o[0] = 0xff;
+  o[1] = 0x5a;
+  o[4] = (u8)ctl;
+  o[5] = (u8)seq;
+  o[6] = (u8)ack;
+  o[7] = (u8)sess;
+  if (n)
+    memcpy(o + 9, pay, n);
+  fix_packet(o, n ? 9 + n + 1 : 9);
+  return n ? 9 + n + 1 : 9;
+}
+static u32 st_msg(u8 *o) { /* the control message built with enc_* (enc_buf) */
+  wbe16(enc_buf + 2, enc_n);
+  memcpy(o, enc_buf, enc_n);
+  return enc_n;
+}
+static int find_param(const u8 *m, u32 n, u32 id, u32 *at, u32 *len) {
+  for (u32 i = 6; i + 4 <= n;) {
+    u32 l = be16(m + i);
+    if (l < 4)
+      break;
+    if (be16(m + i + 2) == id) {
+      *at = i;
+      *len = l;
+      return 1;
+    }
+    i += l;
+  }
+  return 0;
+}
+static void selftest_link(void) {
+  char t[200];
+  void *base = dlopen("libNmeBaseClasses.so", 2 | 0x100);
+  tsend_fn snd = (tsend_fn)dlsym((void *)0, "_ZN12NmeTransport4SendEPKhjPj"); /* ours */
+  trecv_fn rcv = (trecv_fn)dlsym((void *)0, "_ZN12NmeTransport4RecvER8NmeArrayIhE");
+  snprintf(t, sizeof t, "link: libNmeBaseClasses %s, hooks %s\n", base ? "loaded" : "NOT loaded", snd && rcv ? "found" : "missing");
+  log_text(t);
+  if (!base || !snd || !rcv)
+    return;
+  static void *obj[64];
+  obj[1] = obj;
+  obj[3] = (void *)st_recv;
+  obj[4] = (void *)st_send;
+  u8 pk[1024], m[900];
+  u32 n, sent = 0, seq = 0x10;
+  static const u8 syn[13] = { 1, 4, 0x10, 0, 0x03, 0xe8, 0, 0x64, 3, 3, 1, 0, 1 }; /* link params, then session 1 = control */
+  n = st_pkt(pk, 0x80, seq, 0, 0, syn, sizeof syn);
+  int r = snd(obj, pk, n, &sent);
+  snprintf(t, sizeof t, "link: SYN sent %d (%u of %u)\n", r, sent, n);
+  log_text(t);
+  /* Cinemo's IdentificationInformation: lists and the component as Identify_RouteGuidance writes it (fields 0-6) */
+  enc_begin(0x1D01);
+  enc_str(0, "Entry Evo");
+  { u8 l6[4] = { 0x52, 0x00, 0x52, 0x03 }; enc_param(6, l6, 4); }
+  { u8 l7[6] = { 0x52, 0x01, 0x52, 0x02, 0x52, 0x04 }; enc_param(7, l7, 6); }
+  {
+    u8 g[64];
+    u32 k = 0;
+    k += tlv16(g + k, 0, 1);
+    k += tlv(g + k, 1, "CarPlay Advanced HUD", 21);
+    for (u32 f = 2; f <= 6; f++)
+      k += tlv16(g + k, f, f == 6 ? 30 : 64);
+    enc_param(30, g, k);
+  }
+  u32 ml = st_msg(m);
+  n = st_pkt(pk, 0x40, ++seq, 0, 1, m, ml);
+  st_out_n = 0;
+  r = snd(obj, pk, n, &sent);
+  u32 at, ln, a7, l7;
+  const u8 *om = st_out + 9;
+  int ok = st_out_n > 15 && checksum(st_out, 8) == st_out[8] && checksum(om, st_out_n - 10) == st_out[st_out_n - 1] &&
+           find_param(om, be16(om + 2), 30, &at, &ln);
+  int lanes = ok && (find_param(om + at - 6 + 4, ln - 4 + 6, 7, &a7, &l7)); /* the group's own fields */
+  snprintf(t, sizeof t, "link: IdentificationInformation %u -> %u bytes on the wire, checksums %s, component group %u bytes, lane fields %s (%d)\n",
+           n, st_out_n, ok ? "ok" : "BAD", ok ? ln : 0, lanes ? "ADDED" : "missing", r);
+  log_text(t);
+  enc_begin(0x5200);
+  enc_u16(0, 1);
+  ml = st_msg(m);
+  n = st_pkt(pk, 0x40, ++seq, 0, 1, m, ml);
+  st_out_n = 0;
+  r = snd(obj, pk, n, &sent);
+  int ex = st_out_n > 15 && find_param(st_out + 9, be16(st_out + 11), 3, &at, &ln);
+  snprintf(t, sizeof t, "link: StartRouteGuidanceUpdates %u -> %u bytes, SupportsExitInfo %s, checksum %s, sent %u (%d)\n", n, st_out_n,
+           ex ? "ADDED" : "missing", checksum(st_out + 9, st_out_n - 10) == st_out[st_out_n - 1] ? "ok" : "BAD", sent, r);
+  log_text(t);
+  /* the phone */
+  u32 in = 0, pseq = 0x40;
+  enc_begin(0x1D02);
+  ml = st_msg(m);
+  in += st_pkt(st_in + in, 0x40, ++pseq, seq, 1, m, ml);
+  enc_begin(0x5202);
+  enc_u16(0, 1);
+  enc_u16(1, 0);
+  enc_str(2, "Take exit 23B onto Ring Road");
+  enc_u8(3, 8); /* off ramp */
+  enc_str(4, "Ring Road");
+  enc_u32(5, 500);
+  enc_str(6, "500 m");
+  enc_u8(7, 2);
+  enc_u8(8, 0);
+  enc_u16(11, 45);
+  enc_str(12, "23B"); /* ExitInfo */
+  ml = st_msg(m);
+  in += st_pkt(st_in + in, 0x40, ++pseq, seq, 1, m, ml);
+  enc_begin(0x5204); /* lanes before maneuver 0: left straight, middle straight, right exit (preferred) */
+  enc_u16(0, 1);
+  enc_u16(1, 0);
+  for (u32 q = 0; q < 3; q++) {
+    u8 g[32];
+    u32 k = 0;
+    k += tlv16(g + k, 0, q);
+    u8 stt = q == 2 ? 2 : 1;
+    k += tlv(g + k, 1, &stt, 1);
+    u8 ang[2] = { 0, (u8)(q == 2 ? 45 : 0) };
+    k += tlv(g + k, 2, ang, 2);
+    enc_param(2, g, k);
+  }
+  enc_str(3, "Lanes");
+  ml = st_msg(m);
+  in += st_pkt(st_in + in, 0x40, ++pseq, seq, 1, m, ml);
+  u32 dist_at = in;
+  (void)dist_at;
+  for (int d = 500; d >= 300; d -= 100) {
+    enc_begin(0x5201);
+    enc_u16(0, 1);
+    enc_u8(1, 1);
+    enc_u8(2, 0);
+    enc_str(3, "Link Street");
+    enc_u32(10, (u32)d);
+    char ds[16];
+    snprintf(ds, sizeof ds, "%d m", d);
+    enc_str(11, ds);
+    enc_u8(12, 2);
+    { u8 cl[2] = { 0, 0 }; enc_param(13, cl, 2); }
+    enc_u16(14, 1);
+    enc_u16(16, 0);
+    enc_u8(18, 1);
+    ml = st_msg(m);
+    in += st_pkt(st_in + in, 0x40, ++pseq, seq, 1, m, ml);
+  }
+  st_in_n = in;
+  /* Cinemo's receive thread: Recv into a 128-byte array (its default maximum packet), the bytes compared with what the phone sent */
+  static u8 got[8192];
+  u32 gn = 0;
+  int calls = 0, bad = 0;
+  while (gn < in && calls < 2000) {
+    static u8 rb[128];
+    struct NmeArray a = { rb, sizeof rb, sizeof rb, 1 };
+    r = rcv(obj, &a);
+    calls++;
+    if (r) {
+      bad = r;
+      break;
+    }
+    memcpy(got + gn, rb, a.count);
+    gn += a.count;
+  }
+  snprintf(t, sizeof t, "link: %u of %u bytes received in %d Recv calls (error %d), %s\n", gn, in, calls, bad,
+           gn == in && !memcmp(got, st_in, in) ? "unchanged" : "CHANGED");
+  log_text(t);
 }
 __attribute__((constructor)) static void rgc_init(void) {
   rge_init(); /* the libc pointers first (constructor order is not fixed) */

@@ -56,6 +56,9 @@ static int (*r_unlink)(const char *);
 #define SYN        0x80
 #define ACK        0x40
 static int transport_fd = -1, logfd = -2, ctl_sess = -1, inited, injected;
+#ifdef RGE_CINEMO
+static volatile int rg_raw_seen; /* route guidance decoded from the link itself (the Cinemo listener then stays quiet) */
+#endif
 static u32 delta, last_out_seq, last_in_seq;
 static volatile int lock_word;
 /* Sleeps instead of spinning: mm-ipod's threads have different fixed priorities, and a higher one looping on sched_yield() never let
@@ -290,6 +293,29 @@ static u32 patch_ident(const u8 *msg, u32 n, u8 *out) {
       break;
     if (id == 30)
       have = 1;
+#ifdef RGE_CINEMO
+    if (id == 30) { /* Cinemo writes the component's fields 0-6 only: the lane guidance fields 7 and 8 are added (as rg_component) */
+      u32 has7 = 0;
+      for (u32 q = 4; q + 4 <= ln;) {
+        u32 sl = be16(msg + i + q);
+        if (sl < 4)
+          break;
+        if (be16(msg + i + q + 2) == 7)
+          has7 = 1;
+        q += sl;
+      }
+      memcpy(out + o, msg + i, ln);
+      u32 add = 0;
+      if (!has7) {
+        add += tlv16(out + o + ln + add, 7, 0x100);
+        add += tlv16(out + o + ln + add, 8, 6); /* lane guidance description length, storage */
+      }
+      wbe16(out + o, ln + add);
+      o += ln + add;
+      i += ln;
+      continue;
+    }
+#endif
     if (id == 6 || id == 7) {
       static const u16 snd[] = { 0x5200, 0x5203 }, rcv[] = { 0x5201, 0x5202, 0x5204 };
       const u16 *a = id == 6 ? snd : rcv;
@@ -1049,6 +1075,29 @@ long write(int fd, const void *pv, size_t n) {
           snprintf(b, sizeof b, "IdentificationInformation patched %u -> %u bytes\n", ml, nm);
           log_text(b);
         }
+#ifdef RGE_CINEMO
+        if (ln > 9 + 6 && (int)pk[7] == ctl_sess && pk[9] == 0x40 && pk[10] == 0x40 && be16(pk + 13) == 0x5200 &&
+            be16(pk + 11) == ln - 10 && ln + 12 <= sizeof out_buf - o) {
+          u32 ml = ln - 10, has1 = 0;
+          for (u32 q = 6; q + 4 <= ml;) {
+            u32 sl = be16(pk + 9 + q);
+            if (sl < 4)
+              break;
+            if (be16(pk + 9 + q + 2) == 3)
+              has1 = 1;
+            q += sl;
+          }
+          if (!has1) { /* as inject_start: request SourceName, SourceSupportsRouteGuidance, SupportsExitInfo */
+            u32 k = ml;
+            k += tlv(pk + 9 + k, 1, 0, 0);
+            k += tlv(pk + 9 + k, 2, 0, 0);
+            k += tlv(pk + 9 + k, 3, 0, 0);
+            wbe16(pk + 9 + 2, k);
+            nl = 9 + k + 1;
+            log_text("StartRouteGuidanceUpdates: exit info and source name asked for\n");
+          }
+        }
+#endif
         if (ln > 9 + 6 && (int)pk[7] == ctl_sess && pk[9] == 0x40 && pk[10] == 0x40)
           log_mid("out", be16(pk + 13), be16(pk + 11));
         pk[5] = (u8)(pk[5] + delta);
@@ -1162,6 +1211,9 @@ static void packet_done(void) {
       on_rg(mid, pkt_buf + 6, ml - 6);
   }
   accepted = ident_ok && auth_ok;
+#ifdef RGE_CINEMO
+  accepted = 0; /* Cinemo starts the updates itself (rgcinemo.c): no packet is injected, the numbering is never touched */
+#endif
   if (accepted && !injected) {
     lock();
     if (!out_left && !out_hold_len) /* not between the pieces of a driver packet: tried again with the next message */
@@ -1233,6 +1285,12 @@ static u32 scan_in(u8 *b,
         ml = ln - 10;
       if (ml >= 6)
         on_rg(mid, pk + 15, ml - 6);
+#ifdef RGE_CINEMO
+      rg_raw_seen = 1;
+      last_in_seq = pk[5];
+      i += ln;
+      continue;
+#endif
       if (delta)
         pk[6] = (u8)(pk[6] - delta);
       last_in_seq = pk[5];

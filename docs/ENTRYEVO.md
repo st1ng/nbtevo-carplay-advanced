@@ -54,6 +54,23 @@ transport inside the CarPlay session), the phone's acceptance of the component, 
 CarPlay switched on in CARPLAY, a stand-in for the BT stack's D-Bus iAP2 interface and one for the Apple authentication chip
 (I2C), plus a link-level phone (IDEmu's fakephone).
 
+## Lanes and exit info (the link hook)
+
+This Cinemo drops lane guidance (0x5204, 0x5201 fields 16-18) and exit info (0x5202 fields 12 on), never asks for them (its route
+guidance component has fields 0-6 only, its StartRouteGuidanceUpdates the component id only), and ignores 0x5204 (logged). So the
+preload also interposes `NmeTransport::Send` / `NmeTransport::Recv` (libNmeBaseClasses, called by libNmeVfs's iAP2 link through its
+PLT; every Send carries one whole link packet, Recv a byte stream, the same on every transport) and runs rghook.c's NBT Evo link code
+there (RGE_CINEMO): the component gets the lane fields 7 and 8, Cinemo's own 0x5200 the SourceName / SourceSupportsRouteGuidance /
+SupportsExitInfo requests (lengths and checksums fixed, numbering unchanged: nothing is injected), 0x5204 is in RECV_MSGS, and every
+incoming 0x5201 / 0x5202 / 0x5204 is decoded whole and handed on unchanged. Cinemo's listener then stays quiet (it is the fallback when
+the link hook sees nothing). `RGHOOK_CINEMO_LINK=0` turns the link hook off.
+
+Checked in the emulated unit with `RGCINEMO_SELFTEST=link` (the real NmeTransport::Send / Recv on a stand-in transport): the
+identification 113 -> 125 bytes with the lane fields, checksums valid; StartRouteGuidanceUpdates 22 -> 34 bytes with SupportsExitInfo;
+521 bytes of a phone's IdentificationAccepted, an off-ramp maneuver with ExitInfo "23B", its lanes and three updates through Recv in
+7-byte pieces, unchanged, decoded (lanes 1/0, 1/0, 2/45). The 6WA HUD drew the off-ramp arrow with the three lanes.
+The exit number is decoded (rg_view exitno) but, as on NBT Evo, only the KOMBI sender draws it; the HUD pictures have none.
+
 ## Not done
 
 - A car test of librghook-cinemo.so with an iPhone, and the systemd drop-in that preloads it into CARPLAY.
