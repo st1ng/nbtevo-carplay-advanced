@@ -1,7 +1,7 @@
 # Next car session: 1.6.0-beta.3 - arrow lag, the HUD map from the menu, CarPlay's own zoom and appearance (MINI F54, HMI 1703)
 
-Run everything from **`car-session-next`** (`~/Trees/nbtevo-carplay-advanced/car-session`, at `0a9966c` = `clusterhud-client` with
-1.6.0-beta.3; `plugin/` is that build, with clusterhud 0.5.1). Builds in a worktree need `CLUSTERHUD_SRC=~/Work/clusterhud`.
+Run everything from **`car-session-next`** (`~/Trees/nbtevo-carplay-advanced/car-session`: `clusterhud-client`'s 1.6.0-beta.3
+(`0a9966c`) + "CarPlay guidance in HUD" (`c2f0c20`); `plugin/` is that build, with clusterhud 0.5.1). Builds in a worktree need `CLUSTERHUD_SRC=~/Work/clusterhud`.
 Car data goes to `BACKUP/session-<date>/` only. Rules as before: CONN_MOCCA is never stopped, reboots only through the installer's
 restart, nothing outside this plan that changes the car without asking, no phone names / addresses / VIN / street names / cluster
 photos in commits, `sloginfo` only through `car_session.py bootlog` (it blanks Wi-Fi credentials and BT addresses), 5-minute limit
@@ -16,7 +16,7 @@ Commands: `python3 tools/car_session.py <cmd>` is written `cs <cmd>` below.
 | A1 | Unit reachable, state as left on 2026-12-09 | `./carplay-advanced.sh status --yes` | 1.6.0-beta.1-era build, `hud_video.off`, `alt_screen` "408 120 2 1 2 16 1 300 10" |
 | A2 | **Why CarPlay did not connect by itself** (morning of 2026-12-10): before anything else, from a cold start (ignition off > 2 min, on, wait) | `cs bootlog` (then `cs bootlog <word>` to narrow) | is the iPhone seen (Wi-Fi association, Bonjour), does iAP2 start, a TEARDOWN / error at the start; clusterhud's start time against CarPlay's (the client spawns the service without waiting) |
 | B1 | Install 1.6.0-beta.3 with clusterhud as the sender; one reboot | `./carplay-advanced.sh install --cluster chs --yes --restart-hmi` | installer output: clusterhud 0.5.0 -> 0.5.1 replaced; menu entry back after the reboot |
-| B2 | Menu walk (parked): CarPlay Advanced Settings -> every page | photo of each page | main: CarPlay map in HUD / in cluster (beta); HUD settings: Map size, Map colours, Map scale, Map detail, Map covers the arrow, Effect colour, Fill, Blink, HUD debug log, Tester options (MOST type, All calls on MOST High, clusterhud detailed log, Rotation zoom by pinch (old)); iDrive control: Reverse zoom direction. Ticks match the files (`cs snap menu`) |
+| B2 | Menu walk (parked): CarPlay Advanced Settings -> every page | photo of each page | main: CarPlay map in HUD / in cluster / CarPlay guidance in HUD (beta); HUD settings: Map size, Map colours, Map scale, Map detail, Map covers the arrow, Effect colour, Fill, Blink, HUD debug log, Tester options (MOST type, All calls on MOST High, clusterhud detailed log, Rotation zoom by pinch (old)); iDrive control: Reverse zoom direction. Ticks match the files (`cs snap menu`) |
 | B3 | Service prefs for the session | `cs prefs log=2 keep=1` | (no `most_tx`: the fall-back decides; `most_mix` default on) |
 | C1 | **Arrow lag** (drive, run sheet 5b): Apple Maps route, the HUD map OFF; a few turns with the default (small calls on type 0, bitmaps on type 1) | `cs log 60` after each turn | how late the arrow comes against the phone (seconds); the log's call times |
 | C2 | Same turns with every call on type 1 | Tester options > All calls on MOST High, Restart to apply | lag compared with C1; keep the better one as the default |
@@ -26,6 +26,8 @@ Commands: `python3 tools/car_session.py <cmd>` is written `cs <cmd>` below.
 | D2 | Map size Normal / Full HUD; Map colours 64 / 128 / All; Map scale 100 / 200 / 300 | each choice + Restart to apply | photos; `cat` of `hud_video` / `alt_screen` |
 | D3 | **Map detail 1x / 1.5x / 2x** (the iPhone told a bigger screen, the player averages it down) | each + Restart to apply; `/dev/shmem/cppip.log` (decoded size) | sharper text and lines, or just more map? time a picture |
 | D4 | Map covers the arrow on / off during guidance (drive) | menu | near a turn: map stays (on) or the arrow wins (off) |
+| N1 | **Native guidance** (parked, then drive): Apple Maps route; main menu > CarPlay guidance in HUD on, Restart to apply (the map rows go off) | `cs snap map`; `/dev/shmem/cppinch.log` (`showUI maps:/car/instrumentcluster/instructioncard`), `/dev/shmem/cppip.log` (pictures) | the iPhone's own turn card in the HUD: readable at 248 x 116? updates at the right time? pictures a second and MOST load (`cs log`) against the map; with our own arrows at the same time: Map covers the arrow on / off. Black or empty: Map detail 2x, then Map scale 100 (DashBoard hides the card when the screen is too small for it, see AGENTS.md), then by hand `cs url 'maps:/car/instrumentcluster/instructioncard?maneuverLayout=topAligned'` and `cs url 1` / `cs url 7` (card over the map). Google Maps the same |
+| W1 | **Waze** (parked, then drive; the user's question: does Waze put directions, not the map, on the second display?): a Waze route, Waze on the CarPlay screen | `cs mmipod` (route guidance: expect none, `sourceSupportsRouteGuidance` 0); CarPlay guidance in HUD on; then `cs url 3` (card), `cs url 1` (root: map + card), `cs url 2` (map), `cs url 7` (card top); `cs offers` | for each URL: Waze's turn card (arrow, distance, street) / its map / road name and ETA only / black; photo of the HUD each (`BACKUP/.../cluster-urls/`, suffix `_waze`). Then another app on the CarPlay screen with Waze's route running: does the card keep updating (ftojke: iOS Waze sends nothing while in the background)? If a URL gives Waze's card, it becomes the native guidance URL |
 | E1 | **Knob zoom by CarPlay's command** (5d, parked): iDrive control > Enable rotation as zoom on, Restart to apply; Apple Maps on the CarPlay screen; turn both ways | `cs log` not needed: `/dev/shmem/cppinch.log` (`zoom: main display uuid ...`, `zoom: changeMapZoomLevel in for <uuid> -> <err>`, the completion's response) | does the main map zoom? smoothly? Google Maps / Waze too. Then Tester options > Rotation zoom by pinch (old) to compare. Not zooming: note the completion's error; next build tries the cluster display's uuid |
 | F1 | **Appearance** (5f, parked, HUD map on; the first `cpcmd` turns `cp_cmds` on: Restart to apply once) | `cs cpcmd 'mapAppearanceUpdate @alt appearanceMode=1 appearanceSetting=1'`, then mode 0; settings 0 / 1 / 2; `uiAppearanceUpdate @alt ...`; `mapAppearanceUpdate @main ...`, `uiAppearanceUpdate @main ...`; `setNightMode nightMode=true` / `false` | the send result and the iPhone's answer (printed); photos of HUD and screen: a night HUD map? |
 | F2 | **View area** (5g, parked): `echo '248 116 158 0' > /var/opt/hmi/data/rw/carplaymenu/alt_view2` with Full HUD, Restart to apply | `cs cpcmd 'updateViewArea @alt viewAreaIndex=1'`, then `=0`; `updateViewArea @main viewAreaIndex=0` | the map drawn into the 248 x 116 part only? the main one: an error expected. Optional: `setLimitedUI limitedUI=true` / `false` |
@@ -45,6 +47,17 @@ Built for this session (car-untested; details in AGENTS.md):
 - HUD video: a bigger decoded picture is averaged down (Map detail).
 - clusterhud 0.5.1: `most_mix` on by default (small calls on type 0 while on MOST High; `most_mix` 0 = everything on MOST High).
 - `cs bootlog`: the system log since boot, filtered.
+- "CarPlay guidance in HUD (beta)" (native guidance, N1 / W1): the HUD video player with `alt_screen_url`
+  `maps:/car/instrumentcluster/instructioncard`, the iPhone's own turn card sent as C05 pictures; the URL before kept in
+  `alt_screen_url.prev`.
+
+Waze, as others do it (2026-12-10): **ftojke/BMW-iDrive6-CarPlay-HUD** 0.9.0-beta does not use the second display. Its `cphud-waze`
+daemon reads display 0 (the main CarPlay screen) with libscreen's `screen_read_display` and recognises Waze's turn banner from the
+pixels (day / night, full screen and Dashboard split view; templates for arrows, digits and text). It starts only while the iPhone
+says `sourceSupportsRouteGuidance` = 0, and Waze must stay visible on the CarPlay screen. **luka-dev/mib2q-carplay-rgi** found that
+Waze 5.23 / 5.24 sends no route guidance data: it never opts in to navigation metadata. It does have its own cluster scene, a map at
+a fixed 1:8000 that ignores `changeMapZoomLevel`. In their lab, iOS drew Waze's turn card in the cluster scene on the root URL. On
+`/map`, Waze showed ETA and road name with no card. harman-f saw `/instructioncard` black on Waze. W1 decides which applies to us.
 
 The older run sheet below (2026-12-03) stays for its commands; its steps 5a-5g are the ones referred to above.
 
