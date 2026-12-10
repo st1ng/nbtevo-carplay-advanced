@@ -1862,9 +1862,10 @@ fi
 # ---------------------------------------------------------------------------------------------------------------- the plan
 ORIG=$BACKUPS/originals
 # name:system path of every file the plugin shadows; the original is kept once in $ORIG.
-# id6 shadows only mm-ipod (route guidance); fullscreen layout, Connectivity and carplay.ini are iDrive 5 / MINI features.
+# The turn-by-turn install shadows mm-ipod (route guidance) and, since 1.6.0, Connectivity (the HUD-only menu wraps it while a HUD
+# picture row is on: libcppinch.so asks the iPhone for its cluster screen); fullscreen layout and carplay.ini are iDrive 5 / MINI features.
 if [ "$MODE" = hud ]; then
-    SHADOWED="mm-ipod:$MMIPOD"
+    SHADOWED="mm-ipod:$MMIPOD Connectivity:$CONNECTIVITY"
 else
     SHADOWED="Spec_State_Merged.pbw:$LAYOUT_PATH Spec_State_Merged-common.pbw:$LAYOUT_COMMON_PATH mm-ipod:$MMIPOD"
     SHADOWED="$SHADOWED Connectivity:$CONNECTIVITY carplay.ini:$CARPLAY_INI"
@@ -2241,10 +2242,11 @@ WRAP
     # The earlier folder's HUD settings go into the new one (1.3.3): the menu's HUD effects, colour and debug log, the HUD tuning and
     # the handle maps the plugin learnt (hud_*), the KOMBI street's width (kombi_*, 1.3.5), and debug_log. The rest of it stays in the
     # backup only: an earlier full install's layouts, carplay.ini and Connectivity wrapper must not be linked by boot.sh in a
-    # turn-by-turn install.
+    # turn-by-turn install (the HUD-only menu writes its own wrapper again at its start while a HUD picture row is on).
     kept=
     if [ -d "$SETTINGS" ]; then
-        for f in "$SETTINGS"/hud_* "$SETTINGS"/kombi_* "$SETTINGS"/debug_log "$SETTINGS"/remap_touchpad "$SETTINGS"/touchpad_mm; do
+        for f in "$SETTINGS"/hud_* "$SETTINGS"/kombi_* "$SETTINGS"/debug_log "$SETTINGS"/remap_touchpad "$SETTINGS"/touchpad_mm \
+                 "$SETTINGS"/alt_screen* "$SETTINGS"/alt_view2; do  # 1.6.0: the HUD picture's alt_screen, its URL and view area
             n=${f##*/}
             [ "$n" != hud_guidance ] || continue
             if [ -f "$f" ] && [ ! -L "$f" ]; then
