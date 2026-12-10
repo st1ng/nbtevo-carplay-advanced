@@ -162,6 +162,37 @@ bool g_chsClaimed, g_chsExt;
 unsigned char g_chsDisplay = CHS_DISPLAY_HUD;  // hud_video's 10th number: 1 = the cluster (G30 / Supra picture-in-picture)
 unsigned g_chsRefusedLogged;
 unsigned long long g_chsPoll;
+// For a tester's log: every 30 s what became of the pictures (taken by the service, busy, refused) and their size
+unsigned long g_chsTaken, g_chsBusy, g_chsBad, g_chsW, g_chsH;
+unsigned long long g_chsSumNext;
+void chsAppend(char *m, unsigned &k, unsigned cap, const char *s) {
+  for (; *s && k + 1 < cap; s++)
+    m[k++] = *s;
+  m[k] = 0;
+}
+void chsSummary() {
+  unsigned long long now = g_api.now_us();
+  if (g_chsSumNext && now < g_chsSumNext)
+    return;
+  g_chsSumNext = now + 30000000ull;
+  if (!g_chs)
+    return;
+  char m[200], t[32];
+  unsigned k = 0;
+  chsAppend(m, k, sizeof m, g_chsDisplay == CHS_DISPLAY_CLUSTER ? "hud video: 30 s, cluster map area: " : "hud video: 30 s, HUD map area: ");
+  pip::fmtU(t, "pictures taken ", g_chsTaken);
+  chsAppend(m, k, sizeof m, t);
+  pip::fmtU(t, ", busy ", g_chsBusy);
+  chsAppend(m, k, sizeof m, t);
+  pip::fmtU(t, ", refused ", g_chsBad);
+  chsAppend(m, k, sizeof m, t);
+  pip::fmtU(t, ", last ", g_chsW);
+  chsAppend(m, k, sizeof m, t);
+  pip::fmtU(t, "x", g_chsH);
+  chsAppend(m, k, sizeof m, t);
+  chsAppend(m, k, sizeof m, g_chsClaimed ? ", claimed" : ", not claimed");
+  logLine(m);
+}
 void chsLog(const char *pre, int code, const char *post) {
   char m[160], t[24];
   unsigned k = 0;
@@ -178,6 +209,7 @@ void chsLog(const char *pre, int code, const char *post) {
 void chsIdle() {
   if (!g_chs)
     return;
+  chsSummary();
   struct chs_event ev;
   int r;
   while ((r = chs_poll(g_chs, &ev)) == 1) {
@@ -236,10 +268,17 @@ int chsPicture(const unsigned char *bgra, unsigned w, unsigned h, int x, int y) 
   b.flags = g_chsExt ? CHS_BMP_EXTENDED : 0;
   b.pixels = bgra;
   int r = chs_bitmap(g_chs, g_chsDisplay, CHS_AREA_MAP, &b);
-  if (r == 0)
+  g_chsW = w;
+  g_chsH = h;
+  if (r == 0) {
+    g_chsTaken++;
     return 1;
-  if (r == CHS_E_BUSY || r == CHS_E_PENDING)
+  }
+  if (r == CHS_E_BUSY || r == CHS_E_PENDING) {
+    g_chsBusy++;
     return 0;
+  }
+  g_chsBad++;
   chsLog("hud video: chs_bitmap: ", r, "");
   if (r == CHS_E_TOO_BIG) {
     struct chs_limit l;

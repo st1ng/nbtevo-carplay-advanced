@@ -798,6 +798,33 @@ static void rgc_finish(int sent_active) {
   rgc_marker(0);
 }
 
+/* For a tester's log (always on, rghook.log): a line when the worker starts, with mm-ipod's pid, and every 30 s (with the seconds since
+   it started) what went to the service and what came back; a line when it ends, but only when mm-ipod ends by returning or exit():
+   a process stopped by a signal (SIGTERM included) runs no destructors and leaves none. The pids and seconds of successive "worker
+   started" lines show how often mm-ipod is started again; a crash leaves a dump in /var/dump. */
+#define RGC_SUMMARY_MS 30000u
+static unsigned rgc_t0, rgc_sum_next, rgc_g_sent, rgc_g_sent_sum, rgc_g_bad, rgc_g_last_rc, rgc_events, rgc_nosvc_polls;
+
+static void rgc_summary(unsigned now, const struct rg_view *v, int have, int caps_ok, const struct chs_caps *caps, int sent_active,
+                        int nosvc) {
+  char b[400];
+  int k, d;
+  if (rgc_sum_next && (int)(now - rgc_sum_next) < 0)
+    return;
+  rgc_sum_next = now + RGC_SUMMARY_MS;
+  k = snprintf(b, sizeof b,
+               "chs: %u s: route state %d%s, guidance %s, %u updates to the service (+%u), last answer %d, %u not taken, %u events, "
+               "service %s (%u polls without it), family %s",
+               rgc_udiv(now - rgc_t0, 1000), have ? (int)v->rs : -1, have && v->active ? " (guiding)" : "",
+               sent_active ? "on" : "off", rgc_g_sent, rgc_g_sent - rgc_g_sent_sum, (int)rgc_g_last_rc, rgc_g_bad, rgc_events,
+               nosvc ? "NOT ANSWERING" : "answering", rgc_nosvc_polls, caps_ok ? caps->family : "not known yet");
+  for (d = 0; d < CHS_DISPLAYS && k > 0 && k < (int)sizeof b; d++)
+    k += snprintf(b + k, sizeof b - (unsigned)k, " | %s: offered %u, claimed %u (answer %d), drawn %d", d ? "HUD" : "cluster",
+                  (unsigned)rgc_d[d].want, (unsigned)rgc_d[d].claimed, rgc_d[d].claim_res, rgc_d[d].drawn);
+  rg_log_line(b);
+  rgc_g_sent_sum = rgc_g_sent;
+}
+
 static void *rgc_worker(void *arg) {
   struct rg_view v;
   struct chs_guidance g, last;
@@ -811,6 +838,12 @@ static void *rgc_worker(void *arg) {
   rg_lower_priority(10);
   memset(rgc_d, 0, sizeof rgc_d);
   rgc_read_look(&L);
+  rgc_t0 = rgc_now_ms();
+  {
+    char b[96];
+    snprintf(b, sizeof b, "chs: worker started in mm-ipod pid %d", getpid());
+    rg_log_line(b);
+  }
   rgc_c = chs_open("carplay", CHS_ABI);
   if (!rgc_c) {
     rg_log_line("chs: chs_open failed: the clusterhud client is off for this session");
@@ -842,6 +875,7 @@ static void *rgc_worker(void *arg) {
     for (;;) {
       n = chs_poll(rgc_c, &ev);
       if (n > 0) {
+        rgc_events++;
         if (rgc_verbose || ev.type != CHS_EV_CAPS_CHANGED)
           rgc_log("event", &ev);
         if (ev.type == CHS_EV_RESTARTED)
@@ -863,6 +897,7 @@ static void *rgc_worker(void *arg) {
         continue;
       }
       if (n == CHS_E_NOSVC) {
+        rgc_nosvc_polls++;
         if (!nosvc) {
           nosvc = 1;
           nosvc_since = now;
@@ -932,6 +967,10 @@ static void *rgc_worker(void *arg) {
     }
     if (!last_send || memcmp(&g, &last, sizeof g) != 0 || now - last_send >= RGC_KEEPALIVE_MS) {
       n = chs_guidance(rgc_c, &g);
+      rgc_g_sent++;
+      rgc_g_last_rc = (unsigned)n;
+      if (n != CHS_OK && n != CHS_E_PENDING)
+        rgc_g_bad++;
       last_send = now ? now : 1;
       if (g.state != CHS_NAV_INACTIVE) {
         sent_active = 1;
@@ -1019,7 +1058,14 @@ static void *rgc_worker(void *arg) {
       if (!keep && any_drawn)
         rgc_remove_all();
     }
+    rgc_summary(now, &v, have, caps_ok, &caps, sent_active, nosvc);
     usleep(cycle);
+  }
+  {
+    char b[160];
+    snprintf(b, sizeof b, "chs: worker ends after %u s (%s), %u updates sent, %u not taken", rgc_udiv(rgc_now_ms() - rgc_t0, 1000),
+             rgc_stop ? "mm-ipod is ending normally" : "the service did not answer", rgc_g_sent, rgc_g_bad);
+    rg_log_line(b);
   }
   rgc_finish(sent_active);
   rgc_done = 1;
