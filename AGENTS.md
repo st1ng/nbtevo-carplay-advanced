@@ -794,6 +794,12 @@ double buffers. The HUD shows what the cluster's guidance shows. `hud.h` does th
   1 the panel, 2 street, 3 distance, 4 unit, 5 and 6 the double-buffered picture. Fill colour 4 = the route (white, the factory
   colour), 3 = the context tone (grey; it was 0x0A until 2026-11-13, which is transparent on the F54: two-colour pictures lost their
   second colour).
+- **No point on a line** (issue #46, MINI F56 with the digital cluster: blank and restarted, "COLD" then "OK" after about 1.6 s, on the
+  first lane picture of a bench): `polygon()` drops every point that lies on the line of its neighbours (`dropStraight`) before
+  `AddPolygon`. Found in the HMIEmu emulation of that cluster (graphics unit 6690, version 008): its HMI stops drawing for good, and
+  takes no further call, on a filled polygon whose first point lies inside a vertical edge run upward, in a clockwise ring (screen
+  coordinates) with convex corners at the last and the second point. The bench picture's turn arrow (maneuver 2, 90 degrees, with
+  lanes) started so; a 5-point square that starts so stops it too; outlines (type 2) do not. Such points add nothing to a shape, so all go.
 - **Loop** (`worker`, every 0.5 s, every 1 s without a route): read the routeguidance file.
   - A new maneuver (type, index, angle, junction, lanes, road) draws the picture into the hidden buffer and swaps it in
     (`SwitchVisibility`), then sets the three texts and the panel.
@@ -1574,6 +1580,7 @@ as an argument (macOS's sh brace-expands it inside `-c`).
 | `test_carplay_bootguard.py` | the real `boot.sh` guard: strikes, safe mode, disable, Restart to apply, a run while the HMI is up |
 | `test_hud_shapes.py` | every maneuver picture: convex pieces inside the box, roundabout details, mirroring, lanes; with `MAPBOX_STYLEKIT` set, that `hudglyphs.h` is what the generator makes |
 | `test_hud_handles.py` | `hudhandles.h`: the F54's own set-up gives 1..6 and bar 0x16, another numbering its own, frames 11-13, the kept file's text |
+| `test_hud_issue46.py` | issue #46: no filled polygon goes out with a point on the line of its neighbours (every maneuver, angles, sides, lanes; MINI, 6WB and 6WA layouts); `dropStraight` keeps the corners |
 | `test_hud_init.py` | `hud.h` built for the Mac with the DSI stream stubbed: handles learnt per terminal and drawn on, copies to 82/02 with its handles, the bar hidden, `hud_hide` and C04 on one terminal only, the box fitted to `ImageGetSize` answers, the comma and typographic characters in texts, day / night and `hud_colour_day` |
 | `test_hud_native_bars.py` | measured compact bars, late replies/fixed boxes, map/registration identity, primary-only commands and send-lock/failed-echo guards; real header and worker with synthetic transport |
 | `test_hud_6wb_path.py` | 1.3.2 on a fake 6WB cluster: the size question with transmission 4 finds it; unanswered = a guess asked again; refused 6WA handles switch to 6WB; the plane shown with SetVisibility; a burst of 4 picture calls in 3 s is the BMW navigation, single calls now and then never are; our own calls coming back with 0x2000 are recognised over more than 32 calls; 1.5.2 (#54): filled polygons only and line width 0, outlines with `hud_outline` |

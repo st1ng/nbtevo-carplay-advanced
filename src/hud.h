@@ -1485,6 +1485,27 @@ bool setText(u16 h, const char *s) {
     g_wideMs = nowMs() ? nowMs() : 1;
   return call(kSetText, d, n);
 }
+// Issue #46 (MINI F56, digital 6WB-style cluster: blank and restarted, "COLD" then "OK", on the first lane picture). Found in the HMIEmu
+// emulation of that cluster's software (6690 version 008): its HMI stops drawing for good on a filled polygon whose first point lies
+// inside a vertical edge that the ring runs upward, in a clockwise ring (screen coordinates), with convex corners at the last and the
+// second point. The turn arrow of IMG-1221 (bench) starts so; a 5-point square that starts so stops it too. Points on the line of their
+// neighbours add nothing to a shape, so all of them go, until none is left (dropping one can straighten a neighbour of a spike).
+u32 dropStraight(Pt *q, u32 k) {
+  for (bool again = true; again && k >= 3;) {
+    again = false;
+    for (u32 i = 0; i < k; i++) {
+      const Pt &a = q[i ? i - 1 : k - 1], &b = q[i], &c = q[i + 1 < k ? i + 1 : 0];
+      if ((b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x))
+        continue;
+      for (u32 j = i; j + 1 < k; j++)
+        q[j] = q[j + 1];
+      k--;
+      again = true;
+      break;
+    }
+  }
+  return k;
+}
 // filled (type 3). Convex pieces of up to kPiecePts points, or with whole (a whole polygon, up to kPolyPts: not hulled)
 bool polygon(u16 h, u16 idx, const Pt *p, u32 k, bool whole = false) {
   static Pt q[kPolyPts];
@@ -1502,6 +1523,9 @@ bool polygon(u16 h, u16 idx, const Pt *p, u32 k, bool whole = false) {
     if (k < 3)
       return true;
   }
+  k = dropStraight(q, k);
+  if (k < 3)
+    return true;
   static u8 d[6 + 4 * kPolyPts];
   be16(d, h);
   be16(d + 2, idx);
