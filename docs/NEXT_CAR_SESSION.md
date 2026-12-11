@@ -32,6 +32,41 @@ cover rule holds our picture back). No "HUD seen" line at all while BMW guides =
 this unit: record it, the design needs another source. Fallback in the car: `python3 tools/car_session.py term` restarts the
 service, as on 2026-12-09.
 
+## Next: CarPlay drops (reason 248), then hardware against software decoding - NOT RUN YET
+
+Why: on 2026-12-02 the HUD video drew from a hardware decode (`pipdecoder.h`, a second mm-renderer context, NBT-AAD's way: see
+AGENTS.md "G30 picture-in-picture", decoder) and CarPlay dropped with reason 248, so the player went to OpenH264. On 2026-12-09
+reason-248 drops came again with the software decoder: the hardware context may not have been the cause. NBT-AAD runs the same
+two-context set-up in cars, but only next to Android Auto's own video, never next to the factory CarPlay's. Part A finds what
+causes the drops; part B compares the two decoders. Notes go to `BACKUP/session-<date>/decoder.md`.
+
+**Built (2026-12-11, not run in a car):** the test switch `hud_video_hw` (any content; read when the player starts, so a
+reconnect applies it). On: the HUD video decodes with `pipdecoder.h` (a second renderer context `kombi_hw_<pid>`, read back at the
+`hud_video` size, at most 15 a second); off: OpenH264 as before. `/dev/shmem/cppip.log` says which ("hud_video_hw on" / "the
+software decoder"), then "hardware decoder ready ..." or the failing stage ("pip: decoder: ..."); any failure of the hardware path
+closes it ("hardware decoder closed: the software decoder (OpenH264) goes on") and asks for a keyframe. On hu-omap:
+`echo 1 > /var/opt/hmi/data/rw/carplaymenu/hud_video_hw` (on), `rm` it (off). Host tests: `tests/test_hudvideo.py`
+(test_hardware_decoder_*).
+
+**How to count a drop:** on hu-omap `grep -c 'TEARDOWN reason' /dev/shmem/cppinch.log` (then `grep 'TEARDOWN reason'` for the
+reasons) before and after each run; `python3 tools/car_session.py mmipod` (a new pid = a new CarPlay session).
+**One screen cycle:** CarPlay on the screen, Apple Maps route, MENU, wait 5 s, back to CarPlay, wait 10 s. Five cycles a run.
+
+| # | set-up (reconnect the iPhone after each change; Restart to apply where it says) | record |
+|---|---|---|
+| A1 | `hud_video` off (renamed `hud_video.off`), `alt_screen` on as left (the iPhone still sends stream 111, no player) | drops in 5 cycles |
+| A2 | `alt_screen` off too (renamed; Restart to apply): the stock receiver, no stream 111 | drops in 5 cycles. A drop here = not ours at all |
+| A3 | `alt_screen` back (Restart to apply), `hud_video` on, software decoder (sender 1, clusterhud) | drops in 5 cycles; the player's CPU (`pidin -p <pid> times`, twice a minute apart) |
+| A4 | as A3, ten minutes of driving with the route | drops, and what happened just before each (screen change, BMW guidance, nothing) |
+| B1 | as A3 plus `hud_video_hw` (needs the switch above) | `/dev/shmem/cppip.log`: decoder ready, the window found, its geometry, read-back times; drops in 5 cycles |
+| B2 | as B1, ten minutes of driving | drops; pictures a second to the HUD against A4; the player's CPU; a photo of the HUD each; the main CarPlay screen smooth while the cluster map moves? |
+| B3 | disconnect the iPhone | `ls /pps/services/multimedia/renderer/context/`: no `kombi_hw_<pid>` left; the next connection's main screen fine |
+
+Reading it: drops in A1 or A2 = the receiver or the probe, not a decoder (then B is worth running); drops only in A3 / A4 = the HUD
+video's side (the player, the service's MOST traffic): run B1 once and stop at its first drop. B1 / B2 without drops and with more
+pictures or less CPU than A3 / A4 = the hardware decoder can come back, as an option first. At any run that drops again and again:
+`hud_video_hw` and `hud_video` off, reconnect. Never stop `CONN_MOCCA`.
+
 ## Results of the session of 2026-12-09 (MINI F54, HMI 1703)
 
 Notes as taken: `BACKUP/session-20261209/notes.md` (car data, not committed). Fixes made in the car and after it are on this
