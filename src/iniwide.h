@@ -38,11 +38,19 @@ struct Wide {
 const Wide kWideMini = { "Width=1184", "PhysicalWidth=194", "dstw=1180" };  // 750_480 / 711_480
 const Wide kWide1440 = { "Width=1440", "PhysicalWidth=242", "dstw=1440" };  // 900_540, BMW 10.25"
 const Wide kWide1280 = { "Width=1280", "PhysicalWidth=208", "dstw=1280" };  // 800_480, BMW 8.8"
-inline const Wide &wideFor(const u8 *l, u32 n) {                            // l = "Width=..."
-  return startsWith(l, n, "Width=900") && n == 9 ? kWide1440 : startsWith(l, n, "Width=800") && n == 9 ? kWide1280 : kWideMini;
+const Wide kWide800 = { "Width=800", "PhysicalWidth=131", "dstw=800" };      // 800_480 on a 6.5" 800 x 480 screen: already all of it
+// The number after "key=" in the line l[0..n) (0 if none)
+inline u32 numAfter(const u8 *l, u32 n, u32 k) {
+  u32 v = 0;
+  while (k < n && l[k] == ' ')
+    k++;
+  for (; k < n && l[k] >= '0' && l[k] <= '9' && v < 100000; k++)
+    v = v * 10 + (u32)(l[k] - '0');
+  return v;
 }
-// The width of the [Screen] section whose lines start at b[i]: its first "Width=" line before the next section.
-inline const Wide &sectionWide(const u8 *b, u32 n, u32 i) {
+// Width and Height of the [Screen] section whose lines start at b[i] (0 = not there)
+inline void sectionSize(const u8 *b, u32 n, u32 i, u32 &w, u32 &h) {
+  w = h = 0;
   while (i < n) {
     u32 e = i;
     while (e < n && b[e] != '\n')
@@ -50,11 +58,44 @@ inline const Wide &sectionWide(const u8 *b, u32 n, u32 i) {
     u32 len = e > i && b[e - 1] == '\r' ? e - i - 1 : e - i;
     if (startsWith(b + i, len, "["))
       break;
-    if (startsWith(b + i, len, "Width="))
-      return wideFor(b + i, len);
+    if (!w && startsWith(b + i, len, "Width="))
+      w = numAfter(b + i, len, 6);
+    if (!h && startsWith(b + i, len, "Height="))
+      h = numAfter(b + i, len, 7);
     i = e + 1;
   }
-  return kWideMini;
+}
+// The full-screen values for Connectivity's [Screen] w x h. brand: the layout the HMI draws CarPlay in.
+//   1 (BMW, the HMI's common layout): its slot is the whole screen at x 0, whatever section Connectivity picked, so the size is the
+//     screen's: the display's own width when the head unit gives it (dispW: CID_DISPLAY_RES, what start_screen.sh sets the QNX
+//     screen up with: 1440 x 540, 1280 x 480, 800 x 480), else by the section's height, 540 -> 1440 x 540, otherwise 1280 x 480.
+//   0 (MINI layout): the 1180 slot at x 49, 1184 for the iPhone.
+//   -1 (not known): by the section, as Connectivity picks it by its own brand coding: 900 -> 1440, 800 -> 1280, others the MINI's.
+inline const Wide &wideOf(u32 w, u32 h, int brand, u32 dispW = 0) {
+  if (brand == 1 && (dispW == 1440 || dispW == 1280 || dispW == 800))
+    return dispW == 1440 ? kWide1440 : dispW == 1280 ? kWide1280 : kWide800;
+  if (brand == 1)
+    return h >= 540 ? kWide1440 : kWide1280;
+  if (brand == 0)
+    return kWideMini;
+  return w == 900 || w == 1440 ? kWide1440 : w == 800 || w == 1280 ? kWide1280 : kWideMini;
+}
+// Which brand Connectivity picked its [Screen] for (it chooses the section by its own brand coding: MINI 750_480 / 711_480, BMW
+// 800_480 / 900_540; the plugin's own copies have 1184, 1280, 1440): 1 BMW, 0 MINI, -1 unknown or no [Screen].
+inline int screenBrand(const u8 *b, u32 n) {
+  for (u32 i = 0; i < n;) {
+    u32 e = i;
+    while (e < n && b[e] != '\n')
+      e++;
+    u32 len = e > i && b[e - 1] == '\r' ? e - i - 1 : e - i;
+    if (startsWith(b + i, len, "[Screen]")) {
+      u32 w, h;
+      sectionSize(b, n, e + 1, w, h);
+      return w == 900 || w == 800 || w == 1440 || w == 1280 ? 1 : w == 750 || w == 711 || w == 1184 ? 0 : -1;
+    }
+    i = e + 1;
+  }
+  return -1;
 }
 
 // b[0..n) -> o (needs n + 64 bytes). Returns the length written, or 0 if an asked change has no place in this file (wide: exactly the
@@ -130,8 +171,9 @@ inline u32 widen(const u8 *b, u32 n, u8 *o) {
 // once, when Connectivity starts). Connectivity writes it from the template above only when coded values change ("Dipo: no values
 // have changed in carplay.ini"), so in the car the template's changes never got there (2026-11-12, HMI ID5_1703-490). It has the
 // chosen options only: one [Screen] section, [KnobInput], no touchpad on the MINI. Changes:
-//   wide   [Screen] Width=1184, PhysicalWidth=194, dstw=1180 (as above; with 1180 the iPhone stays at "connecting"); a BMW section by
-//          its width: 900 -> 1440, 800 -> 1280 (Wide above). The plugin writes this when the HMI starts, before the iPhone's first
+//   wide   [Screen] Width=1184, PhysicalWidth=194, dstw=1180 (as above; with 1180 the iPhone stays at "connecting"); on a BMW (the
+//          HMI's common layout: the whole screen at x 0) the display's own size (CID_DISPLAY_RES), else by the section's height,
+//          540 -> 1440, 480 -> 1280, whichever section Connectivity picked (wideOf). The plugin writes this when the HMI starts, before the iPhone's first
 //          connection: a [Screen] written by hand before a reboot never reaches the iPhone. For size tries, scr (the test switch
 //          screen_size) replaces Width, Height, PhysicalWidth, PhysicalHeight.
 //   nudge  [KnobInput] NudgeSupport=YES
@@ -149,8 +191,9 @@ const char kConnTouch[] = "[TouchScreen]\nName=TouchScreen\n";
 // no place in this file.
 // scr (with wide): whole lines that replace [Screen] Width=, Height=, PhysicalWidth=, PhysicalHeight= (0 = as above)
 // wout (with wide): the full-screen Width line used (kWideMini / kWide1440 / kWide1280).
+// brand: the HMI's layout (wideOf): 1 BMW, 0 MINI, -1 by the section's width; dispW: the display's width (0 = not known).
 inline u32 patchConn(const u8 *b, u32 n, u8 *o, bool wide, bool nudge, const char *pad, bool ts = false, const char *const *scr = 0,
-                     const char **wout = 0) {
+                     const char **wout = 0, int brand = -1, u32 dispW = 0) {
   bool screen = false, knob = false, tpad = false, hasTs = false;
   const Wide *v = &kWideMini;
   u32 m = 0, hits = 0, knobs = 0;
@@ -165,7 +208,9 @@ inline u32 patchConn(const u8 *b, u32 n, u8 *o, bool wide, bool nudge, const cha
     if (startsWith(l, len, "[")) {
       screen = startsWith(l, len, "[Screen]");
       if (screen) {
-        v = &sectionWide(b, n, e + 1);
+        u32 sw, sh;
+        sectionSize(b, n, e + 1, sw, sh);
+        v = &wideOf(sw, sh, brand, dispW);
         if (wide && wout)
           *wout = v->w;
       }

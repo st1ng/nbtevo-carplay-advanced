@@ -1,152 +1,171 @@
 #!/usr/bin/env python3
 """Writes CarPlayMenu_ALL_Texts.zip (the plugin's text database, TextDBFile in CarPlayMenu.manifest): one <language>.txt per HMI
 language, lines "id=text"; 100000 is the language name. The ids are the textId of the textIdModels in CarPlayMenu.xml. English in
-every language but Chinese (1.5.0, issues #6 / #24: simplified as tangshijiao's car-tested build had it, traditional for zh-TW); a text
-missing there is English. Run by build.sh, which gives a second path for CarPlayMenu_ALL_Images.zip
-(ImageDBFile: <imageId>.png, see IMAGES)."""
-import os, sys, zipfile
+every language but Chinese up to 2026-12-11; since then each language has its file in src/menu_texts/ (see LANGS). Run by build.sh,
+which gives a second path for CarPlayMenu_ALL_Images.zip (ImageDBFile: <imageId>.png, see IMAGES)."""
+import json, os, sys, zipfile
 
 TEXTS = {
+    # rows, in menu order (written by tools/menu_json.py from-json --texts)
     1: 'CarPlay Advanced Settings',
-    # rows, in menu order (submenus indented)
     2: 'Full-screen CarPlay',
-    5: 'CarPlay directions in HUD',
-    34: 'CarPlay map in HUD (beta)',
-    58: 'CarPlay map in cluster (beta)',
-    60: 'CarPlay guidance in HUD (beta)',
-    18: 'HUD settings',
+    105: 'Turn arrows',
+    5: 'Turn arrows in cluster and HUD',
+    111: 'Arrow style',
+    19: 'Fill toward the turn',
+    20: 'Blink near the turn',
+    112: 'Effect colour',
+    22: 'Automatic',
+    23: 'Grey',
+    24: 'Black',
+    18: 'HUD and cluster map (beta)',
+    108: 'Use map or turn card',
+    109: 'Show',
+    34: 'Map in HUD',
+    58: 'Map in cluster',
+    60: 'Turn card in HUD',
+    106: 'Map settings',
     35: 'Map size',
     36: 'Normal',
     37: 'Full HUD',
-    38: 'Map colours',
-    39: '64 colours',
-    40: '128 colours',
-    41: 'All colours (slower)',
     42: 'Map scale',
-    43: 'Wide (100 dpi)',
-    44: 'Medium (200 dpi)',
-    45: 'Large (300 dpi)',
+    43: 'Small: more map',
+    44: 'Medium',
+    45: 'Large: easier to read',
     46: 'Map detail',
     47: 'Normal (1x)',
     48: 'Sharper (1.5x)',
     49: 'Sharpest (2x)',
-    50: 'Map covers the arrow',
-    61: 'Force HUD black',
-    19: 'Fill toward the turn',
-    20: 'Blink near the turn',
-    21: 'Effect colour',
-    22: 'Orange',
-    23: 'Grey',
-    24: 'Black',
-    25: 'HUD debug log',
+    38: 'Map colours',
+    39: '64 colours',
+    40: '128 colours',
+    41: 'All colours (slower)',
+    50: 'Keep map near turns',
+    61: 'Black map background',
     51: 'Tester options',
     52: 'MOST type',
+    27: 'Automatic',
     53: 'Type 0 (control)',
     54: 'Type 1 (MOST High)',
     55: 'All calls on MOST High',
-    56: 'clusterhud detailed log',
-    59: 'Rotation zoom by pinch (old)',
+    25: 'HUD debug log',
+    56: 'Detailed clusterhud log',
+    59: 'Old pinch zoom for the knob',
     26: 'Car and HUD type',
-    27: 'Automatic',
     28: 'BMW 6WA cluster',
     29: 'BMW 6WB cluster',
     30: 'BMW 6WB cluster + HUD',
     33: 'BMW 6WB, HUD only',
     31: 'MINI',
-    32: 'Restart CarPlay',
-    9: 'iDrive control',
-    3: 'Enable knob tilts',
+    9: 'iDrive controller',
+    3: 'Knob tilts in CarPlay',
+    16: 'Turn knob to zoom map',
+    57: 'Reverse zoom direction',
     10: 'Touchpad',
-    4: 'Enable touchpad',
-    11: 'Tap touchpad as click',
+    4: 'Use touchpad',
+    11: 'Tap to click',
+    7: 'Two-finger tap goes back',
     12: 'Touchpad sensitivity',
     13: 'Low',
     14: 'Medium',
     15: 'High',
-    7: 'Two fingers tap to back',
-    16: 'Enable rotation as zoom',
-    57: 'Reverse zoom direction',
+    32: 'Restart CarPlay',
     6: 'Restart to apply',
+    64: 'CarPlay fills the whole screen instead of a window. Applies after a restart.',
+    107: "Shows the iPhone's next turn as an arrow in the cluster and HUD, and sets how the arrow looks.",
+    69: "Shows a live CarPlay map, or the iPhone's turn card, in the HUD or the cluster.",
+    70: 'Which cluster and HUD your car has. Leave it on Automatic unless the arrows are missing or in the wrong place.',
+    71: 'Knob tilts, knob zoom and the touchpad in CarPlay.',
+    72: 'Ends the CarPlay session and connects again. Takes a few seconds; the head unit keeps running.',
+    73: 'Restarts the head unit so every changed setting takes effect. Takes about a minute, so do it while parked.',
+    74: 'Tilt the knob to move around in CarPlay. Applies after a restart.',
+    75: 'Turn the knob to zoom the CarPlay map in and out. Applies after a restart.',
+    76: 'Swaps which way you turn the knob to zoom in. Applies after a restart.',
+    77: "Use the controller's touchpad in CarPlay, and set how it reacts.",
+    78: 'Swipe on the touchpad to move around in CarPlay. Applies after a restart.',
+    79: 'Tap the touchpad to select, like pressing the knob.',
+    80: 'Tap with two fingers to go back.',
+    81: 'How far one swipe moves the selection.',
+    110: 'Lets CarPlay draw a map or turn card for the HUD or the cluster. While it is off, the rows below are greyed out. Applies after a restart.',
+    66: 'A live CarPlay map in the HUD.',
+    67: 'The CarPlay map in the cluster (G30 and Supra).',
+    68: "The iPhone's turn card in the HUD: arrow, distance, street.",
+    82: 'How much of the HUD the map covers. Applies after a restart.',
+    83: 'How big the iPhone draws roads and names. Larger is easier to read but shows less area. Applies after a restart.',
+    84: 'The iPhone draws a larger map and the head unit shrinks it: finer lines, but more work for the head unit. Applies after a restart.',
+    85: 'More colours look smoother, but each picture takes longer to send. Applies after a restart.',
+    86: 'On: the map stays up as a turn gets close. Off: the turn arrow covers the map near a turn. Applies after a restart.',
+    87: 'The HUD map and turn card always use night colours. Black gives off no light in a HUD, so only roads and arrows glow. Applies after a restart.',
+    91: 'For testing and bug reports. Leave these alone unless someone asks you to change them.',
+    92: 'Detects the cluster and HUD by itself. Right for most cars.',
+    93: 'Analogue dials with a colour screen between them (option 6WA).',
+    94: 'Fully digital cluster (option 6WB), no HUD.',
+    95: 'Fully digital cluster with a HUD: arrows show in both.',
+    96: 'Fully digital cluster with a HUD: arrows show only in the HUD.',
+    97: 'MINI cluster and HUD.',
+    98: 'The map sits in the guidance box, where BMW draws its arrows.',
+    99: 'The map uses the whole HUD. Works only on older cluster software.',
+    100: 'How pictures reach the cluster over the MOST bus. Leave on Automatic unless asked.',
+    101: 'Sends the small calls on MOST High too (normally they go as type 0).',
+    102: 'Writes HUD messages to the log, for bug reports.',
+    103: 'Adds detail to the clusterhud service log, for bug reports.',
+    104: "Knob zoom uses the old two-finger pinch instead of CarPlay's own map zoom.",
+    65: "The iPhone's next turn as an arrow, as BMW navigation shows it.",
+    89: 'Fills up as the turn gets closer. Applies after a restart.',
+    90: 'Blinks in the effect colour near the turn. Applies after a restart.',
+    113: 'The colour that stands out best on this cluster, day and night.',
+    114: "The cluster's own dim tone; it can look like roads not taken.",
+    115: 'The filled part goes dark: the arrow seems to shrink.',
 }
-LANGS = ['de', 'en-UK', 'en-US', 'es-ES', 'es-US', 'fr-CA', 'fr-FR', 'it', 'nl-NL', 'pt', 'ru']
-# Chinese head units: simplified (zh-CN, zh: the files tangshijiao's build used, shown in an F35's menu) and traditional (zh-TW)
-ZH_HANS = {
-    100000: '中文',
-    1: 'CarPlay 高级设置',
-    2: '全屏 CarPlay',
-    5: '在仪表和 HUD 显示 CarPlay 导航',
-    18: 'HUD 效果',
-    19: '临近转弯填充',
-    20: '接近转弯闪烁',
-    21: '效果颜色',
-    22: '橙色',
-    23: '灰色',
-    24: '白色',
-    25: 'HUD 调试日志',
-    26: '车型和 HUD 类型',
-    27: '自动',
-    28: 'BMW 6WA 仪表',
-    29: 'BMW 6WB 仪表',
-    30: 'BMW 6WB 仪表 + HUD',
-    33: 'BMW 6WB，仅 HUD',
-    31: 'MINI',
-    32: '重启 CarPlay',
-    9: 'iDrive 控制',
-    3: '启用旋钮倾斜',
-    10: '触控板',
-    4: '启用触控板',
-    11: '轻点触控板作为点击',
-    12: '触控板灵敏度',
-    13: '低',
-    14: '中',
-    15: '高',
-    7: '双指轻点返回',
-    16: '启用旋转缩放',
-    6: '重启以应用',
-}
-ZH_HANT = {
-    100000: '繁體中文',
-    1: 'CarPlay 進階設定',
-    2: '全螢幕 CarPlay',
-    5: '在儀表和 HUD 顯示 CarPlay 導航',
-    18: 'HUD 效果',
-    19: '接近轉彎時填充',
-    20: '接近轉彎時閃爍',
-    21: '效果顏色',
-    22: '橙色',
-    23: '灰色',
-    24: '白色',
-    25: 'HUD 除錯日誌',
-    26: '車型與 HUD 類型',
-    27: '自動',
-    28: 'BMW 6WA 儀表',
-    29: 'BMW 6WB 儀表',
-    30: 'BMW 6WB 儀表 + HUD',
-    33: 'BMW 6WB，僅 HUD',
-    31: 'MINI',
-    32: '重新啟動 CarPlay',
-    9: 'iDrive 控制',
-    3: '啟用旋鈕傾斜',
-    10: '觸控板',
-    4: '啟用觸控板',
-    11: '輕觸觸控板作為點擊',
-    12: '觸控板靈敏度',
-    13: '低',
-    14: '中',
-    15: '高',
-    7: '雙指輕觸返回',
-    16: '啟用旋轉縮放',
-    6: '重新啟動以套用',
-}
-TRANSLATED = {'zh-CN': ZH_HANS, 'zh': ZH_HANS, 'zh-TW': ZH_HANT}
+# One text file per HMI language. Translations: src/menu_texts/<file>.json ({"<id>": text}, 2026-12-11: every text, made from the
+# English in src/menu_texts/source.json; tests/test_menu_texts.py says which ids to translate again after the English changed).
+# en-UK / en-US are TEXTS. A text missing in a translation is English.
+LANGS = ['de', 'en-UK', 'en-US', 'es-ES', 'es-US', 'fr-CA', 'fr-FR', 'it', 'nl-NL', 'pt', 'ru', 'zh-CN', 'zh', 'zh-TW']
+FILE_OF = {'de': 'de', 'es-ES': 'es', 'es-US': 'es', 'fr-CA': 'fr', 'fr-FR': 'fr', 'it': 'it', 'nl-NL': 'nl', 'pt': 'pt', 'ru': 'ru',
+           'zh-CN': 'zh_hans', 'zh': 'zh_hans', 'zh-TW': 'zh_hant'}  # Chinese: simplified as tangshijiao's car-tested build had it
+NAMES = {'de': 'Deutsch', 'es': 'Español', 'fr': 'Français', 'it': 'Italiano', 'nl': 'Nederlands', 'pt': 'Português', 'ru': 'Русский',
+         'zh_hans': '中文', 'zh_hant': '中文'}  # 100000 when the file has none
+
+
+def translation(lang):
+    name = FILE_OF.get(lang)
+    if not name:
+        return {}
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'menu_texts', name + '.json')
+    if not os.path.exists(path):
+        return {}
+    with open(path, encoding='utf-8') as f:
+        t = {int(k): v for k, v in json.load(f).items()}
+    t.setdefault(100000, NAMES[name])
+    return t
 
 
 def body_for(lang):
-    t = TRANSLATED.get(lang, {})
+    t = translation(lang)
     return '100000=%s\n' % t.get(100000, 'English') + ''.join('%d=%s\n' % (k, t.get(k, TEXTS[k])) for k in sorted(TEXTS))
 
 
-IMAGES = {56001: 'menu_icon.png'}     # imageId -> file in src/: the imageIdModels of CarPlayMenu.xml (the entry row's icon)
+# imageId -> file in src/: the imageIdModels of CarPlayMenu.xml. 56001 the entry row's icon (tools/menu_icon.py); 5600x the row
+# icons and 561xx the preview pictures (tools/menu_images.py, src/menu_images/)
+IMAGES = {56001: 'menu_icon.png',
+          56002: 'menu_images/56002.png',
+          56003: 'menu_images/56003.png',
+          56004: 'menu_images/56004.png',
+          56005: 'menu_images/56005.png',
+          56006: 'menu_images/56006.png',
+          56007: 'menu_images/56007.png',
+          56008: 'menu_images/56008.png',
+          56101: 'menu_images/56101.png',
+          56102: 'menu_images/56102.png',
+          56103: 'menu_images/56103.png',
+          56104: 'menu_images/56104.png',
+          56105: 'menu_images/56105.png',
+          56106: 'menu_images/56106.png',
+          56107: 'menu_images/56107.png',
+          56108: 'menu_images/56108.png',
+          56109: 'menu_images/56109.png',
+          56110: 'menu_images/56110.png',
+          56111: 'menu_images/56111.png'}
 
 
 def write_images(out):
@@ -161,7 +180,7 @@ def main(out, images_out=None):
     if images_out:
         write_images(images_out)
     with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as z:
-        for lang in LANGS + list(TRANSLATED):
+        for lang in LANGS:
             z.writestr(zipfile.ZipInfo('%s.txt' % lang, (2026, 11, 11, 0, 0, 0)), body_for(lang).encode('utf-8'), zipfile.ZIP_DEFLATED)
 
 

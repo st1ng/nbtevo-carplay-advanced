@@ -22,14 +22,16 @@ class MenuCarType(unittest.TestCase):
         self.assertEqual([c[2] for c in self.cars()], ['auto', '6wa', '6wb', '6wb_hud', 'hud_only', 'mini'])   # 1.5.0: hud_only (#1)
 
     def test_both_menus_have_the_submenu(self):
-        for f in ('CarPlayMenu.xml', 'CarPlayMenu-hud.xml'):
+        for f in ('CarPlayMenu.xml',):  # one menu for both installs since 1.6.0
             app = app_of(ROOT / 'plugin' / f)
             main = app.find("hmiStates/hmiState[@id='20']/components")
             effects = app.find("hmiStates/hmiState[@id='81']/components")
             self.assertIn('120', [c.get('action') for c in main], f)             # 1.4.2: the button in the main menu
             self.assertNotIn('120', [c.get('action') for c in effects], f)       # no longer under HUD effects
             acts = [c.get('action') for c in main]
-            self.assertEqual(acts.index('120'), acts.index('80') + 1, f)         # right after HUD effects >
+            # 2026-12-10 menu clean-up: the set-up group (Car and HUD type, the controller) after the HUD rows, before the restarts
+            self.assertLess(acts.index('80'), acts.index('120'), f)
+            self.assertLess(acts.index('120'), acts.index('144'), f)
             self.assertEqual(app.find("actions/hmiAction[@id='120']").get('target'), '121', f)
             radios = app.find("hmiStates/hmiState[@id='121']/components").findall('radiobutton')
             got = [(int(r.get('action')), int(r.get('model'))) for r in radios]
@@ -55,7 +57,7 @@ class MenuCarType(unittest.TestCase):
     def test_restart_carplay_row(self):
         # 1.4.4: "Restart CarPlay" (1.4.3; 1.4.1 / 1.4.2 "Restart head unit") in the main menu right under "Car and HUD type >", in both
         # menus; one Media/Radio entry only (a second pluginApp row landed under NBT-AAD's "Open Android Auto" in the car)
-        for f in ('CarPlayMenu.xml', 'CarPlayMenu-hud.xml'):
+        for f in ('CarPlayMenu.xml',):  # one menu for both installs since 1.6.0
             t = (ROOT / 'plugin' / f).read_text()
             apps = ET.fromstring(t[t.index('<pluginApps'):]).findall('pluginApp')
             self.assertEqual(len(apps), 1, f)
@@ -65,7 +67,8 @@ class MenuCarType(unittest.TestCase):
             comps = list(app.find("hmiStates/hmiState[@id='20']/components"))
             acts = [c.get('action') for c in comps]
             k = acts.index('144')
-            self.assertEqual(acts[k - 1], '120', f)                             # right under Car and HUD type
+            self.assertEqual(acts[k + 1], '9', f)                               # 2026-12-10: the two restarts together, at the end
+            self.assertEqual(comps[k - 1].tag, 'separator', f)
             self.assertEqual((comps[k].tag, comps[k].get('model')), ('button', '145'), f)
             self.assertIsNotNone(app.find("actions/raAction[@id='144']"), f)
             self.assertEqual(app.find("models/textIdModel[@id='145']").get('textId'), '32', f)
@@ -94,12 +97,23 @@ class MenuCarType(unittest.TestCase):
 
     def test_effect_colour_first_in_hud_effects(self):
         # 1.4.3: Effect colour > above Fill toward the turn and Blink near the turn, in both menus
-        for f in ('CarPlayMenu.xml', 'CarPlayMenu-hud.xml'):
+        for f in ('CarPlayMenu.xml',):  # one menu for both installs since 1.6.0
             app = app_of(ROOT / 'plugin' / f)
-            rows = [(c.tag, c.get('action')) for c in app.find("hmiStates/hmiState[@id='81']/components")]
-            # 1.6.0: the full menu's "HUD settings" has the map rows above and "Tester options >" below (tests/test_menu_hud_map.py)
-            effects = [r for r in rows if r[1] in ('92', '84', '88', '108')]
-            self.assertEqual(effects, [('button', '92'), ('checkbox', '84'), ('checkbox', '88'), ('checkbox', '108')], f)
+            # 2026-12-11: page "Turn arrows" (507), opened from the root's "Turn arrows >" (action 510): the on/off row (8), the header
+            # "Arrow style" with Fill and Blink, the header "Effect colour" with its radio buttons Automatic / Grey / Black (no page of
+            # their own since 2026-12-11); cpm.cpp's arrowGate greys all five while 8 is off
+            rows = [(c.tag, c.get('action')) for c in app.find("hmiStates/hmiState[@id='507']/components")]
+            self.assertEqual(rows, [('checkbox', '8'), ('label', None), ('checkbox', '84'), ('checkbox', '88'), ('label', None),
+                                    ('radiobutton', '96'), ('radiobutton', '97'), ('radiobutton', '98')], f)
+            self.assertIsNone(app.find("hmiStates/hmiState[@id='93']"), f)
+            self.assertIn('510', [c.get('action') for c in app.find("hmiStates/hmiState[@id='20']/components")], f)
+            cpp = (ROOT / 'src' / 'cpm.cpp').read_text()
+            gated = re.search(r'kArrowGated\[\] = \{([^}]*)\}', cpp).group(1).replace(' ', '').split(',')
+            ids = [c.get('id') for c in app.find("hmiStates/hmiState[@id='507']/components") if c.get('action') in ('84', '88', '96', '97', '98')]
+            self.assertEqual(gated, ids, f)
+            # 2026-12-10: HUD debug log moved to Tester options
+            tester = [c.get('action') for c in app.find("hmiStates/hmiState[@id='223']/components")]
+            self.assertIn('108', tester, f)
 
     def test_hud_reads_the_same_words(self):
         hud = (ROOT / 'src' / 'hud.h').read_text()

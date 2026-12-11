@@ -682,14 +682,15 @@ static void rgc_draw(int d, const struct rgc_look *L, unsigned now) {
   int n;
   if (!(D->claimed & CHS_KIND_DRAWING) || D->claim_res != CHS_OK || !D->have_info || D->degrade >= 3)
     return;
-  /* The effect colour. Orange (5, the menu's default) is the unit's own effect colour: colour 0 = tone EFFECT, which the service maps
+  /* The effect colour. Automatic (5, "Orange" up to 2026-12-11, the menu's default) is the unit's own effect colour: colour 0 = tone EFFECT, which the service maps
      per unit and per day / night (chs_area_info.tone_day / tone_night: the 6WB cluster 11 day and night, the 6WB HUD 11 by day and 6 at
      night: what 1.5.x sent). Any other index goes as that palette colour (colour = 1 + index) when the unit's reported palette has it
      (ai->colours > index); the choice between hud_colour and hud_colour_day follows chs_caps.night (rgc_f.fx). Where the palette is
      empty (colours 0: 6WA, L6BO, generic: no colour table known) the index is sent as it is, as 1.5.x sent it, for the indices below 12
-     (the area's own table size); the unit then takes it as its colour index. */
+     (the area's own table size); the unit then takes it as its colour index. Grey (3) is the unit's context tone (2026-12-11): its own
+     dim colour, day and night (3 on the units with no colour table, as before). */
   ncol = ai->colours ? ai->colours : 12;
-  if (rgc_f.fx != 5) {
+  if (rgc_f.fx != 5 && rgc_f.fx != 3) {
     if (rgc_f.fx < ncol) {
       fx = rgc_f.fx + 1;
     } else if (!(D->said & RGC_SAID_COLOUR)) {
@@ -705,6 +706,7 @@ static void rgc_draw(int d, const struct rgc_look *L, unsigned now) {
   lk.pieces = (unsigned char)L->pieces;
   lk.outline = (unsigned char)(L->outline && (ai->poly_flags & CHS_POLY_OUTLINE));
   lk.fx_colour = (unsigned char)fx;
+  lk.fx_context = (unsigned char)(rgc_f.fx == 3);
   lk.no_lanes = (unsigned char)(D->degrade >= 1);
   key = rgc_fnv(2166136261u, &rgc_f, sizeof rgc_f);
   key = rgc_fnv(key, &lk, sizeof lk);
@@ -769,7 +771,7 @@ static void rgc_draw(int d, const struct rgc_look *L, unsigned now) {
     char b[300];
     unsigned eff = 0;
     for (i = 0; i < rgc_dr.n_poly; i++)
-      eff += rgc_dr.poly[i].tone == CHS_TONE_EFFECT;
+      eff += rgc_dr.poly[i].tone == CHS_TONE_EFFECT;  /* Grey's effect goes as the context tone: not counted */
     D->said |= RGC_SAID_FIRST;
     snprintf(b, sizeof b, "chs: drawing %u on display %d: %u polygons, %u points, %u in the effect colour, level %u, high %u, texts '%s' '%s' '%s'",
              D->count, d, rgc_dr.n_poly, rgc_dr.n_pt, eff, rgc_f.pic.level, rgc_f.pic.high, rgc_dr.n_text > 0 ? rgc_dr.text[0].text : "",

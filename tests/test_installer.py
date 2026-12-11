@@ -14,7 +14,7 @@ FILES = ('CarPlayMenu.manifest', 'CarPlayMenu.xml', 'CarPlayMenu_ALL_Texts.zip',
          'librghook-kombi.so', 'librghook-most.so', 'librghook-both.so', 'librghook-chs.so', 'libcppinch.so', 'libcppip.so', 'libcpreboot.so', 'libcpprobe.so', 'boot.sh',
          'restart.sh', 'libclusterhud-svc.so', 'clusterhud.version')
 LIBS = ('libCarPlayMenu.so', 'librghook.so', 'librghook-kombi.so', 'librghook-most.so', 'librghook-both.so', 'librghook-chs.so', 'libcppinch.so',
-        'libcppip.so', 'libcpreboot.so', 'libcpprobe.so', 'libCarPlayMenu-hud.so', 'libclusterhud-svc.so')
+        'libcppip.so', 'libcpreboot.so', 'libcpprobe.so', 'libclusterhud-svc.so')
 HMI_VERSION = b'NBTevo_ID5_1803_Release ID5_1803-510-1749MA Build 71'          # no trailing newline, as in the firmware
 START_SCREEN = b'#!/bin/sh \n\n# Start QNX screen resource manager\nCONFIGFILE=${GRAPHICS_ROOT}/graphics.conf\nscreen -c $CONFIGFILE &\n'
 MARK = b'CarPlayMenu boot hook'
@@ -163,7 +163,6 @@ class Base(object):
         (dest / 'clusterhud.version').write_text(self.svc_version + '\n')
         (dest / 'CarPlayMenu.manifest').write_text('<plugin>\n\t<name>CarPlayMenu</name>\n</plugin>\n')
         (dest / 'CarPlayMenu.xml').write_text('<pluginApps><pluginApp applicationType="Radio"/></pluginApps>\n')
-        (dest / 'CarPlayMenu-hud.xml').write_text('<pluginApps><pluginApp applicationType="Radio" hud="1"/></pluginApps>\n')
         with zipfile.ZipFile(dest / 'CarPlayMenu_ALL_Texts.zip', 'w') as z:
             z.writestr('db', b'texts')
         with zipfile.ZipFile(dest / 'CarPlayMenu_ALL_Images.zip', 'w') as z:
@@ -251,12 +250,12 @@ class InstallTest(Base):
         out = self.run_script('install', '--kind', 'id6', '--mode', 'hud')
         self.assertIn('SUCCESS: install completed', out)
         self.assertIn('no reboot', out.lower())
-        # the plugin dir: librghook, boot.sh and the HUD-only menu under the plugin's names, with the hud_only marker
+        # the plugin dir: librghook, boot.sh and the one plugin (1.6.0: the same as the full install's), with the hud_only marker
         self.assertTrue((self.p['PLUGIN'] / 'librghook.so').exists())
         self.assertTrue((self.p['PLUGIN'] / 'boot.sh').exists())
         self.assertTrue((self.p['PLUGIN'] / 'CarPlayMenu.manifest').exists())
-        self.assertEqual((self.p['PLUGIN'] / 'libCarPlayMenu.so').read_bytes(), elf(b'newlibCarPlayMenu-hud.so'))
-        self.assertIn('hud="1"', (self.p['PLUGIN'] / 'CarPlayMenu.xml').read_text())
+        self.assertEqual((self.p['PLUGIN'] / 'libCarPlayMenu.so').read_bytes(), elf(b'newlibCarPlayMenu.so'))
+        self.assertEqual((self.p['PLUGIN'] / 'CarPlayMenu.xml').read_text(), (self.root / 'plugin' / 'CarPlayMenu.xml').read_text())
         self.assertFalse((self.p['PLUGIN'] / 'libCarPlayMenu-hud.so').exists())
         # 1.6.0: the HUD picture rows' Connectivity hook and player are there, but nothing wraps Connectivity until the menu does
         self.assertTrue((self.p['PLUGIN'] / 'libcppinch.so').exists())
@@ -284,6 +283,15 @@ class InstallTest(Base):
         out = self.run_script('install', '--kind', 'id5', '--mode', 'hud')
         self.assertIn('SUCCESS: install completed', out)
         self.assertFalse((self.p['SETTINGS'] / 'idrive6').exists())
+
+    def test_full_install_over_hud_only_drops_the_marker(self):
+        # 1.6.0: one plugin for both modes; only hud_only tells it to patch nothing, so a full install must not keep it
+        self.run_script('install', '--kind', 'id5', '--mode', 'hud')
+        self.assertTrue((self.p['PLUGIN'] / 'hud_only').exists())
+        out = self.run_script('install', '--kind', 'id5', '--mode', 'full')
+        self.assertIn('SUCCESS: install completed', out)
+        self.assertFalse((self.p['PLUGIN'] / 'hud_only').exists())
+        self.assertEqual((self.p['PLUGIN'] / 'libCarPlayMenu.so').read_bytes(), elf(b'newlibCarPlayMenu.so'))
 
     def test_hud_update_leaves_no_empty_file_and_keeps_the_hud_settings(self):
         # CarPlay Advanced Installer app 1.6.4, 2026-11-19: a turn-by-turn update over 1.3.1 completed, then the app stopped copying

@@ -747,15 +747,17 @@ class EndToEnd(unittest.TestCase):
         dr = self.wait_last(1, x(9), what='Black by day')
         self.assertRegex(dr[0], r'E0X[1-9]')
         (self.shm / 'clusterhud-null-night').write_text('night\n')
-        self.wait_last(1, x(3), what='Grey at night: a redraw on the flip alone, no new distance')
-        self.wait_last(0, x(3), what='Grey at night on the cluster')
+        # 2026-12-11: Grey is the unit's context tone (C), mapped by the service: 3 on a 6WB, day and night
+        c = lambda idx: (lambda dr: any(l == 'C' and i == idx for l, i, _ in dr[1]) and not any(l in 'EX' for l, i, _ in dr[1]))
+        self.wait_last(1, c(3), what='Grey at night: a redraw on the flip alone, no new distance')
+        self.wait_last(0, c(3), what='Grey at night on the cluster')
 
     def test_colours_outside_the_palette_and_without_one(self):
         # 6WA reports no palette (colours 0): the index goes as it is below 12 (as 1.5.x), above that it is the unit's own colour
         self.env['CHS_NULL_FAMILY'] = 'bmw-6wa'
-        (self.dir / 'hud_colour').write_text('3\n')
+        (self.dir / 'hud_colour').write_text('9\n')
         self.route_near()
-        self.wait_last(1, lambda dr: any(l == 'X' and i == 3 for l, i, _ in dr[1]), what='index 3 as it is')
+        self.wait_last(1, lambda dr: any(l == 'X' and i == 9 for l, i, _ in dr[1]), what='index 9 as it is')
         self.assertIn('0 colours', self.rglog())
         self.send('exit')
         self.client.wait(timeout=10)
