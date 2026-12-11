@@ -432,6 +432,7 @@ struct HvConfig {
   u32 handle;      // the C05 handle (11th number; 0x18 = the 6WB cluster's top strip); default 0x13, the junction view
   int x, y, term;  // term: the HUDTerminal (12th number, 0 or 2); -1 the plugin's (hud_inst)
   u32 blackMax, blackTol;  // test switch hud_video_black "[max] [tol]": pixels no brighter than max and no more coloured than tol -> black
+  bool bar;               // "Guidance settings > Waze mode": only the top turn bar is kept, the map under it is cleared
   bool bench;              // test switch hud_video_bench: send the last picture again whenever clusterhud is free (pictures a second)
   bool
       hw;  // the test switch hud_video_hw (not in hud_video's numbers): decode with the hardware (pipdecoder.h) instead of OpenH264
@@ -439,6 +440,7 @@ struct HvConfig {
     w = 248, h = 116, colours = 8, x = 0, y = 0, seg = kHvSeg, tx = 0, sender = 0, keep = 0, display = 0, handle = 0x13, term = -1;
     hw = false;
     blackMax = blackTol = 0;
+    bar = false;
     bench = false;
   }
   // "[w] [h] [colours] [x] [y] [seg] [tx] [sender] [keep %] [display] [handle] [terminal]" (numbers decimal or 0x..)
@@ -719,12 +721,57 @@ struct HudVideo {
         o[0] = o[1] = o[2] = o[3] = 0;  // alpha 0: clusterhud codes it as a transparent pixel (top bit clear)
     }
   }
+  // Waze mode: Waze's turn bar (maneuverLayout topAligned) is a full-width black box at the top. The rows of that box are kept (and
+  // in each row only from its first to its last black pixel, so the rounded corners lose the map behind them); every other pixel goes
+  // transparent. Waze shows the bar only near a turn: without one the whole picture is transparent (nothing lit in the HUD).
+  static bool barBlack(const u8 *o) { return o[0] < 28 && o[1] < 28 && o[2] < 28; }
+  u32 barRowBlack(u32 y) const {
+    u32 n = 0;
+    for (u32 x = 0; x < cfg.w; x++)
+      n += barBlack(pic + (y * cfg.w + x) * 4);
+    return n;
+  }
+  void barCrop() {
+    if (!cfg.bar)
+      return;
+    u32 w = cfg.w, h = cfg.h, r0 = h, r1 = h;
+    for (u32 y = 0; y < h / 4; y++)  // the bar starts near the top: a row at least 60 % black
+      if (barRowBlack(y) * 5 >= w * 3) {
+        r0 = y;
+        break;
+      }
+    if (r0 < h) {
+      r1 = r0;
+      while (r1 < h * 3 / 5 && barRowBlack(r1) * 5 >= w * 2)  // its rows: at least 40 % black (white arrow and text in between)
+        r1++;
+      if ((r1 - r0) * 8 < h)  // shorter than an eighth of the picture: not the bar
+        r0 = r1 = h;
+    }
+    for (u32 y = 0; y < h; y++) {
+      u8 *row = pic + y * w * 4;
+      u32 a = 0, b = 0;
+      if (y >= r0 && y < r1) {
+        while (a < w && !barBlack(row + a * 4))
+          a++;
+        b = w;
+        while (b > a && !barBlack(row + (b - 1) * 4))
+          b--;
+      }
+      for (u32 x = 0; x < w; x++)
+        if (x < a || x >= b || barBlack(row + x * 4))  // outside the bar, and the bar's black itself (no light in the HUD anyway)
+          row[x * 4] = row[x * 4 + 1] = row[x * 4 + 2] = row[x * 4 + 3] = 0;
+    }
+  }
+  void keys() {
+    blackKey();
+    barCrop();
+  }
   // the newest picture -> one batch; false if it could not be coded (too big even in fewer colours)
   bool send() {
     if (!yw || !yh)
       return false;
     toBgra();
-    blackKey();
+    keys();
     if (io.dump && (drawn == 0 || (hwOn ? (drawn & 3u) == 0 : drawn % 100 == 0)))
       io.dump(pic, cfg.w * cfg.h * 4);
     u32 colours = cfg.colours ? cfg.colours : kHvMaxColours, n = 0, len = 0;
@@ -880,13 +927,13 @@ struct HudVideo {
       if (fresh && now - triedAt >= (cfg.bench ? 1000ull : 50000ull)) {
         triedAt = now;
         toBgra();
-        blackKey();
+        keys();
         if (io.dump && (drawn == 0 || (hwOn ? (drawn & 3u) == 0 : drawn % 100 == 0)))
           io.dump(pic, cfg.w * cfg.h * 4);
         if (cfg.keep && cfg.colours) {  // the kept palette here; the service's own cut then keeps these colours
           q->runKeep(pic, cfg.w, cfg.h, cfg.colours, px, cfg.keep);
           hvToBgra(px, cfg.w * cfg.h, pic);
-          blackKey();  // the palette's copy is opaque again
+          keys();  // the palette's copy is opaque again
         }
         int k = io.picture(pic, cfg.w, cfg.h, cfg.x, cfg.y);
         if (k > 0) {

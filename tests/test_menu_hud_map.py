@@ -111,7 +111,7 @@ class MenuHudMap(unittest.TestCase):
         full = [(c.tag, c.get('action')) for c in app('CarPlayMenu.xml').find("hmiStates/hmiState[@id='81']/components")]
         acts = [a for _, a in full if a]
         # 2026-12-11: the opt-in, the three places (radios), then map size, scale, detail, colours, keep near turns, black background
-        self.assertEqual(acts[:10], ['524', '154', '254', '262', '158', '186', '202', '170', '218', '266'])
+        self.assertEqual(acts[:11], ['524', '154', '254', '262', '565', '158', '186', '202', '170', '218', '266'])
         self.assertEqual(acts[-1], '222')                                 # tester options last
         self.assertEqual(full[0][0], 'checkbox')                          # "Use map or turn card" first
         self.assertEqual([t for t, _ in full].count('label'), 2)          # "Show" and "Map settings"
@@ -140,29 +140,32 @@ typedef unsigned u32;
 static std::string g_dir;
 #define kCfgDir g_dir.c_str()
 u32 strLen(const char *s) { return (u32)strlen(s); }
-bool flagGet(const char *p) { int fd = open(p, 0); if (fd < 0) return false; close(fd); return true; }
 void fileWrite(const char *path, const char *text) { int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0666); if (fd < 0) return; long w = write(fd, text, strLen(text)); (void)w; close(fd); }
+int numsRead(const char *path, int *v, int cap) { FILE *f = fopen(path, "r"); if (!f) return -1; int n = 0; while (n < cap && fscanf(f, "%d", &v[n]) == 1) n++; fclose(f); return n; }
 CONSTS
 BLOCK
 int main(int argc, char **argv) {
   g_dir = argv[1];
-  urlCard(atoi(argv[2]));
-  printf("%d\n", urlIsCard());
+  urlFor(atoi(argv[2]));
   return 0;
 }
 """
 
 
-class MenuCard(unittest.TestCase):
-    """1.6.0: "CarPlay guidance in HUD" (native guidance) = the map player with CarPlay's turn card URL; the URL before is put aside
-    and comes back."""
+class MenuGuidanceUrl(unittest.TestCase):
+    """2026-12-11: each place writes its own URL for the iPhone; Guidance in HUD by "Guidance settings" (hud_guidance_mode)."""
+    MAP = 'maps:/car/instrumentcluster/map?showETA=no&maneuverLayout=topAligned&showSpeedLimit=no'
     CARD = 'maps:/car/instrumentcluster/instructioncard'
+    GUIDE = 'maps:/car/instrumentcluster?showETA=yes&maneuverLayout=topAligned&showSpeedLimit=no'
 
     @classmethod
     def setUpClass(cls):
         cpm = (ROOT / 'src' / 'cpm.cpp').read_text()
-        consts = '\n'.join(l for l in cpm.splitlines() if l.startswith(('const char *const kHudVideoUrl', 'const char *const kCardUrl')))
-        block = cpm[cpm.index('bool urlIsCard()'):cpm.index('// ---- "HUD settings"')]
+        consts = '\n'.join(l for l in cpm.splitlines()
+                           if l.startswith(('const char *const kHudVideoUrl', 'const char *const kCardUrl', 'const char *const kGuideUrl')))
+        guide = cpm[cpm.index('int guideMode() {'):]
+        guide = guide[:guide.index('\n}\n') + 3]
+        block = guide + cpm[cpm.index('void urlFor(int k)'):cpm.index('// ---- "HUD settings"')]
         cls.tmp = tempfile.TemporaryDirectory()
         d = Path(cls.tmp.name)
         (d / 'c.cpp').write_text(CARD_MAIN.replace('CONSTS', consts).replace('BLOCK', block))
@@ -173,30 +176,29 @@ class MenuCard(unittest.TestCase):
     def tearDownClass(cls):
         cls.tmp.cleanup()
 
-    def card(self, d, on):
-        return subprocess.run([self.exe, str(d), str(int(on))], capture_output=True, text=True, check=True).stdout.strip()
+    def url(self, d, k, mode=None):
+        if mode is not None:
+            Path(d, 'hud_guidance_mode').write_text('%d\n' % mode)
+        subprocess.run([self.exe, str(d), str(k)], check=True)
+        return Path(d, 'alt_screen_url').read_text()
 
-    def test_card_and_back_keeps_the_url_before(self):
+    def test_each_place_its_url(self):
         with tempfile.TemporaryDirectory() as d:
-            u = Path(d, 'alt_screen_url')
-            u.write_text('maps:/car/instrumentcluster/map?x=1')
-            self.assertEqual(self.card(d, 1), '1')
-            self.assertEqual(u.read_text(), self.CARD)
-            self.assertEqual(self.card(d, 1), '1')  # twice: the one put aside stays
-            self.assertEqual(self.card(d, 0), '0')
-            self.assertEqual(u.read_text(), 'maps:/car/instrumentcluster/map?x=1')
-            self.assertFalse(Path(d, 'alt_screen_url.prev').exists())
+            Path(d, 'alt_screen_url').write_text('maps:/hand-written')
+            self.assertEqual(self.url(d, 0), self.MAP)            # Map in HUD
+            self.assertEqual(self.url(d, 1), self.MAP)            # Map in cluster
+            self.assertEqual(self.url(d, 2), self.GUIDE)          # Guidance in HUD, no mode yet: with map
+            self.assertEqual(self.url(d, 2, 0), self.GUIDE)       # with map
+            self.assertEqual(self.url(d, 2, 1), self.CARD)        # Apple Maps mode: the card alone
+            self.assertEqual(self.url(d, 2, 2), self.GUIDE)       # Waze mode: the bar over the map, the player crops it
 
-    def test_back_without_one_before(self):
-        with tempfile.TemporaryDirectory() as d:
-            self.card(d, 1)
-            Path(d, 'alt_screen').write_text('248 116 2 1 2 16 1 300 10')
-            self.assertEqual(self.card(d, 0), '0')  # an alt_screen: the map's URL
-            self.assertTrue(Path(d, 'alt_screen_url').read_text().startswith('maps:/car/instrumentcluster/map?'))
-        with tempfile.TemporaryDirectory() as d:
-            self.card(d, 1)
-            self.card(d, 0)  # none: no URL (altscreen.h's own default)
-            self.assertFalse(Path(d, 'alt_screen_url').exists())
+    def test_guidance_settings_page(self):
+        t = (ROOT / 'plugin' / 'CarPlayMenu.xml').read_text()
+        app = ET.fromstring(t[t.index('<pluginApps'):]).find('pluginApp')
+        rows = [(c.tag, c.get('action')) for c in app.find("hmiStates/hmiState[@id='567']/components")]
+        self.assertEqual(rows, [('radiobutton', '569'), ('radiobutton', '573'), ('radiobutton', '577')])
+        page = [(c.tag, c.get('action')) for c in app.find("hmiStates/hmiState[@id='81']/components")]
+        self.assertEqual(page[page.index(('radiobutton', '262')) + 1], ('button', '565'))  # right under Guidance in HUD
 
     def test_main_page_row(self):
         # 2026-12-11: the three places are radios on "HUD and cluster map (beta) >" under the opt-in, in both menus

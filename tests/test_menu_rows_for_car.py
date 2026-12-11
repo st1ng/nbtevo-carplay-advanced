@@ -36,9 +36,9 @@ class RowsForCar(unittest.TestCase):
         self.assertEqual(root[self.fs[1]][0], 'separator')                 # ... and the separator under it
         self.assertEqual(root[self.ctl[0]], ('button', '40'))              # iDrive controller >
         acts = {i: a for s in self.p.values() for t, i, a in s}
-        self.assertEqual([acts[i] for i in self.patch], ['6', '61', '250', '46', '30', '258'])  # tilts, zoom, reverse, tap, two, pinch
+        self.assertEqual([acts[i] for i in self.patch], ['6', '46', '30', '258'])  # tilts, tap, two, pinch (knob zoom rows out 2026-12-11)
         self.assertEqual([acts[i] for i in self.pad], ['43'])              # Touchpad >
-        self.assertEqual({i for t, i, a in self.p[41]}, set(self.patch[:3] + self.pad))  # the controller page: nothing else
+        self.assertEqual({i for t, i, a in self.p[41]}, set(self.patch[:1] + self.pad))  # the controller page: nothing else
 
     def no_bad_separators(self, hidden):
         for sid, rows in self.p.items():

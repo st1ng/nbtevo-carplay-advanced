@@ -8,16 +8,18 @@
          HUD type >, iDrive controller >, (separator), Restart CarPlay, Restart to apply
   507   Turn arrows: Turn arrows in cluster and HUD, Arrow style, Fill toward the turn, Blink near the turn, Effect colour,
            Automatic, Grey, Black
-   81   HUD and cluster map (beta): Use map or turn card, Show, Map in HUD, Map in cluster, Turn card in HUD, Map settings, Map size
-           >, Map scale >, Map detail >, Map colours >, Keep map near turns, Black map background, (separator), Tester options >
+   81   HUD and cluster map (beta): Use map or turn card, Show, Map in HUD, Map in cluster, Guidance in HUD, Guidance settings >, Map
+           settings, Map size >, Map scale >, Map detail >, Map colours >, Keep map near turns, Black map background, (separator),
+           Tester options >
+  567     Guidance settings: With map, Apple Maps mode, Waze mode
   159     Map size: Normal, Full HUD
   187     Map scale: Small: more map, Medium, Large: easier to read
-  203     Map detail: Normal (1x), Sharper (1.5x), Sharpest (2x)
+  203     Map detail: Normal (1x), 1.25x, Sharper (1.5x), 1.75x, Sharpest (2x)
   171     Map colours: 64 colours, 128 colours, All colours (slower)
   223     Tester options: MOST type >, All calls on MOST High, HUD debug log, Detailed clusterhud log, Old pinch zoom for the knob
   226       MOST type: Automatic, Type 0 (control), Type 1 (MOST High)
   121   Car and HUD type: Automatic, BMW 6WA cluster, BMW 6WB cluster, BMW 6WB cluster + HUD, BMW 6WB, HUD only, MINI
-   41   iDrive controller: Knob tilts in CarPlay, Turn knob to zoom map, Reverse zoom direction, Touchpad >
+   41   iDrive controller: Knob tilts in CarPlay, Touchpad >
    44     Touchpad: Use touchpad, Tap to click, Two-finger tap goes back, Touchpad sensitivity >
    50       Touchpad sensitivity: Low, Medium, High
   270 Full-screen CarPlay: CarPlay fills the whole screen instead of a window. Applies after a restart.
@@ -29,8 +31,6 @@
   294 Restart CarPlay: Ends the CarPlay session and connects again. Takes a few seconds; the head unit keeps running.
   296 Restart to apply: Restarts the head unit so every changed setting takes effect. Takes about a minute, so do it while parked.
   298 Knob tilts in CarPlay: Tilt the knob to move around in CarPlay. Applies after a restart.
-  300 Turn knob to zoom map: Turn the knob to zoom the CarPlay map in and out. Applies after a restart.
-  302 Reverse zoom direction: Swaps which way you turn the knob to zoom in. Applies after a restart.
   304 Touchpad: Use the controller's touchpad in CarPlay, and set how it reacts.
   306 Use touchpad: Swipe on the touchpad to move around in CarPlay. Applies after a restart.
   308 Tap to click: Tap the touchpad to select, like pressing the knob.
@@ -40,7 +40,7 @@
          greyed out. Applies after a restart.
   276 Map in HUD: A live CarPlay map in the HUD., (image)
   280 Map in cluster: The CarPlay map in the cluster (G30 and Supra)., (image)
-  284 Turn card in HUD: The iPhone's turn card in the HUD: arrow, distance, street., (image)
+  284 Guidance in HUD: The iPhone's route guidance in the HUD: the turn card, with or without the map., (image)
   314 Map size: How much of the HUD the map covers. Applies after a restart.
   316 Map scale: How big the iPhone draws roads and names. Larger is easier to read but shows less area. Applies after a restart.
   318 Map detail: The iPhone draws a larger map and the head unit shrinks it: finer lines, but more work for the head unit. Applies
@@ -58,7 +58,7 @@
   346 BMW 6WB, HUD only: Fully digital cluster with a HUD: arrows show only in the HUD.
   348 MINI: MINI cluster and HUD.
   350 Normal: The map sits in the guidance box, where BMW draws its arrows., (image)
-  354 Full HUD: The map spans the whole width of the HUD., (image)
+  354 Full HUD: The map uses the whole HUD. Works only on older cluster software., (image)
   358 MOST type: How pictures reach the cluster over the MOST bus. Leave on Automatic unless asked.
   360 All calls on MOST High: Sends the small calls on MOST High too (normally they go as type 0).
   362 HUD debug log: Writes HUD messages to the log, for bug reports.
@@ -88,8 +88,6 @@
       <raAction id="144"/>
       <raAction id="9"/>
       <raAction id="6"/>
-      <raAction id="61"/>
-      <raAction id="250"/>
       <hmiAction id="43" target="44"/>
       <raAction id="7"/>
       <raAction id="46"/>
@@ -99,6 +97,7 @@
       <raAction id="154"/>
       <raAction id="254"/>
       <raAction id="262"/>
+      <hmiAction id="565" target="567"/>
       <hmiAction id="158" target="159"/>
       <hmiAction id="186" target="187"/>
       <hmiAction id="202" target="203"/>
@@ -123,6 +122,9 @@
       <raAction id="189"/>
       <raAction id="193"/>
       <raAction id="197"/>
+      <raAction id="569"/>
+      <raAction id="573"/>
+      <raAction id="577"/>
       <raAction id="205"/>
       <raAction id="557"/>
       <raAction id="209"/>
@@ -142,6 +144,8 @@
       <raAction id="96"/>
       <raAction id="97"/>
       <raAction id="98"/>
+      <raAction id="61" />
+      <raAction id="250" />
     </actions>
     <models>
       <imageIdModel id="153" imageId="56001"/>
@@ -162,10 +166,6 @@
       <textIdModel id="16" textId="6"><synonyms/></textIdModel>
       <raBoolModel id="17"/>
       <textIdModel id="13" textId="3"><synonyms/></textIdModel>
-      <raBoolModel id="62"/>
-      <textIdModel id="63" textId="16"><synonyms/></textIdModel>
-      <raBoolModel id="251"/>
-      <textIdModel id="252" textId="57"><synonyms/></textIdModel>
       <textIdModel id="45" textId="10"><synonyms/></textIdModel>
       <raBoolModel id="18"/>
       <textIdModel id="14" textId="4"><synonyms/></textIdModel>
@@ -183,6 +183,7 @@
       <textIdModel id="256" textId="58"><synonyms/></textIdModel>
       <raBoolModel id="263"/>
       <textIdModel id="264" textId="60"><synonyms/></textIdModel>
+      <textIdModel id="568" textId="142"><synonyms/></textIdModel>
       <textIdModel id="516" textId="106"><synonyms/></textIdModel>
       <textIdModel id="160" textId="35"><synonyms/></textIdModel>
       <textIdModel id="188" textId="42"><synonyms/></textIdModel>
@@ -228,13 +229,19 @@
       <textIdModel id="195" textId="44"><synonyms/></textIdModel>
       <raBoolModel id="198"/>
       <textIdModel id="199" textId="45"><synonyms/></textIdModel>
+      <raBoolModel id="570"/>
+      <textIdModel id="571" textId="143"><synonyms/></textIdModel>
+      <raBoolModel id="574"/>
+      <textIdModel id="575" textId="144"><synonyms/></textIdModel>
+      <raBoolModel id="578"/>
+      <textIdModel id="579" textId="145"><synonyms/></textIdModel>
       <raBoolModel id="206"/>
       <textIdModel id="207" textId="47"><synonyms/></textIdModel>
       <raBoolModel id="558"/>
-      <raBoolModel id="210"/>
-      <raBoolModel id="562"/>
       <textIdModel id="559" textId="140"><synonyms/></textIdModel>
+      <raBoolModel id="210"/>
       <textIdModel id="211" textId="48"><synonyms/></textIdModel>
+      <raBoolModel id="562"/>
       <textIdModel id="563" textId="141"><synonyms/></textIdModel>
       <raBoolModel id="214"/>
       <textIdModel id="215" textId="49"><synonyms/></textIdModel>
@@ -283,10 +290,6 @@
       <textIdModel id="401" textId="73"><synonyms/></textIdModel>
       <textIdModel id="474" textId="3"><synonyms/></textIdModel>
       <textIdModel id="403" textId="74"><synonyms/></textIdModel>
-      <textIdModel id="475" textId="16"><synonyms/></textIdModel>
-      <textIdModel id="405" textId="75"><synonyms/></textIdModel>
-      <textIdModel id="476" textId="57"><synonyms/></textIdModel>
-      <textIdModel id="407" textId="76"><synonyms/></textIdModel>
       <textIdModel id="477" textId="10"><synonyms/></textIdModel>
       <textIdModel id="409" textId="77"><synonyms/></textIdModel>
       <textIdModel id="478" textId="4"><synonyms/></textIdModel>
@@ -357,6 +360,10 @@
       <textIdModel id="551" textId="114"><synonyms/></textIdModel>
       <textIdModel id="556" textId="24"><synonyms/></textIdModel>
       <textIdModel id="553" textId="115"><synonyms/></textIdModel>
+      <raBoolModel id="62"/>
+      <textIdModel id="63" textId="16"/>
+      <raBoolModel id="251"/>
+      <textIdModel id="252" textId="57"/>
       <raIntModel id="151" modelType="NativeStateID" value="3"/>
       <raPreviewModel id="271" modelType="StatePreview" previewState="270"/>
       <raPreviewModel id="506" modelType="StatePreview" previewState="505"/>
@@ -366,8 +373,6 @@
       <raPreviewModel id="295" modelType="StatePreview" previewState="294"/>
       <raPreviewModel id="297" modelType="StatePreview" previewState="296"/>
       <raPreviewModel id="299" modelType="StatePreview" previewState="298"/>
-      <raPreviewModel id="301" modelType="StatePreview" previewState="300"/>
-      <raPreviewModel id="303" modelType="StatePreview" previewState="302"/>
       <raPreviewModel id="305" modelType="StatePreview" previewState="304"/>
       <raPreviewModel id="307" modelType="StatePreview" previewState="306"/>
       <raPreviewModel id="309" modelType="StatePreview" previewState="308"/>
@@ -436,8 +441,6 @@
       <hmiState id="41" text="iDrive controller" textModel="42">
         <components>
           <checkbox action="6" id="22" model="17" previewModel="299" text="" textModel="13"/>
-          <checkbox action="61" id="72" model="62" previewModel="301" text="" textModel="63"/>
-          <checkbox action="250" id="253" model="251" previewModel="303" text="" textModel="252"/>
           <button action="43" id="71" model="45" previewModel="305" text=""/>
         </components>
       </hmiState>
@@ -456,6 +459,7 @@
           <radiobutton action="154" id="157" model="155" previewModel="279" text="" textModel="156"/>
           <radiobutton action="254" id="257" model="255" previewModel="283" text="" textModel="256"/>
           <radiobutton action="262" id="265" model="263" previewModel="287" text="" textModel="264"/>
+          <button action="565" id="566" model="568" text=""/>
           <label id="515" model="516" text=""><properties><property id="2" value="false"/></properties></label>
           <button action="158" id="169" model="160" previewModel="315" text=""/>
           <button action="186" id="201" model="188" previewModel="317" text=""/>
@@ -502,6 +506,13 @@
           <radiobutton action="189" id="192" model="190" text="" textModel="191"/>
           <radiobutton action="193" id="196" model="194" text="" textModel="195"/>
           <radiobutton action="197" id="200" model="198" text="" textModel="199"/>
+        </components>
+      </hmiState>
+      <hmiState id="567" text="Guidance settings" textModel="568">
+        <components>
+          <radiobutton action="569" id="572" model="570" text="" textModel="571"/>
+          <radiobutton action="573" id="576" model="574" text="" textModel="575"/>
+          <radiobutton action="577" id="580" model="578" text="" textModel="579"/>
         </components>
       </hmiState>
       <hmiState id="203" text="Map detail" textModel="204">
@@ -581,16 +592,6 @@
           <label id="402" model="403" text=""><properties><property id="2" value="false"/><property id="9" value="560"/><property id="10" value="620"/><property id="20" value="0"/><property id="21" value="0"/></properties></label>
         </components>
       </hmiState>
-      <hmiState id="300" text="Turn knob to zoom map" textModel="475">
-        <components>
-          <label id="404" model="405" text=""><properties><property id="2" value="false"/><property id="9" value="560"/><property id="10" value="620"/><property id="20" value="0"/><property id="21" value="0"/></properties></label>
-        </components>
-      </hmiState>
-      <hmiState id="302" text="Reverse zoom direction" textModel="476">
-        <components>
-          <label id="406" model="407" text=""><properties><property id="2" value="false"/><property id="9" value="560"/><property id="10" value="620"/><property id="20" value="0"/><property id="21" value="0"/></properties></label>
-        </components>
-      </hmiState>
       <hmiState id="304" text="Touchpad" textModel="477">
         <components>
           <label id="408" model="409" text=""><properties><property id="2" value="false"/><property id="9" value="560"/><property id="10" value="620"/><property id="20" value="0"/><property id="21" value="0"/></properties></label>
@@ -633,7 +634,7 @@
           <image id="282" model="281"><properties><property id="9" value="549"/><property id="10" value="190"/><property id="20" value="0"/><property id="21" value="220"/></properties></image>
         </components>
       </hmiState>
-      <hmiState id="284" text="Turn card in HUD" textModel="468">
+      <hmiState id="284" text="Guidance in HUD" textModel="468">
         <components>
           <label id="390" model="391" text=""><properties><property id="2" value="false"/><property id="9" value="560"/><property id="10" value="210"/><property id="20" value="0"/><property id="21" value="0"/></properties></label>
           <image id="286" model="285"><properties><property id="9" value="549"/><property id="10" value="190"/><property id="20" value="0"/><property id="21" value="220"/></properties></image>

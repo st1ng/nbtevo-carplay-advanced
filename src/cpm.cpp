@@ -253,7 +253,7 @@ Option g_options[OPT_N] = {
   // this goes back to the hidden two-finger pinch of up to 1.6.0-beta.2 (pinch.c reads it every second)
   { "zoom_pinch", 258, 259, "Rotation zoom by pinch (old)", false },
   // 1.6.0: "native guidance": the same player and files as "CarPlay map in HUD", but the iPhone is asked for its own turn card
-  // (alt_screen_url kCardUrl, urlCard) instead of the map; the three rows are exclusive (mapTicks)
+  // (alt_screen_url by urlFor: kCardUrl or kGuideUrl, "Guidance settings") instead of the map; the three rows are exclusive (mapTicks)
   { "hud_video", 262, 263, "CarPlay guidance in HUD", false },
   // HUD settings: the alternate display asked for the dark appearance, always (altscreen.h as_black, after each showUI)
   { "hud_black", 266, 267, "Force HUD black", false },
@@ -2127,6 +2127,18 @@ const char *const kHudVideoDef = "248 116 64 0 0 438 0 1 40";
 // distance, street; no map) asked for with this URL and drawn by the same player as C05 pictures. The card changes only at a new
 // distance or maneuver (DiPlay: 0-5 kbit/s against 0.3-4 Mbit/s for the map), so few pictures go over MOST. Car-untested.
 const char *const kCardUrl = "maps:/car/instrumentcluster/instructioncard";
+// "Guidance in HUD" with map / Waze mode (car 2026-12-11): the cluster screen with the turn bar across the top (Waze: a black bar
+// over its map; Apple Maps: its card). Apple Maps mode asks for the card alone (kCardUrl): nothing at all without a route.
+const char *const kGuideUrl = "maps:/car/instrumentcluster?showETA=yes&maneuverLayout=topAligned&showSpeedLimit=no";
+// "Guidance settings" (hud_guidance_mode): 0 with map, 1 Apple Maps mode (the card, its grey drawn transparent by the player),
+// 2 Waze mode (kGuideUrl, the player keeps only the top bar)
+int numsRead(const char *path, int *v, int cap);
+int guideMode() {
+  char p[128];
+  int v[1];
+  snprintf(p, sizeof p, "%s/hud_guidance_mode", kCfgDir);
+  return numsRead(p, v, 1) == 1 && v[0] >= 0 && v[0] <= 2 ? v[0] : 0;
+}
 void fileWrite(const char *path, const char *text) {
   int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0666);
   if (fd < 0)
@@ -2170,41 +2182,13 @@ void hudVideoSet(bool on) {
   g_altScreen = flagGet(alt);
   g_app->updateModel(g_options[OPT_HUDVIDEO].model, g_options[OPT_HUDVIDEO].on);
 }
-// alt_screen_url is the card's: what the menu shows as "CarPlay guidance in HUD" (with hud_video on)
-bool urlIsCard() {
-  char p[128], b[96] = { 0 };
-  snprintf(p, sizeof p, "%s/alt_screen_url", kCfgDir);
-  int fd = open(p, 0);
-  if (fd < 0)
-    return false;
-  long n = read(fd, b, sizeof b - 1);
-  close(fd);
-  u32 k = strLen(kCardUrl);
-  if (n < (long)k)
-    return false;
-  for (u32 j = 0; j < k; j++)
-    if (b[j] != kCardUrl[j])
-      return false;
-  return true;
-}
-// card: the card's URL in alt_screen_url, the one there before put aside as alt_screen_url.prev; not: that one back (or, with an
-// alt_screen and none put aside, the map's URL)
-void urlCard(bool card) {
-  char url[128], prev[128], alt[128];
+// The URL the iPhone is asked for, written whenever the place or the guidance mode is picked (read when Connectivity starts):
+// k 2 (Guidance in HUD): kCardUrl in Apple Maps mode, else kGuideUrl; the map (HUD or cluster): kHudVideoUrl
+void urlFor(int k) {
+  char url[128];
   snprintf(url, sizeof url, "%s/alt_screen_url", kCfgDir);
-  snprintf(prev, sizeof prev, "%s/alt_screen_url.prev", kCfgDir);
-  snprintf(alt, sizeof alt, "%s/alt_screen", kCfgDir);
-  bool is = urlIsCard();
-  if (card && !is) {
-    unlink(prev);
-    if (flagGet(url))
-      rename(url, prev);
-    fileWrite(url, kCardUrl);
-  } else if (!card && is) {
-    unlink(url);
-    if (!(flagGet(prev) && rename(prev, url) == 0) && flagGet(alt))
-      fileWrite(url, kHudVideoUrl);
-  }
+  unlink(url);
+  fileWrite(url, k == 2 ? (guideMode() == 1 ? kCardUrl : kGuideUrl) : kHudVideoUrl);
 }
 
 // ---- "HUD settings": the HUD map's settings and the tester options ---------------------------------------------------------------
@@ -2229,6 +2213,8 @@ const Pick kMapDpi[3] = { { 189, 190, "100", "Wide (100 dpi)" }, { 193, 194, "20
 // Map detail in hundredths; on the car (2026-12-11) a higher one gave more map and a smaller position arrow, not finer lines
 const Pick kMapDet[5] = { { 205, 206, "100", "1x" }, { 557, 558, "125", "1.25x" }, { 209, 210, "150", "1.5x" },
                           { 561, 562, "175", "1.75x" }, { 213, 214, "200", "2x" } };
+const Pick kGuide[3] = { { 569, 570, "0", "With map" }, { 573, 574, "1", "Apple Maps mode" }, { 577, 578, "2", "Waze mode" } };
+const unsigned kRowsGuide[] = { 566 };  // the "Guidance settings >" button
 const Pick kMostTx[3] = { { 228, 229, "auto", "Automatic" }, { 232, 233, "0", "Type 0" }, { 236, 237, "1", "Type 1" } };
 // clusterhud prefs as checkboxes: the file with its value when ticked, none when not (read when the service starts)
 const Pick kPrefBox[3] = { { 218, 219, "near_off_carplay", "Map covers the arrow" },
@@ -2374,7 +2360,7 @@ void pickTick(const Pick *g, int n, int k) {
 // (setProperty ENABLED, property 1). No new switch for the opt-in itself: hud_video is it, so cars that update keep their state.
 const unsigned kActMapUse = 524;
 const unsigned kMdlMapUse = 525;
-const unsigned kMapGated[] = { 157, 257, 265, 169, 201, 217, 185, 221, 269 };  // components: the three places, size, scale, detail,
+const unsigned kMapGated[] = { 157, 257, 265, 566, 169, 201, 217, 185, 221, 269 };  // components: the three places, size, scale, detail,
                                                                                  // colours, keep map near turns, black background
 int mapMode() {
   char p[128];
@@ -2413,7 +2399,7 @@ void rowsShow(const unsigned *ids, u32 n, bool on) {
 // rotation zoom, the touchpad's tap and two-finger hooks. HUD-only mode (hud_only) patches nothing; there the touchpad row is iDrive
 // 6's (idrive6: carplay.ini's [TouchPadInput], hudPadApply), and "iDrive controller" goes when nothing is left on its page.
 const unsigned kRowsFs[] = { 21, 508 };                      // Full-screen CarPlay and the separator under it
-const unsigned kRowsPatch[] = { 22, 72, 253, 73, 26, 261 };  // knob tilts, rotation zoom, reverse zoom, tap, two-finger, old pinch
+const unsigned kRowsPatch[] = { 22, 73, 26, 261 };  // knob tilts, tap, two-finger, old pinch (the knob zoom rows left the menu 2026-12-11)
 const unsigned kRowsPad[] = { 71 };                          // "Touchpad >" on the iDrive controller page
 const unsigned kRowsCtl[] = { 70 };                          // "iDrive controller >"
 void rowsForCar() {
@@ -2447,7 +2433,7 @@ void mapTicks() {
   char v[128];
   snprintf(v, sizeof v, "%s/hud_video", kCfgDir);
   bool on = flagGet(v);
-  bool card = on && urlIsCard();
+  bool card = on && mapMode() == 2;
   g_options[OPT_HUDVIDEO].on = on && !card && size != 2;
   g_options[OPT_CLMAP].on = on && !card && size == 2;
   g_options[OPT_CARD].on = card;
@@ -2461,6 +2447,8 @@ void mapTicks() {
   pickTick(kMapCol, 3, col);
   pickTick(kMapDpi, 3, dpi);
   pickTick(kMapDet, 5, det);
+  pickTick(kGuide, 3, guideMode());
+  rowsShow(kRowsGuide, 1, mode == 2);  // "Guidance settings >" only while Guidance in HUD is the pick
 }
 int mostTxLevel() {
   char p[160];
@@ -2479,7 +2467,7 @@ bool prefBoxOn(int k) {
   close(fd);
   return n > 0 && b[0] == kPrefOn[k][0];
 }
-// G: 0 size, 1 colours, 2 scale, 3 detail, 4 MOST type, 5 a clusterhud pref checkbox
+// G: 0 size, 1 colours, 2 scale, 3 detail, 4 MOST type, 5 a clusterhud pref checkbox, 6 the guidance mode
 bool pickSet(int G, int k) {
   const char *group = "?", *label = "?";
   if (G <= 3) {
@@ -2495,6 +2483,17 @@ bool pickSet(int G, int k) {
       det = k, group = "Map detail", label = kMapDet[k].label;
     mapApply(size, col, dpi, det);
     mapTicks();
+  } else if (G == 6) {
+    char p[128], b[4] = { (char)('0' + k), '\n', 0, 0 };
+    snprintf(p, sizeof p, "%s/hud_guidance_mode", kCfgDir);
+    mkdir(kCfgDir, 0777);
+    fileWrite(p, b);
+    char v[128];
+    snprintf(v, sizeof v, "%s/hud_video", kCfgDir);
+    if (mapMode() == 2 && flagGet(v))
+      urlFor(2);
+    pickTick(kGuide, 3, k);
+    group = "Guidance settings", label = kGuide[k].label;
   } else if (G == 4) {
     prefWrite("most_tx", k ? kMostTx[k].word : 0);
     pickTick(kMostTx, 3, k);
@@ -2541,11 +2540,9 @@ bool mapUse(int k, bool on, bool switching) {
   if (on) {
     mapApply(k == 1 ? 2 : size == 2 ? 0 : size, col, dpi, det);
     hudVideoSet(true);
-    urlCard(k == 2);
+    urlFor(k);
   } else {
-    mapModeSet(urlIsCard() ? 2 : size == 2 ? 1 : 0);  // where it was, for the next time it is switched on
-    urlCard(false);  // before hudVideoSet: an alt_screen of ours goes away with its URL
-    hudVideoSet(false);
+    hudVideoSet(false);  // the pick (hud_map_mode) stays for the next time it is switched on
   }
   mapTicks();
   if (!g_safe)
@@ -2921,12 +2918,14 @@ bool appOnInit(bmw::PluginApp *self) {
     static const PStub det[5] = { onPick<3, 0>, onPick<3, 1>, onPick<3, 2>, onPick<3, 3>, onPick<3, 4> };
     static const PStub tx[3] = { onPick<4, 0>, onPick<4, 1>, onPick<4, 2> };
     static const PStub box[3] = { onPick<5, 0>, onPick<5, 1>, onPick<5, 2> };
+    static const PStub guide[3] = { onPick<6, 0>, onPick<6, 1>, onPick<6, 2> };
     pickRegister(self, kMapSize, 2, size);
     pickRegister(self, kMapCol, 3, col);
     pickRegister(self, kMapDpi, 3, dpi);
     pickRegister(self, kMapDet, 5, det);
     pickRegister(self, kMostTx, 3, tx);
     pickRegister(self, kPrefBox, 3, box);
+    pickRegister(self, kGuide, 3, guide);
   }
   bool ok = self->onInit();  // non-virtual call = the base implementation
   for (int i = 0; i < OPT_N; i++)
