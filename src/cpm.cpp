@@ -1185,13 +1185,15 @@ bool installTouchHook() {
 namespace {
 
 // ---- Check Control popup filter (docs/CHECK_CONTROL_FILTER.md) ---------------------------------------------------------------------
-// 1703-490 Build 139 only. Every new Check Control message from the cluster (MOST) passes ccFilter before the HMI decides on its
-// full-screen popup: it is logged ("CC id 0x.. type .."), and an ID listed in the test switch cc_filter is turned into type C, which
-// the HMI does not pop up (the message stays in Vehicle status -> Check Control, and the cluster still shows it). The switch is read
-// at every message, so a change applies at the next one.
+// 1703-490 Build 139 only. Three hooks see the Check Control popups, each logs the CC-ID, and an ID listed in the test switch
+// cc_filter gets no popup (the message stays in Vehicle status -> Check Control, and the cluster still shows it):
+//   * "CC id 0x.. type .."        CDevCarCCMDriverMOST::onPxyNewCCMessage, a new message from a MOST cluster: listed -> type C
+//   * "CC popup id 0x.. (adapter)" CDevCarCCMAdapter's popup request, which the CAN, MOST and ETH drivers all call: listed -> dropped
+//   * "CC popup id 0x.. type .. (CheckControl)" CDevCarCheckControl::handlePopupRequest (CommonAPI): listed -> dropped
+// The switch is read at every popup, so a change applies at the next one.
 const char *const kCcFilter = "/var/opt/hmi/data/rw/carplaymenu/cc_filter";
 bool g_ccHooked;
-u32 ccFilter(u32 id, u32 type) {
+bool ccListed(u32 id) {
   ccf::u16 ids[16];
   u32 n = 0;
   int fd = open(kCcFilter, 0);
@@ -1202,14 +1204,68 @@ u32 ccFilter(u32 id, u32 type) {
     if (r > 0)
       n = ccf::parse(t, r, ids, 16);
   }
+  return ccf::listed(ids, n, id);
+}
+void ccLogFiltered(u32 id, const char *where) {
+  char b[96];
+  snprintf(b, sizeof b, "CarPlayMenu: CC id 0x%x filtered (cc_filter, %s): no popup", id, where);
+  logLine(b);
+}
+u32 ccFilter(u32 id, u32 type) {
   char b[96];
   snprintf(b, sizeof b, "CarPlayMenu: CC id 0x%x type %u", id, type);
   logLine(b);
-  if (type > 1 || !ccf::listed(ids, n, id))
+  if (type > 1 || !ccListed(id))
     return type;
-  snprintf(b, sizeof b, "CarPlayMenu: CC id 0x%x filtered (cc_filter): no popup", id);
-  logLine(b);
+  ccLogFiltered(id, "MOST");
   return 2;
+}
+typedef void (*CcPopupFn)(void *, const void *, u32, u32);
+CcPopupFn g_ccAdapterOrig, g_ccCheckOrig;
+void ccAdapterPopupHook(void *self, const void *rec, u32 a2, u32 a3) {
+  u32 id = rec ? *(const ccf::u16 *)rec : 0;
+  char b[80];
+  snprintf(b, sizeof b, "CarPlayMenu: CC popup id 0x%x (adapter)", id);
+  logLine(b);
+  if (rec && ccListed(id)) {
+    ccLogFiltered(id, "adapter");
+    return;
+  }
+  g_ccAdapterOrig(self, rec, a2, a3);
+}
+void ccCheckPopupHook(void *self, const void *msg, u32 a2, u32 a3) {
+  u32 id = msg ? *(const ccf::u16 *)((const u8 *)msg + 0x18) : 0, type = msg ? *(const u32 *)((const u8 *)msg + 0x10) : 0;
+  char b[96];
+  snprintf(b, sizeof b, "CarPlayMenu: CC popup id 0x%x type %u (CheckControl)%s", id, type, msg ? "" : " no message");
+  logLine(b);
+  if (msg && type <= 1 && ccListed(id)) {
+    ccLogFiltered(id, "CheckControl");
+    return;
+  }
+  g_ccCheckOrig(self, msg, a2, a3);
+}
+bool ccEntryHook(const char *name, const ccf::Entry &e, void *hook, CcPopupFn *orig) {
+  char b[120];
+  const u32 *p = (const u32 *)e.fn;
+  bool ok = p[0] == e.w0 && p[1] == e.w1;
+  for (u32 i = 0; i < 3 && ok; i++)
+    ok = *(const u32 *)e.check[i][0] == e.check[i][1];
+  if (!ok) {
+    snprintf(b, sizeof b, "CarPlayMenu: %s: not found (other HMI build), not hooked", name);
+    logLine(b);
+    return false;
+  }
+  u32 *t = (u32 *)mmap(0, 0x1000, PROT_RWX, MAP_PRIV_ANON, -1, 0);
+  if ((long)t == -1) {
+    snprintf(b, sizeof b, "CarPlayMenu: %s: mmap failed", name);
+    logLine(b);
+    return false;
+  }
+  ccf::trampoline(t, e);
+  msync(t, 0x1000, MS_INVALIDATE_ICACHE);
+  *orig = (CcPopupFn)(void *)t;
+  Word w[2] = { { e.fn, e.w0, 0xe51ff004 }, { e.fn + 4, e.w1, (u32)hook } };
+  return patchWords(name, w, 2);
 }
 bool installCcHook() {
   if (g_ccHooked)
@@ -1218,10 +1274,13 @@ bool installCcHook() {
     logLine("CarPlayMenu: Check Control filter: only for HMI 1703-490 Build 139, not hooked");
     return false;
   }
+  g_ccHooked = true;  // each hook at most once, whatever the others do
+  ccEntryHook("check control adapter popup hook", ccf::kAdapterPopup, (void *)&ccAdapterPopupHook, &g_ccAdapterOrig);
+  ccEntryHook("check control CommonAPI popup hook", ccf::kCheckControlPopup, (void *)&ccCheckPopupHook, &g_ccCheckOrig);
   const u32 *p = (const u32 *)ccf::kAnchor;
   for (u32 i = 0; i < sizeof ccf::kAnchorWords / sizeof ccf::kAnchorWords[0]; i++)
     if (p[i] != ccf::kAnchorWords[i]) {
-      logLine("CarPlayMenu: Check Control filter: popup decision not found (other HMI build), not hooked");
+      logLine("CarPlayMenu: Check Control filter: MOST popup decision not found (other HMI build), not hooked");
       return false;
     }
   u32 *t = (u32 *)mmap(0, 0x1000, PROT_RWX, MAP_PRIV_ANON, -1, 0);
@@ -1232,8 +1291,7 @@ bool installCcHook() {
   ccf::stub(t, (u32)(void *)&ccFilter);
   msync(t, 0x1000, MS_INVALIDATE_ICACHE);
   Word w[2] = { { ccf::kHookAt, 0xe51b3028, 0xe51ff004 }, { ccf::kHookAt + 4, 0xe3530001, (u32)(void *)t } };
-  g_ccHooked = patchWords("check control filter hook", w, 2);
-  return g_ccHooked;
+  return patchWords("check control filter hook", w, 2);
 }
 
 bool touchAny() {

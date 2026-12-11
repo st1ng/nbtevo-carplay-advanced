@@ -40,6 +40,15 @@ def header_words(name):
     return [int(x, 16) for x in re.findall(r'0x([0-9a-f]+)', block)]
 
 
+def entries_of_header():
+    """{name: (fn, w0, w1, [(addr, word)] * 3)} of the ccf::Entry constants."""
+    out = {}
+    for m in re.finditer(r'const Entry (\w+) = \{([^;]*)\};', HEADER):
+        v = [int(x, 16) for x in re.findall(r'0x([0-9a-f]+)', m.group(2))]
+        out[m.group(1)] = (v[0], v[1], v[2], [(v[3 + 2 * i], v[4 + 2 * i]) for i in range(3)])
+    return out
+
+
 def ldr_pc_target(addr, w):
     """ldr<c> rX, [pc, #imm12] -> the literal's address."""
     assert (w & 0x0f7f0000) == 0x051f0000, hex(w)
@@ -115,6 +124,25 @@ class CcFilterTest(unittest.TestCase):
             off -= 0x1000000 if off & 0x800000 else 0
             self.assertEqual(addr + 8 + 4 * off, 0x154e3d4)
         self.assertIn('installCcHook();', CPM[CPM.index('void applyAtStart()'):])
+
+    def test_entry_hooks(self):
+        """The adapter's popup slot and CDevCarCheckControl::handlePopupRequest: hooked words are a push and 'add fp, sp', the
+        trampoline jumps back past them, and cpm.cpp installs both."""
+        entries = entries_of_header()
+        self.assertEqual(sorted(entries), ['kAdapterPopup', 'kCheckControlPopup'])
+        for name, (fn, w0, w1, checks) in entries.items():
+            self.assertEqual(w0 >> 16, 0xe92d, name)                   # push {..., fp, lr}
+            self.assertTrue(w0 & 0x4800 == 0x4800, name)
+            self.assertEqual(w1 & 0xffff0000, 0xe28d0000, name)        # add fp, sp, #n
+            self.assertEqual(len(checks), 3, name)
+            self.assertIn('ccf::%s' % name, CPM)
+        # the adapter's thunk (vtable 0x2e723ec slot +4) falls into the hooked entry
+        fn, _, _, checks = entries['kAdapterPopup']
+        self.assertEqual(checks[0], (fn - 8, 0xe240001c))              # sub r0, r0, #0x1c
+        self.assertEqual(checks[1], (fn - 4, 0xeaffffff))              # b fn
+        tramp = re.search(r't\[2\] = 0x([0-9a-f]+);[^\n]*\n  t\[3\] = e\.fn \+ 8;', HEADER)
+        self.assertIsNotNone(tramp)
+        self.assertEqual(int(tramp.group(1), 16), 0xe51ff004)
         self.assertIn('"ID5_1703-490-1650ZD Build 139"', CPM[CPM.index('bool installCcHook()'):])
 
 
@@ -129,6 +157,11 @@ class CcFilter1703(unittest.TestCase):
             if p_type == 1 and p_flags & 1:
                 o = p_off + 0x154e2f0 - p_vaddr
                 self.assertEqual(list(struct.unpack_from('<9I', d, o)), header_words('kAnchorWords[9]'))
+                at = lambda a: struct.unpack_from('<I', d, p_off + a - p_vaddr)[0]
+                for name, (fn, w0, w1, checks) in entries_of_header().items():
+                    self.assertEqual((at(fn), at(fn + 4)), (w0, w1), name)
+                    for a, w in checks:
+                        self.assertEqual(at(a), w, (name, hex(a)))
                 return
         self.fail('no executable segment')
 

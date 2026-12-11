@@ -42,6 +42,31 @@ inline void stub(u32 *t, u32 fn) {
   t[12] = kPopup;
 }
 
+// Entry hooks: the function's first two words (push; add fp) go to a trampoline (t[0..3]) and are replaced by
+// "ldr pc, [pc, #-4]; <hook>". The hook gets the function's own arguments and calls the trampoline to run the original.
+//
+// 1. CDevCarCCMAdapter, IDevCarCCMListener slot +4 (the popup request; vtable 0x2e723ec reaches it through the thunk 0x1539e10
+//    "sub r0, r0, #0x1c; b 0x1539e18"): (adapter, const SCCM &) with the CC-ID in the record's first halfword (copied to
+//    adapter+0x60, which the removal at slot +8 compares). The CAN, MOST and ETH drivers all open the popup through it
+//    (CDevCarCCMDriverMOST at 0x154e3b0, CDevCarCCMDriverCAN in handlePopupRemoval 0x15482cc, CDevCarCCMDriverETH 0x154ae54).
+// 2. CDevCarCheckControl::handlePopupRequest (the CommonAPI / SOME/IP KombiInterface path): (this, const CCMessage *, r2) with the
+//    type at +0x10 (2 = C: "ignored because type C") and the CC-ID at +0x18; a null message is "no message".
+struct Entry {
+  u32 fn, w0, w1;      // the hooked words
+  u32 check[3][2];     // more words compared before anything is written: { address, word }
+};
+const Entry kAdapterPopup = { 0x1539e18, 0xe92d4870, 0xe28db010,
+                              { { 0x1539e10, 0xe240001c }, { 0x1539e14, 0xeaffffff }, { 0x1539e40, 0xebfffed7 } } };
+const Entry kCheckControlPopup = { 0x152dd48, 0xe92d48f0, 0xe28db014,
+                                   { { 0x152dd88, 0xe5943010 }, { 0x152dd8c, 0xe3530002 }, { 0x152dd94, 0xe1d431b8 } } };
+const u32 kTrampN = 4;
+inline void trampoline(u32 *t, const Entry &e) {
+  t[0] = e.w0;
+  t[1] = e.w1;
+  t[2] = 0xe51ff004;  // ldr pc, [pc, #-4]
+  t[3] = e.fn + 8;
+}
+
 // The test switch cc_filter: CC-IDs separated by commas, spaces or new lines; "0x1a2" (or with a-f digits) is hex, plain digits are
 // decimal. IDs above 0xffff and anything after max IDs are dropped. Returns the number of IDs.
 inline u32 parse(const char *s, long n, u16 *ids, u32 max) {
