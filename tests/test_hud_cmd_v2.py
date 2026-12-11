@@ -119,6 +119,14 @@ class HudCmdV2(unittest.TestCase):
         self.assertTrue(all(l.startswith('82/00 c05 op 6') for l in out), out)
         self.assertTrue(any('ack paced: 4 answered, 0 timed out, 2 busy retries' in l for l in lines), lines)
 
+    def test_done_file_counts_refused_calls(self):
+        # the first call "busy" six times (five resends, then given up: refused), the second answered: done "2 7 0 <ms> 1"
+        done = Path(str(self.cmd) + '.done')
+        done.unlink(missing_ok=True)
+        self.run_with('#v2\n#pace ack 50\nc05 0013000000008301020000\nc05 0013000000008302020000\n#end\n', ('autoack 1 6', 'run'))
+        n = done.read_text().split()
+        self.assertEqual((n[0], n[1], n[2], n[4]), ('2', '7', '0', '1'), n)
+
     def test_pace_ack_times_out_without_answers(self):
         lines = self.run_with('#v2\n#pace ack 20\n204 000501\n204 000601\n#end\n', ('autoack 0 0', 'run'))
         self.assertEqual(len(self.sent(lines)), 2)

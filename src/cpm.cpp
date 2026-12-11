@@ -52,6 +52,7 @@ int mkdir(const char *, unsigned);
 void *mmap(void *, unsigned long, int, int, int, long);
 int munmap(void *, unsigned long);
 int msync(void *, unsigned long, int);
+int mprotect(void *, unsigned long, int);
 int getpid(void);
 int kill(int, int);
 int snprintf(char *, unsigned long, const char *, ...);
@@ -230,6 +231,9 @@ enum {
   OPT_ZCMD,
   OPT_CARD,
   OPT_BLACK,
+  OPT_CCF,
+  OPT_FPS,
+  OPT_EAG,
   OPT_N
 };
 Option g_options[OPT_N] = {
@@ -257,6 +261,12 @@ Option g_options[OPT_N] = {
   { "hud_video", 262, 263, "CarPlay guidance in HUD", false },
   // HUD settings: the alternate display asked for the dark appearance, always (altscreen.h as_black, after each showUI)
   { "hud_black", 266, 267, "Force HUD black", false },
+  // Tester options: the Check Control filter's three HMI hooks (installCcHook), off by default since reboots and map lag on the drive after
+  // they went in (2026-12-11, cause not known yet); read at start
+  { "cc_filter_on", 604, 605, "Check Control filter", false },
+  // Tester options: the HUD / cluster video player stamps a picture number 1-100 (hudvideo.h stamp); read when the player starts
+  { "hud_video_fps", 640, 641, "FPS counter", false },
+  { "hud_video_eager", 655, 656, "Picture when free", false },
 };
 const unsigned kActRestart = 9;
 bool g_media, g_padTilts;  // test switches media_gestures, touchpad_tilts
@@ -695,11 +705,25 @@ void detectBuild() {
 
 #define PROT_RW              0x300
 #define PROT_RWX             0x700
+#define PROT_RX              0x500
 #define MAP_PRIV_ANON        0x80002
 #define MAP_PRIV_ANON_FIXED  0x80012
 #define MS_INVALIDATE_ICACHE 0x10
 
+// In place when the page can be made writable: the words of this page are stored last to first, so a hook's entry word (the
+// first of its list: "ldr pc, [pc, #-4]") goes in after the address it jumps through. The fallback replaces the whole page with a
+// patched copy (mmap MAP_FIXED, then memcpy): for that copy the page holds zeros, and an HMI thread running code in it at that
+// moment crashes (the check-control review, 2026-12-11), so it is used only when mprotect is refused.
 bool writePage(u32 pg, const Word *w, u32 n) {
+  if (mprotect((void *)pg, 0x1000, PROT_RWX) == 0) {
+    for (u32 i = n; i-- > 0;)
+      if ((w[i].addr & ~0xfffu) == pg)
+        *(volatile u32 *)w[i].addr = w[i].neu;
+    msync((void *)pg, 0x1000, MS_INVALIDATE_ICACHE);
+    mprotect((void *)pg, 0x1000, PROT_RX);
+    return true;
+  }
+  logLine("CarPlayMenu: patch: mprotect refused, the page is swapped");
   u8 *tmp = (u8 *)mmap(0, 0x1000, PROT_RW, MAP_PRIV_ANON, -1, 0);
   if ((long)tmp == -1) {
     logLine("CarPlayMenu: patch: mmap tmp failed");
@@ -2089,7 +2113,10 @@ void applyAtStart() {
     installTouchHook();
   if (knobDirs())
     installCtlHook();
-  installCcHook();  // logs every Check Control message; cc_filter IDs get no popup
+  if (g_options[OPT_CCF].on)
+    installCcHook();  // logs every Check Control message; cc_filter IDs get no popup
+  else
+    logLine("CarPlayMenu: Check Control filter: off (Tester options), not hooked");
   if (needConn())
     connOn();  // directions and zoom: Connectivity with libcppinch.so (its next start)
   iniApply();  // width, NudgeSupport, touchpad, touchscreen (Connectivity's next start)
@@ -2216,12 +2243,21 @@ const Pick kMapDet[5] = { { 205, 206, "100", "1x" }, { 557, 558, "125", "1.25x" 
 const Pick kGuide[3] = { { 569, 570, "0", "With map" }, { 573, 574, "1", "Apple Maps mode" }, { 577, 578, "2", "Waze mode" } };
 const unsigned kRowsGuide[] = { 566 };  // the "Guidance settings >" button
 const unsigned kRowsBlack[] = { 269 };  // "Force HUD black"
-const Pick kMostTx[3] = { { 228, 229, "auto", "Automatic" }, { 232, 233, "0", "Type 0" }, { 236, 237, "1", "Type 1" } };
+// Type 4 (the packetizer batch) and Type 1 (MOST High single) are the two the MINI digital cluster takes (2026-12-11): forcing one
+const Pick kMostTx[4] = { { 228, 229, "auto", "Automatic" }, { 232, 233, "0", "Type 0" }, { 236, 237, "1", "Type 1" }, { 593, 594, "4", "Type 4" } };
+// Tester options > Wait time: clusterhud prefs/call_wait, ms a single call waits for its answer at most (none = the answer or 300 ms)
+const Pick kCallWait[5] = { { 620, 621, "ack", "Wait for answer" }, { 624, 625, "10", "10 ms" }, { 628, 629, "20", "20 ms" },
+                            { 632, 633, "50", "50 ms" }, { 636, 637, "75", "75 ms" } };
+const int kCallWaitMs[5] = { 0, 10, 20, 50, 75 };
+// Tester options > Frame rate: alt_screen's ninth number, the maxFPS the iPhone is told for the HUD map (10 = what it was until now)
+const Pick kFps[3] = { { 679, 680, "10", "10 fps" }, { 683, 684, "15", "15 fps" }, { 687, 688, "20", "20 fps" } };
+const int kFpsVal[3] = { 10, 15, 20 };
 // clusterhud prefs as checkboxes: the file with its value when ticked, none when not (read when the service starts)
-const Pick kPrefBox[3] = { { 218, 219, "near_off_carplay", "Map covers the arrow" },
+const Pick kPrefBox[4] = { { 218, 219, "near_off_carplay", "Map covers the arrow" },
                            { 241, 242, "most_mix", "All calls on MOST High" },
-                           { 245, 246, "log", "clusterhud detailed log" } };
-const char *const kPrefOn[3] = { "1", "0", "2" };
+                           { 245, 246, "log", "clusterhud detailed log" },
+                           { 663, 664, "bmp_noclear", "No clear before picture" } };
+const char *const kPrefOn[4] = { "1", "0", "2", "1" };
 const char *const kChsPrefs = "/var/opt/hmi/data/rw/clusterhud/prefs";
 // size 2: the cluster's picture-in-picture (CarPlay map in cluster), hud_video's display 1
 const int kMapW[3] = { 248, 408, 800 }, kMapH[3] = { 116, 119, 480 }, kMapX[3] = { 0, -158, 0 }, kAltH[3] = { 116, 120, 480 };
@@ -2470,7 +2506,23 @@ int mostTxLevel() {
   int v[1];
   snprintf(p, sizeof p, "%s/most_tx", kChsPrefs);
   int n = numsRead(p, v, 1);
-  return n == 1 && v[0] == 0 ? 1 : n == 1 && v[0] == 1 ? 2 : 0;
+  return n == 1 && v[0] == 0 ? 1 : n == 1 && v[0] == 1 ? 2 : n == 1 && v[0] == 4 ? 3 : 0;
+}
+int fpsLevel() {
+  int hv[10], as[10];
+  mapRead(hv, as);
+  return as[8] == 15 ? 1 : as[8] == 20 ? 2 : 0;
+}
+int callWaitLevel() {
+  char p[160];
+  int v[1];
+  snprintf(p, sizeof p, "%s/call_wait", kChsPrefs);
+  if (numsRead(p, v, 1) != 1)
+    return 0;
+  for (int k = 1; k < 5; k++)
+    if (v[0] == kCallWaitMs[k])
+      return k;
+  return 0;
 }
 bool prefBoxOn(int k) {
   char p[160], b[8] = { 0 };
@@ -2482,7 +2534,7 @@ bool prefBoxOn(int k) {
   close(fd);
   return n > 0 && b[0] == kPrefOn[k][0];
 }
-// G: 0 size, 1 colours, 2 scale, 3 detail, 4 MOST type, 5 a clusterhud pref checkbox, 6 the guidance mode
+// G: 0 size, 1 colours, 2 scale, 3 detail, 4 MOST type, 5 a clusterhud pref checkbox, 6 the guidance mode, 7 wait time
 bool pickSet(int G, int k) {
   const char *group = "?", *label = "?";
   if (G <= 3) {
@@ -2509,9 +2561,22 @@ bool pickSet(int G, int k) {
       urlFor(2);
     pickTick(kGuide, 3, k);
     group = "Guidance settings", label = kGuide[k].label;
+  } else if (G == 8) {
+    char ap[128];
+    int hv[10], as[10];
+    mapRead(hv, as);
+    as[8] = kFpsVal[k];
+    mapFile("alt_screen", kHudVideoAlt, ap, sizeof ap);
+    numsWrite(ap, as, 9 + (as[9] != 0));
+    pickTick(kFps, 3, k);
+    group = "Frame rate", label = kFps[k].label;
+  } else if (G == 7) {
+    prefWrite("call_wait", k ? kCallWait[k].word : 0);
+    pickTick(kCallWait, 5, k);
+    group = "Wait time", label = kCallWait[k].label;
   } else if (G == 4) {
     prefWrite("most_tx", k ? kMostTx[k].word : 0);
-    pickTick(kMostTx, 3, k);
+    pickTick(kMostTx, 4, k);
     group = "MOST type", label = kMostTx[k].label;
   } else {
     bool on = !prefBoxOn(k);
@@ -2804,6 +2869,15 @@ bool onCard(void *, const bmw::Parcel &) {
 bool onBlack(void *, const bmw::Parcel &) {
   return toggle(OPT_BLACK);
 }
+bool onCcf(void *, const bmw::Parcel &) {
+  return toggle(OPT_CCF);
+}
+bool onFps(void *, const bmw::Parcel &) {
+  return toggle(OPT_FPS);
+}
+bool onEag(void *, const bmw::Parcel &) {
+  return toggle(OPT_EAG);
+}
 bool onZoomRev(void *, const bmw::Parcel &) {
   return toggle(OPT_ZREV);
 }
@@ -2850,7 +2924,19 @@ bool onRestart(void *, const bmw::Parcel &) {
 // value 3): CarPlay opens as a popup over whatever page has the focus, and if that was this menu, leaving the
 // reversing camera showed the menu instead of CarPlay (issue #51: the camera closes CarPlay and the HMI goes back to the page under it).
 const unsigned kActRestartCarPlay = 144;
+const unsigned kActSizeProbe = 597;  // Tester options > Size probe (hud.h sizeProbe)
+const unsigned kActSampleVideo = 648;  // Tester options > Sample video (hud.h sampleVideo)
 const unsigned kEvtToHome = 152;
+bool onSizeProbe(void *, const bmw::Parcel &) {
+  logLine("CarPlayMenu: Size probe");
+  hud::sizeProbe();  // its own thread
+  return true;
+}
+bool onSampleVideo(void *, const bmw::Parcel &) {
+  logLine("CarPlayMenu: Sample video");
+  hud::sampleVideo();  // its own thread
+  return true;
+}
 bool onRestartCarPlay(void *, const bmw::Parcel &) {
   logLine("CarPlayMenu: Restart CarPlay");
   if (__atomic_exchange_n(&cpr::g_busy, 1, __ATOMIC_ACQ_REL)) {
@@ -2879,7 +2965,7 @@ void *g_vtbl[2 + kVtblSlots];
 
 bool appOnInit(bmw::PluginApp *self) {
   typedef bool (*Stub)(void *, const bmw::Parcel &);
-  static const Stub stubs[OPT_N] = { onFullscreen, onKnob, onPad, onTap, onTwo, onZoom, onHud, onFill, onBlink, onHudDbg, onHudVideo, onZoomRev, onClMap, onZoomCmd, onCard, onBlack };
+  static const Stub stubs[OPT_N] = { onFullscreen, onKnob, onPad, onTap, onTwo, onZoom, onHud, onFill, onBlink, onHudDbg, onHudVideo, onZoomRev, onClMap, onZoomCmd, onCard, onBlack, onCcf, onFps, onEag };
   static const Stub sens[3] = { onSensLow, onSensMid, onSensHigh };
   for (int i = 0; i < OPT_N; i++) {
     bmw::ActionDelegate d;
@@ -2913,6 +2999,18 @@ bool appOnInit(bmw::PluginApp *self) {
     d.stub = onRestartCarPlay;
     self->addHandler(kActRestartCarPlay, d);
   }
+  {
+    bmw::ActionDelegate d;
+    d.object = self;
+    d.stub = onSizeProbe;
+    self->addHandler(kActSizeProbe, d);
+  }
+  {
+    bmw::ActionDelegate d;
+    d.object = self;
+    d.stub = onSampleVideo;
+    self->addHandler(kActSampleVideo, d);
+  }
   {  // "Use map or turn card" (both menus)
     bmw::ActionDelegate d;
     d.object = self;
@@ -2931,16 +3029,20 @@ bool appOnInit(bmw::PluginApp *self) {
     static const PStub col[3] = { onPick<1, 0>, onPick<1, 1>, onPick<1, 2> };
     static const PStub dpi[3] = { onPick<2, 0>, onPick<2, 1>, onPick<2, 2> };
     static const PStub det[5] = { onPick<3, 0>, onPick<3, 1>, onPick<3, 2>, onPick<3, 3>, onPick<3, 4> };
-    static const PStub tx[3] = { onPick<4, 0>, onPick<4, 1>, onPick<4, 2> };
-    static const PStub box[3] = { onPick<5, 0>, onPick<5, 1>, onPick<5, 2> };
+    static const PStub tx[4] = { onPick<4, 0>, onPick<4, 1>, onPick<4, 2>, onPick<4, 3> };
+    static const PStub box[4] = { onPick<5, 0>, onPick<5, 1>, onPick<5, 2>, onPick<5, 3> };
     static const PStub guide[3] = { onPick<6, 0>, onPick<6, 1>, onPick<6, 2> };
+    static const PStub wait[5] = { onPick<7, 0>, onPick<7, 1>, onPick<7, 2>, onPick<7, 3>, onPick<7, 4> };
     pickRegister(self, kMapSize, 2, size);
     pickRegister(self, kMapCol, 3, col);
     pickRegister(self, kMapDpi, 3, dpi);
     pickRegister(self, kMapDet, 5, det);
-    pickRegister(self, kMostTx, 3, tx);
-    pickRegister(self, kPrefBox, 3, box);
+    pickRegister(self, kMostTx, 4, tx);
+    pickRegister(self, kPrefBox, 4, box);
     pickRegister(self, kGuide, 3, guide);
+    pickRegister(self, kCallWait, 5, wait);
+    static const PStub fps[3] = { onPick<8, 0>, onPick<8, 1>, onPick<8, 2> };
+    pickRegister(self, kFps, 3, fps);
   }
   bool ok = self->onInit();  // non-virtual call = the base implementation
   for (int i = 0; i < OPT_N; i++)
@@ -2957,8 +3059,10 @@ bool appOnInit(bmw::PluginApp *self) {
   {
     mapTicks();
     arrowGate(g_options[OPT_HUD].on);
-    pickTick(kMostTx, 3, mostTxLevel());
-    for (int k = 0; k < 3; k++)
+    pickTick(kMostTx, 4, mostTxLevel());
+    pickTick(kCallWait, 5, callWaitLevel());
+    pickTick(kFps, 3, fpsLevel());
+    for (int k = 0; k < 4; k++)
       self->updateModel(kPrefBox[k].model, prefBoxOn(k));
   }
   rowsForCar();

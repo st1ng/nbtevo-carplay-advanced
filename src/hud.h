@@ -41,6 +41,7 @@ struct hud_timespec {
 int clock_gettime(int, struct hud_timespec *);
 }
 #include "hudhandles.h"
+#include "c05code.h"
 
 // the switch files (the tests point this at a folder of their own)
 #ifndef HUD_SWITCHES
@@ -223,6 +224,7 @@ template <u32 kCap> struct BufT {
 typedef BufT<512> Buf;
 // a long call (the test channel's C05 of up to 2012 bytes, one MOST High block with tx 1): the message header and the call
 typedef BufT<2112> BigBuf;
+typedef BufT<65600> HugeBuf;  // the size probe's one C05 call of up to 64 kB (hud.h sizeProbe)
 const u32 kShortCall = 440;  // longer calls are built in send()'s one static BigBuf, not on the worker's stack
 
 template <u32 kCap> bool request(u32 id, const BufT<kCap> &p) {  // only with the client connected; serialised by g_lock
@@ -1018,9 +1020,16 @@ bool send(u16 dst, u8 fb, u8 inst, u16 fkt, u8 op, const u8 *d, u32 n, u32 tx = 
     Buf p;
     return sendIn(p, dst, fb, inst, fkt, op, d, n, tx, ownHud);
   }
-  static BigBuf big;  // long calls come only from the test channel's one thread (runCmds)
-  big.n = 0;
-  return sendIn(big, dst, fb, inst, fkt, op, d, n, tx, ownHud);
+  if (n + 64 <= sizeof(BigBuf().b)) {
+    static BigBuf big;  // long calls come only from the test channel's one thread (runCmds)
+    big.n = 0;
+    return sendIn(big, dst, fb, inst, fkt, op, d, n, tx, ownHud);
+  }
+  if (n + 64 > sizeof(HugeBuf().b))
+    return false;
+  static HugeBuf huge;  // calls past one MOST High block: only the size probe's thread sends them
+  huge.n = 0;
+  return sendIn(huge, dst, fb, inst, fkt, op, d, n, tx, ownHud);
 }
 template <class B>
 bool sendIn(B &p, u16 dst, u8 fb, u8 inst, u16 fkt, u8 op, const u8 *d, u32 n, u32 tx, bool ownHud) {
@@ -1967,7 +1976,7 @@ void runCmds() {
   u32 pt = nowMs();
   g_probeMs = pt ? pt : 1;
   u32 ran = 0, tx = g_drawTx;
-  u32 gapMs = 20, ackMs = 0, answered = 0, timeouts = 0, retries = 0;  // "#pace"
+  u32 gapMs = 20, ackMs = 0, answered = 0, timeouts = 0, retries = 0, refused = 0;  // "#pace"; refused: answered with an error
   u8 inst = 0;                                                         // "@2": the following calls go to 82/02
   static u8 d[kCmdData];
   for (char *l = b; *l;) {
@@ -2043,6 +2052,8 @@ void runCmds() {
               usleep(10000);
               continue;
             }
+            if (g_tcAckOp == 0xF || g_tcAckOp == 9)
+              refused++;
             break;
           }
         ran++;
@@ -2060,11 +2071,12 @@ void runCmds() {
       g_log(m);
   } else
     logf1("CarPlayMenu: HUD: test channel ran %u calls", ran);
-  // done: "<calls> <answered> <timed out> <ms>" for a writer that sends the next batch only after this one (the HUD video player)
+  // done: "<calls> <answered> <timed out> <ms> <refused>" for a writer that sends the next batch only after this one (the HUD video
+  // player, the size probe)
   int df = open(HUD_CMD_FILE ".done", 0x301 /* O_WRONLY|O_CREAT|O_TRUNC */, 0666);
   if (df >= 0) {
     char m[64];
-    int k = snprintf(m, sizeof m, "%u %u %u %u\n", ran, answered, timeouts, nowMs() - pt);
+    int k = snprintf(m, sizeof m, "%u %u %u %u %u\n", ran, answered, timeouts, nowMs() - pt, refused);
     if (k > 0)
       write(df, m, (u32)k);
     close(df);
@@ -2812,6 +2824,265 @@ void start() {
   int t;
   if (pthread_create(&t, 0, worker, 0) != 0 && g_log)
     g_log("CarPlayMenu: HUD: worker thread failed");
+}
+// ---- Tester options > Size probe (2026-12-11) -------------------------------------------------------------------------------
+// How big one MOST type 1 packet may be: a 356 x 144 picture (the MINI digital cluster's largest) whose C05 data grows from 2 kB (the picture's least) to
+// 63 kB (a MOST message carries at most 64 kB), each sent as ONE C05 call (segment 1 of 1) with transmission type 1, cleared before and shown after on the junction view
+// 0x13 of frame 3 (as the HUD video player). The picture: a checkerboard of 128-pixel squares (with the label about 2 kB coded), its first pixels one-pixel checks (2 bytes a
+// pixel coded) until the target size is reached, and the target ("1.5 KB", "16 KB") written in the top left corner, so a picture that shows
+// says which size got through. One log line a step:
+//   "CarPlayMenu: HUD: size probe <n>/<all>: <kB> KB, <bytes> bytes in one type 1 call: answered (ResultAck) | refused (error <code>)
+//    | no answer"
+// 5 s between steps. Sent straight from this thread (send(): calls past 2 kB in its own 64 kB buffer), not through the test channel.
+const u16 kProbeKb10[] = { 20, 25, 30, 35, 40, 60, 80, 120, 160, 240, 320, 480, 630 };  // tenths of a kB: across the one-block mark (2012 bytes) and up
+const u32 kProbeSteps = sizeof kProbeKb10 / sizeof kProbeKb10[0], kProbeW = 356, kProbeH = 144;
+volatile int g_probeBusy;
+// 3 x 5 digits, K, B and the decimal point (rows top to bottom, 3 bits each, high bit left)
+const u8 kProbeFont[13][5] = { { 7, 5, 5, 5, 7 }, { 2, 6, 2, 2, 7 }, { 7, 1, 7, 4, 7 }, { 7, 1, 7, 1, 7 }, { 5, 5, 7, 1, 1 },
+                               { 7, 4, 7, 1, 7 }, { 7, 4, 7, 5, 7 }, { 7, 1, 1, 1, 1 }, { 7, 5, 7, 5, 7 }, { 7, 5, 7, 1, 7 },
+                               { 5, 5, 6, 5, 5 }, { 6, 5, 6, 5, 6 }, { 0, 0, 0, 0, 2 } };
+void probePicture(u16 *px, u32 fine, u32 kb10) {
+  const u16 kWhite = 0xFFFF, kBlack = 0x8000, kRed = 0xFC00, kGreen = 0x83E0, kBlue = 0x801F;
+  for (u32 j = 0; j < kProbeH; j++)
+    for (u32 i = 0; i < kProbeW; i++)
+      px[j * kProbeW + i] = j * kProbeW + i < fine ? ((i + j) & 1 ? kWhite : kBlue) : ((i >> 7) + (j >> 7)) & 1 ? kRed : kGreen;
+  u8 g[8];  // the label: kB with one decimal when there is one ("1.5KB", "16KB"), then K, B
+  u32 nG = 0, whole = kb10 / 10, tenth = kb10 % 10;  // constant divisor: no library call
+  if (whole >= 10)
+    g[nG++] = (u8)(whole / 10);
+  g[nG++] = (u8)(whole % 10);
+  if (tenth)
+    g[nG++] = 12, g[nG++] = (u8)tenth;
+  g[nG++] = 10, g[nG++] = 11;
+  const u32 sc = 4, x0 = 6, y0 = 6, bw = nG * 4 * sc + sc, bh = 7 * sc;  // black box, white glyphs of 3 x 5 cells of sc pixels
+  for (u32 j = 0; j < bh; j++)
+    for (u32 i = 0; i < bw; i++)
+      px[(y0 + j) * kProbeW + x0 + i] = kBlack;
+  for (u32 c = 0; c < nG; c++)
+    for (u32 r = 0; r < 5; r++)
+      for (u32 b = 0; b < 3; b++)
+        if (kProbeFont[g[c]][r] >> (2 - b) & 1)
+          for (u32 j = 0; j < sc; j++)
+            for (u32 i = 0; i < sc; i++)
+              px[(y0 + sc + r * sc + j) * kProbeW + x0 + sc + c * 4 * sc + b * sc + i] = kWhite;
+}
+// the answer to our last call of fkt: 0 none within ms, else its OpType (and *code the error)
+u32 probeAnswer(u32 seq, u16 fkt, u32 ms, u32 *code) {
+  for (u32 t0 = nowMs(), w = 0; w < ms && nowMs() - t0 < ms; w++) {
+    if (__atomic_load_n(&g_tcAckSeq, __ATOMIC_ACQUIRE) != seq && g_tcAckFkt == fkt) {
+      *code = g_tcAckCode;
+      return g_tcAckOp;
+    }
+    usleep(1000);
+  }
+  return 0;
+}
+void probeCall(u16 fkt, const u8 *d, u32 n) {  // a small call (clear, show) on type 0, its answer awaited (up to 300 ms)
+  u32 code = 0, seq = __atomic_load_n(&g_tcAckSeq, __ATOMIC_ACQUIRE);
+  if (send(g_host, kFBlock, g_inst, fkt, kOpStartResultAck, d, n, 0))
+    probeAnswer(seq, fkt, 300, &code);
+}
+void *probeThread(void *) {
+  static u16 *px;
+  static u8 *call;
+  const u32 kCall = 65536;
+  if (!px)
+    px = (u16 *)calloc(kProbeW * kProbeH, 2), call = (u8 *)calloc(kCall, 1);
+  if (!px || !call) {
+    if (g_log)
+      g_log("CarPlayMenu: HUD: size probe: no memory");
+    g_probeBusy = 0;
+    return 0;
+  }
+  for (u32 w = 0; w < 100 && (!g_registered || !g_host); w++)  // the MOST client just started: up to 10 s for the terminal
+    usleep(100000);
+  if (!g_registered || !g_host) {
+    if (g_log)
+      g_log("CarPlayMenu: HUD: size probe: no HUDTerminal in the MOST registry, nothing sent");
+    g_probeBusy = 0;
+    return 0;
+  }
+  logf1("CarPlayMenu: HUD: size probe: %u pictures, each one MOST type 1 call, to %04x", kProbeSteps, g_host);
+  for (u32 s = 0; s < kProbeSteps; s++) {
+    u32 want = kProbeKb10[s] * 1024u / 10 - 10, lo = 0, hi = kProbeW * kProbeH, n = 0;  // 10: the C05 header in the same call
+    while (lo < hi) {  // the fewest fine pixels (from the top left, row by row) that make the picture at least the target
+      u32 mid = (lo + hi) >> 1;
+      probePicture(px, mid, kProbeKb10[s]);
+      u32 k = c05::rle16(kProbeW, kProbeH, px, call + 10, kCall - 10);
+      if (k && k >= want)
+        hi = mid;
+      else
+        lo = mid + 1;
+    }
+    probePicture(px, lo, kProbeKb10[s]);
+    n = c05::rle16(kProbeW, kProbeH, px, call + 10, kCall - 10);
+    char m[240];
+    if (!n) {
+      snprintf(m, sizeof m, "CarPlayMenu: HUD: size probe %u/%u: %u.%u KB: not coded", s + 1, kProbeSteps, kProbeKb10[s] / 10,
+               kProbeKb10[s] % 10);
+      if (g_log)
+        g_log(m);
+      continue;
+    }
+    const u8 head[10] = { 0x00, 0x13, 0, 0, 0, 0, 0x83, 1, 1, 0 };
+    memcpy(call, head, 10);
+    const u8 clr[2] = { 0x00, 0x13 };
+    probeCall(0x220, clr, 2);
+    g_probeMs = nowMs() | 1;  // the answers into the HUD debug log
+    u32 code = 0, seq = __atomic_load_n(&g_tcAckSeq, __ATOMIC_ACQUIRE);
+    bool sent = send(g_host, kFBlock, g_inst, 0xC05, kOpStartResultAck, call, n + 10, 1);
+    u32 op = sent ? probeAnswer(seq, 0xC05, 3000, &code) : 0;
+    static const u8 kShow[4][4] = { { 0x00, 0x01, 0x00 }, { 0x00, 0x10, 0x01 }, { 0x00, 0x13, 0x01 }, { 0x00, 0x14, 0x00, 0x13 } };
+    for (u32 c = 0; c < 4; c++)
+      probeCall(c < 3 ? 0x204 : 0x20E, kShow[c], c < 3 ? 3 : 4);
+    char a[40];
+    if (!sent)
+      snprintf(a, sizeof a, "not sent (the MOST service refused it)");
+    else if (op == kOpResultAck)
+      snprintf(a, sizeof a, "answered (ResultAck)");
+    else if (op == 0xF || op == 9)
+      snprintf(a, sizeof a, "refused (error %02x)", code);
+    else if (op)
+      snprintf(a, sizeof a, "answered (op %x)", op);
+    else
+      snprintf(a, sizeof a, "no answer in 3 s");
+    snprintf(m, sizeof m, "CarPlayMenu: HUD: size probe %u/%u: %u.%u KB, %u bytes in one type 1 call: %s", s + 1, kProbeSteps,
+             kProbeKb10[s] / 10, kProbeKb10[s] % 10, n + 10, a);
+    if (g_log)
+      g_log(m);
+    usleep(5000000);
+  }
+  if (g_log)
+    g_log("CarPlayMenu: HUD: size probe: done");
+  g_probeBusy = 0;
+  return 0;
+}
+// Tester options > Size probe: the plugin's MOST client started if the HUD drawing was off (it then only clears), the probe on a thread
+void sizeProbe() {
+  if (__atomic_exchange_n(&g_probeBusy, 1, __ATOMIC_ACQ_REL)) {
+    if (g_log)
+      g_log("CarPlayMenu: HUD: size probe: already running");
+    return;
+  }
+  start();
+  int t;
+  if (pthread_create(&t, 0, probeThread, 0) != 0) {
+    g_probeBusy = 0;
+    if (g_log)
+      g_log("CarPlayMenu: HUD: size probe: thread failed");
+  }
+}
+// Tester options > Sample video: 20 s of a moving test picture (scrolling colour bars, a white square going round, the picture number
+// 1-100 top left) as one C05 type 1 call a picture on the junction view, the next after the answer (no clear between: a C05 replaces
+// the slot's picture, checked in HMIEmu on 6WA, 6WB and MINI digital 2026-12-11); the pictures a second, refusals and missing
+// answers go to the log every 5 s and at the end (counts and ms: pictures a second = answered * 1000 / ms)
+void videoPicture(u16 *px, u32 f) {
+  static const u16 kBars[8] = { 0xFFFF, 0xFFE0, 0x83FF, 0x83E0, 0xFC1F, 0xFC00, 0x801F, 0x8000 };  // ARGB1555: white yellow cyan green ...
+  const u32 sq = 32, path = 2 * (kProbeW - sq) + 2 * (kProbeH - sq), p = (f * 6) % path;
+  u32 qx, qy;  // the square runs round the edge
+  if (p < kProbeW - sq)
+    qx = p, qy = 0;
+  else if (p < kProbeW - sq + kProbeH - sq)
+    qx = kProbeW - sq, qy = p - (kProbeW - sq);
+  else if (p < 2 * (kProbeW - sq) + kProbeH - sq)
+    qx = kProbeW - sq - (p - (kProbeW - sq + kProbeH - sq)), qy = kProbeH - sq;
+  else
+    qx = 0, qy = kProbeH - sq - (p - (2 * (kProbeW - sq) + kProbeH - sq));
+  for (u32 j = 0; j < kProbeH; j++)
+    for (u32 i = 0; i < kProbeW; i++)
+      px[j * kProbeW + i] = i - qx < sq && j - qy < sq ? 0xFFFF : kBars[((i + f * 4) / 45) & 7];
+  u32 n = f % 100 + 1, d[3], nd = 0;
+  if (n >= 100)
+    d[nd++] = 1, d[nd++] = 0, d[nd++] = 0;
+  else if (n >= 10)
+    d[nd++] = n / 10, d[nd++] = n % 10;
+  else
+    d[nd++] = n;
+  const u32 sc = 4, x0 = 40, y0 = 40, bw = nd * 4 * sc + sc, bh = 7 * sc;
+  for (u32 j = 0; j < bh; j++)
+    for (u32 i = 0; i < bw; i++)
+      px[(y0 + j) * kProbeW + x0 + i] = 0x8000;
+  for (u32 c = 0; c < nd; c++)
+    for (u32 r = 0; r < 5; r++)
+      for (u32 b = 0; b < 3; b++)
+        if (kProbeFont[d[c]][r] >> (2 - b) & 1)
+          for (u32 j = 0; j < sc; j++)
+            for (u32 i = 0; i < sc; i++)
+              px[(y0 + sc + r * sc + j) * kProbeW + x0 + sc + c * 4 * sc + b * sc + i] = 0xFFFF;
+}
+void *videoThread(void *) {
+  static u16 *px;
+  static u8 *call;
+  const u32 kCall = 65536;
+  if (!px)
+    px = (u16 *)calloc(kProbeW * kProbeH, 2), call = (u8 *)calloc(kCall, 1);
+  for (u32 w = 0; px && call && w < 100 && (!g_registered || !g_host); w++)
+    usleep(100000);
+  if (!px || !call || !g_registered || !g_host) {
+    if (g_log)
+      g_log(!px || !call ? "CarPlayMenu: HUD: sample video: no memory" : "CarPlayMenu: HUD: sample video: no HUDTerminal in the MOST registry, nothing sent");
+    g_probeBusy = 0;
+    return 0;
+  }
+  logf1("CarPlayMenu: HUD: sample video: 20 s, one MOST type 1 call a picture, to %04x", g_host);
+  const u8 head[10] = { 0x00, 0x13, 0, 0, 0, 0, 0x83, 1, 1, 0 };
+  u32 t0 = nowMs(), last = t0, f = 0, ok = 0, okLast = 0, bad = 0, none = 0, bytes = 0;
+  while (nowMs() - t0 < 20000) {
+    videoPicture(px, f);
+    u32 n = c05::rle16(kProbeW, kProbeH, px, call + 10, kCall - 10);
+    if (!n)
+      break;
+    memcpy(call, head, 10);
+    u32 code = 0, seq = __atomic_load_n(&g_tcAckSeq, __ATOMIC_ACQUIRE);
+    bool sent = send(g_host, kFBlock, g_inst, 0xC05, kOpStartResultAck, call, n + 10, 1);
+    u32 op = sent ? probeAnswer(seq, 0xC05, 1000, &code) : 0;
+    if (op == kOpResultAck)
+      ok++;
+    else if (op)
+      bad++;
+    else
+      none++;
+    bytes += n + 10;
+    if (!f) {
+      static const u8 kShow[4][4] = { { 0x00, 0x01, 0x00 }, { 0x00, 0x10, 0x01 }, { 0x00, 0x13, 0x01 }, { 0x00, 0x14, 0x00, 0x13 } };
+      for (u32 c = 0; c < 4; c++)
+        probeCall(c < 3 ? 0x204 : 0x20E, kShow[c], c < 3 ? 3 : 4);
+    }
+    f++;
+    u32 now = nowMs();
+    if (now - last >= 5000) {
+      char m[200];
+      snprintf(m, sizeof m, "CarPlayMenu: HUD: sample video: %u pictures answered in the last %u ms, %u pictures and %u bytes so far", ok - okLast,
+               now - last, f, bytes);  // no division: the plugin has no __aeabi_uidiv
+      if (g_log)
+        g_log(m);
+      last = now, okLast = ok;
+    }
+    if (!sent)
+      usleep(100000);
+  }
+  char m[240];
+  u32 ms = nowMs() - t0;
+  snprintf(m, sizeof m, "CarPlayMenu: HUD: sample video: done, %u pictures in %u ms, %u bytes: %u answered, %u refused, %u not answered in 1 s",
+           f, ms, bytes, ok, bad, none);
+  if (g_log)
+    g_log(m);
+  g_probeBusy = 0;
+  return 0;
+}
+void sampleVideo() {
+  if (__atomic_exchange_n(&g_probeBusy, 1, __ATOMIC_ACQ_REL)) {
+    if (g_log)
+      g_log("CarPlayMenu: HUD: sample video: a size probe or sample video is already running");
+    return;
+  }
+  start();
+  int t;
+  if (pthread_create(&t, 0, videoThread, 0) != 0) {
+    g_probeBusy = 0;
+    if (g_log)
+      g_log("CarPlayMenu: HUD: sample video: thread failed");
+  }
 }
 // Switches the drawing on/off; off only makes the thread clear the HUD.
 void enable(bool on) {

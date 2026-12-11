@@ -26,6 +26,7 @@
 #pragma once
 #include "pipdecoder.h"
 #include "h264sw.h"
+#include "c05code.h"
 
 namespace pip {
 
@@ -266,57 +267,9 @@ inline void hvToBgra(const u16 *px, u32 n, u8 *bgra) {
   }
 }
 
-// ---- the F54 C05 picture data, as tools/hud_c05.py rle16: [w][h] + the 4-byte reversed run-length stream --------------------
-// rows of 16-bit pixels with neighbouring pairs swapped; a run of 2..128 equal: 0x80 | (n - 1), the pixel; else n - 1 and n pixels
+// ---- the F54 C05 picture data (c05code.h, shared with the size probe) -------------------------------------------------------
 inline u32 hvRle16(u32 w, u32 h, const u16 *px, u8 *out, u32 cap) {
-  if (w % 4 || w > kHvMaxW || h > kHvMaxH || cap < 8)
-    return 0;
-  u16 row[kHvMaxW];
-  u32 n = 4;
-  out[0] = (u8)(w >> 8), out[1] = (u8)w, out[2] = (u8)(h >> 8), out[3] = (u8)h;
-  for (u32 j = 0; j < h; j++) {
-    for (u32 i = 0; i < w; i++)
-      row[i] = px[j * w + (i ^ 1)];
-    u32 i = 0;
-    while (i < w) {
-      u32 k = 1;
-      while (i + k < w && row[i + k] == row[i] && k < 128)
-        k++;
-      if (k >= 2) {
-        if (n + 3 > cap)
-          return 0;
-        out[n++] = (u8)(0x80 | (k - 1));
-        out[n++] = (u8)(row[i] >> 8);
-        out[n++] = (u8)row[i];
-        i += k;
-        continue;
-      }
-      k = 1;
-      while (i + k < w && k < 128 && (i + k + 1 >= w || row[i + k] != row[i + k + 1]))
-        k++;
-      if (n + 1 + 2 * k > cap)
-        return 0;
-      out[n++] = (u8)(k - 1);
-      for (u32 q = 0; q < k; q++) {
-        out[n++] = (u8)(row[i + q] >> 8);
-        out[n++] = (u8)row[i + q];
-      }
-      i += k;
-    }
-  }
-  while ((n - 4) % 4) {  // pad the stream to whole words, then reverse each word
-    if (n >= cap)
-      return 0;
-    out[n++] = 0;
-  }
-  for (u32 p = 4; p < n; p += 4) {
-    u8 a = out[p], b = out[p + 1];
-    out[p] = out[p + 3];
-    out[p + 1] = out[p + 2];
-    out[p + 2] = b;
-    out[p + 3] = a;
-  }
-  return n;
+  return c05::rle16(w, h, px, out, cap);  // kHvMaxW x kHvMaxH = c05::kMaxW x kMaxH
 }
 
 // ---- the test channel batch for one picture -----------------------------------------------------------------------------------
@@ -433,6 +386,9 @@ struct HvConfig {
   int x, y, term;  // term: the HUDTerminal (12th number, 0 or 2); -1 the plugin's (hud_inst)
   u32 blackMax, blackTol;  // test switch hud_video_black "[max] [tol]": pixels no brighter than max and no more coloured than tol -> black
   bool bar;               // "Guidance settings > Waze mode": only the top turn bar is kept, the map under it is cleared
+  bool fps;                // Tester options > FPS counter (hud_video_fps): a picture number 1-100 in the top left corner
+  bool eager;              // Tester options > Picture when free (hud_video_eager): no 50 ms gate; the newest picture goes as soon as
+                           // clusterhud has taken the last one (tried every loop turn, at most 20 ms; a busy picture is not converted again)
   bool bench;              // test switch hud_video_bench: send the last picture again whenever clusterhud is free (pictures a second)
   bool
       hw;  // the test switch hud_video_hw (not in hud_video's numbers): decode with the hardware (pipdecoder.h) instead of OpenH264
@@ -442,6 +398,8 @@ struct HvConfig {
     blackMax = blackTol = 0;
     bar = false;
     bench = false;
+    eager = false;
+    fps = false;
   }
   // "[w] [h] [colours] [x] [y] [seg] [tx] [sender] [keep %] [display] [handle] [terminal]" (numbers decimal or 0x..)
   void parse(const char *s) {
@@ -519,7 +477,7 @@ struct HudVideo {
   u32 mapW, mapH, errors;
   Sock feed;
   int feedFd;
-  bool decOpen, busy, fresh, everShown;
+  bool decOpen, busy, fresh, everShown, prepared;
   u32 drawn, dropped, taken;
   unsigned long long sentAt, startedAt, triedAt, lastPicAt = 0, keyAskedAt = 0;
   unsigned long long benchAt = 0;  // hud_video_bench: the start of the current 10 s
@@ -554,7 +512,7 @@ struct HudVideo {
     hwOpen = false;
     yw = yh = yuvCap = mapW = mapH = errors = 0;
     feedFd = -1;
-    decOpen = busy = fresh = everShown = false;
+    decOpen = busy = fresh = everShown = prepared = false;
     drawn = dropped = taken = 0;
     sentAt = startedAt = triedAt = 0;
     refused = 0;
@@ -774,6 +732,30 @@ struct HudVideo {
   void keys() {
     blackKey();
     barCrop();
+    if (cfg.fps)
+      stamp(drawn % 100 + 1);
+  }
+  // FPS counter: n (1-100) in white 3x5 digits at twice the size on an opaque black box, top left; the number goes up by one with
+  // every picture the cluster takes, so a gap or a still number shows dropped or repeated pictures
+  void stamp(u32 n) {
+    static const unsigned short kDigit[10] = { 0x7b6f, 0x2c97, 0x73e7, 0x73cf, 0x5bc9, 0x79cf, 0x79ef, 0x7249, 0x7bef, 0x7bcf };
+    char d[3];
+    int k = 0;
+    if (n >= 100)
+      d[k++] = 1, d[k++] = 0, d[k++] = 0;
+    else if (n >= 10)
+      d[k++] = (char)(n / 10), d[k++] = (char)(n % 10);
+    else
+      d[k++] = (char)n;
+    const int s = 2, bw = 2 + k * 4 * s, bh = 2 + 5 * s + 2;
+    for (int y = 0; y < bh && y < (int)cfg.h; y++)
+      for (int x = 0; x < bw && x < (int)cfg.w; x++) {
+        int i = x - 2, j = y - 2, c = i / (4 * s), cx = (i % (4 * s)) / s, cy = j / s;
+        bool on = i >= 0 && j >= 0 && c < k && cx < 3 && cy < 5 && (kDigit[(int)d[c]] >> (14 - (cy * 3 + cx)) & 1);
+        unsigned char *p = pic + (y * cfg.w + x) * 4;
+        p[0] = p[1] = p[2] = on ? 255 : 0;
+        p[3] = 255;
+      }
   }
   // the newest picture -> one batch; false if it could not be coded (too big even in fewer colours)
   bool send() {
@@ -920,6 +902,7 @@ struct HudVideo {
       if (fresh)
         dropped++;  // the one before was never drawn: the plugin is still busy
       fresh = true;
+      prepared = false;  // a new picture: converted again before it goes
       if (!taken++)
         logNum("hud video: first picture decoded on the unit, ", yw, " x ", yh, "");
     }
@@ -933,16 +916,19 @@ struct HudVideo {
           logNum("hud video: bench: ", (u32)(drawn - benchDrawn), " pictures in 10 s", 0, "");
         benchAt = now, benchDrawn = drawn;
       }
-      if (fresh && now - triedAt >= (cfg.bench ? 1000ull : 50000ull)) {
+      if (fresh && (cfg.eager || now - triedAt >= (cfg.bench ? 1000ull : 50000ull))) {
         triedAt = now;
-        toBgra();
-        keys();
-        if (io.dump && (drawn == 0 || (hwOn ? (drawn & 3u) == 0 : drawn % 100 == 0)))
-          io.dump(pic, cfg.w * cfg.h * 4);
-        if (cfg.keep && cfg.colours) {  // the kept palette here; the service's own cut then keeps these colours
-          q->runKeep(pic, cfg.w, cfg.h, cfg.colours, px, cfg.keep);
-          hvToBgra(px, cfg.w * cfg.h, pic);
-          keys();  // the palette's copy is opaque again
+        if (!cfg.eager || !prepared) {  // hud_video_eager: a picture the service was busy for is sent as already converted
+          toBgra();
+          keys();
+          if (io.dump && (drawn == 0 || (hwOn ? (drawn & 3u) == 0 : drawn % 100 == 0)))
+            io.dump(pic, cfg.w * cfg.h * 4);
+          if (cfg.keep && cfg.colours) {  // the kept palette here; the service's own cut then keeps these colours
+            q->runKeep(pic, cfg.w, cfg.h, cfg.colours, px, cfg.keep);
+            hvToBgra(px, cfg.w * cfg.h, pic);
+            keys();  // the palette's copy is opaque again
+          }
+          prepared = true;
         }
         int k = io.picture(pic, cfg.w, cfg.h, cfg.x, cfg.y);
         if (k > 0) {

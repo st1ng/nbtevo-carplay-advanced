@@ -656,6 +656,19 @@ D. Private `nextGenHostedContent:` family (iOS 18.3+, strings from public IPSW d
 Afterwards: back to `maps:/car/instrumentcluster/map` (or the best one found: it becomes `AS_MAP_URL` if it is better for the HUD,
 e.g. a map without card if our own arrow draws, or the card alone for a cheap HUD picture). Record the table in this file.
 
+## Step 6: MOST High packet size (Size probe) (10 min, added 2026-12-11)
+
+The emulator never acknowledges MOST High frames of 700 bytes or more (MINI digital), probably a stand-in limit as on the MINI 6WA. Measure the car:
+
+1. Map in HUD off (the HUD video player must not use the test channel meanwhile). HUD debug log on (Tester options).
+2. Tester options > Size probe. It sends 13 pictures of 4, 6, 8, 12, 16, 20, 24, 32, 40, 48, 56, 60 and 63 KB to the HUD, each as one C05 call with type 1,
+   5 s apart (about 70 s). Each picture is a red/green checkerboard with blue fine checks at the top and its size in the top left corner.
+3. Note the largest size that shows on the HUD. Logs: `grep "size probe" /dev/shmem/carplaymenu.log` (answered / refused (error) / no answer per step) and the
+   HUD debug log; copy both to `BACKUP/session-<date>/size-probe/`.
+4. Tester options > MOST type: try Type 4 and Type 1 with Map in HUD on, a minute each; note which one draws and how fast.
+
+The result sets clusterhud's `max_segment_high_bytes` (now 890 for mini-digital, emulator only) and the plugin's `kHvSegMax`.
+
 ## Finish
 
 `hud_video` and `alt_screen` as the session decided (or removed with `sh tools/altscreen_car.sh restore`); copy `cppip.log`,

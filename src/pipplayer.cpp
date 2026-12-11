@@ -15,6 +15,7 @@ char *getenv(const char *);
 int open(const char *, int, ...);
 long read(int, void *, unsigned long);
 long write(int, const void *, unsigned long);
+long lseek(int, long, int);
 int rename(const char *, const char *);
 int unlink(const char *);
 void _exit(int);
@@ -48,10 +49,21 @@ __attribute__((visibility("hidden"))) void __aeabi_memclr(void *p, __SIZE_TYPE__
 }
 
 namespace {
+// /dev/shmem is RAM and the player logs every 50 pictures and every 30 s (~120 KB an hour, IDEmu soak 2026-12-11): past 256 KB the
+// log starts over, as clusterhud's own log does
+const long kLogMax = 256 * 1024;
 void logLine(const char *s) {
   int fd = open("/dev/shmem/cppip.log", 0x109 /* O_WRONLY | O_CREAT | O_APPEND */, 0666);
   if (fd < 0)
     return;
+  if (lseek(fd, 0, 2 /* SEEK_END */) > kLogMax) {
+    close(fd);
+    fd = open("/dev/shmem/cppip.log", 0x301 /* O_WRONLY | O_CREAT | O_TRUNC */, 0666);
+    if (fd < 0)
+      return;
+    static const char kOver[] = "(cppip.log started over at 256 KB)\n";
+    write(fd, kOver, sizeof kOver - 1);
+  }
   unsigned long n = 0;
   while (s[n])
     n++;
@@ -337,6 +349,24 @@ __attribute__((constructor)) void cpPip() {
   if (!port)
     return;  // preloaded without the probe: nothing
   pip::g_log = logLine;
+  {
+    // spawnle from the stream-111 thread in mm-ipod: the player inherits that thread's priority (above the HMI's 10), and OpenH264
+    // with the colour cut is CPU-bound. Down to 9 before any thread starts (QNX threads inherit it), so the decoder never starves
+    // the HMI or the CarPlay stack while the main screen comes back (reason-248 drops: the stock main-screen SETUP waits 10 s).
+    // Switch `pip_prio` keeps the inherited priority (A/B). getprio / setprio looked up at run time, as rghook's rg_lower_priority.
+    void *lc = dlopen("libc.so.3", 2);
+    int (*gp)(int) = lc ? (int (*)(int))dlsym(lc, "getprio") : 0;
+    int (*sp)(int, int) = lc ? (int (*)(int, int))dlsym(lc, "setprio") : 0;
+    int was = gp ? gp(0) : -1;
+    char pm[64];
+    if (switchOn("pip_prio") || !sp || was <= 9)
+      pip::fmtU(pm, "player: priority kept at ", (unsigned long)(was < 0 ? 0 : was));
+    else {
+      sp(0, 9);
+      pip::fmtU(pm, "player: priority 9, inherited ", (unsigned long)was);
+    }
+    logLine(pm);
+  }
   unsigned p = 0;
   for (const char *s = port; *s >= '0' && *s <= '9'; s++)
     p = p * 10 + (unsigned)(*s - '0');
@@ -379,6 +409,12 @@ __attribute__((constructor)) void cpPip() {
         logLine("hud video: guidance, Waze mode: only the top turn bar, the map under it cleared");
       }
     }
+    hc.fps = switchOn("hud_video_fps");
+    if (hc.fps)
+      logLine("hud video: hud_video_fps: a picture number 1-100 in the top left corner");
+    hc.eager = switchOn("hud_video_eager");
+    if (hc.eager)
+      logLine("hud video: hud_video_eager: the newest picture as soon as clusterhud is free (no 50 ms gate)");
     hc.bench = switchOn("hud_video_bench");
     if (hc.bench)
       logLine("hud video: hud_video_bench: the last picture again whenever clusterhud is free; pictures every 10 s in this log");

@@ -1,7 +1,9 @@
 # Filtering one Check Control message on the head unit
 
 Status (2026-12-11): steps A and B are in src/cpm.cpp + src/ccfilter.h (tests/test_ccfilter.py), built, not yet run in the car or
-in IDEmu. The hook is always installed on 1703-490 Build 139 and logs every message; the test switch `cc_filter` lists the IDs to drop.
+in IDEmu. The hooks are installed on 1703-490 Build 139 only when Tester options > "Check Control filter" is on (switch file `cc_filter_on`, read at
+start; off by default since 2026-12-11: the drive after the hooks went in had several restarts and a lagging map, cause not known); they log every
+message, and the test switch `cc_filter` lists the IDs to drop.
 
 The request: the MINI F54 (NBT Evo, HMI `ID5_1703-490-1650ZD Build 139`) shows the Check Control message
 **"Transmission – Secure vehicle with parking brake"** on the head unit every time the car stops and the parking brake is not set.
