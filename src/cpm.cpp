@@ -1169,7 +1169,60 @@ bool installTouchHook() {
 #include "iniwide.h"
 #include "hud.h"
 #include "cprestart.h"
+#include "ccfilter.h"
 namespace {
+
+// ---- Check Control popup filter (docs/CHECK_CONTROL_FILTER.md) ---------------------------------------------------------------------
+// 1703-490 Build 139 only. Every new Check Control message from the cluster (MOST) passes ccFilter before the HMI decides on its
+// full-screen popup: it is logged ("CC id 0x.. type .."), and an ID listed in the test switch cc_filter is turned into type C, which
+// the HMI does not pop up (the message stays in Vehicle status -> Check Control, and the cluster still shows it). The switch is read
+// at every message, so a change applies at the next one.
+const char *const kCcFilter = "/var/opt/hmi/data/rw/carplaymenu/cc_filter";
+bool g_ccHooked;
+u32 ccFilter(u32 id, u32 type) {
+  ccf::u16 ids[16];
+  u32 n = 0;
+  int fd = open(kCcFilter, 0);
+  if (fd >= 0) {
+    char t[128];
+    long r = read(fd, t, sizeof t);
+    close(fd);
+    if (r > 0)
+      n = ccf::parse(t, r, ids, 16);
+  }
+  char b[96];
+  snprintf(b, sizeof b, "CarPlayMenu: CC id 0x%x type %u", id, type);
+  logLine(b);
+  if (type > 1 || !ccf::listed(ids, n, id))
+    return type;
+  snprintf(b, sizeof b, "CarPlayMenu: CC id 0x%x filtered (cc_filter): no popup", id);
+  logLine(b);
+  return 2;
+}
+bool installCcHook() {
+  if (g_ccHooked)
+    return true;
+  if (!g_build || g_build == &g_tab || !contains(g_build->id, "ID5_1703-490-1650ZD Build 139")) {
+    logLine("CarPlayMenu: Check Control filter: only for HMI 1703-490 Build 139, not hooked");
+    return false;
+  }
+  const u32 *p = (const u32 *)ccf::kAnchor;
+  for (u32 i = 0; i < sizeof ccf::kAnchorWords / sizeof ccf::kAnchorWords[0]; i++)
+    if (p[i] != ccf::kAnchorWords[i]) {
+      logLine("CarPlayMenu: Check Control filter: popup decision not found (other HMI build), not hooked");
+      return false;
+    }
+  u32 *t = (u32 *)mmap(0, 0x1000, PROT_RWX, MAP_PRIV_ANON, -1, 0);
+  if ((long)t == -1) {
+    logLine("CarPlayMenu: Check Control filter: mmap failed");
+    return false;
+  }
+  ccf::stub(t, (u32)(void *)&ccFilter);
+  msync(t, 0x1000, MS_INVALIDATE_ICACHE);
+  Word w[2] = { { ccf::kHookAt, 0xe51b3028, 0xe51ff004 }, { ccf::kHookAt + 4, 0xe3530001, (u32)(void *)t } };
+  g_ccHooked = patchWords("check control filter hook", w, 2);
+  return g_ccHooked;
+}
 
 bool touchAny() {
   return g_options[OPT_PAD].on;
@@ -1320,6 +1373,7 @@ bool connIniApply(bool wide, bool nudge, bool pad, bool ts) {
 // NudgeSupport (knob directions) and, in the working copy, the touchpad ("Enable touchpad") and the hidden touchscreen that "Enable
 // rotation as zoom" pinches on. Nothing: the originals again.
 bool iniApply() {
+  ini::miniFull() = flagGet("/var/opt/hmi/data/rw/carplaymenu/mini_full_width");  // test switch: 1280 x 480 on the MINI
   // only with the wide layout in place: a full-width picture in the stock slot would be cut off (e.g. a scanned build whose layout
   // pbwpatch.h does not know)
   bool wide = g_options[OPT_FS].on && fsAvailable() && g_fsOk &&
@@ -1367,7 +1421,7 @@ bool iniApply() {
   char lb[120];
   snprintf(lb, sizeof lb, "CarPlayMenu: carplay.ini linked:%s%s (Connectivity reads it when it starts)",
            !wide         ? ""
-           : brandMini() ? " 1184 wide"
+           : brandMini() ? (ini::miniFull() ? " 1280 wide (mini_full_width)" : " 1184 wide")
                          : " full width (900_540 1440, 800_480 1280)",
            nudge ? " NudgeSupport" : "");
   logLine(lb);
@@ -1456,7 +1510,7 @@ bool fullscreenLayout() {
       return ok;
     }
     u32 m = (b && o && n < cap) ? (!mini       ? (kind == 3 ? pbw::patchCommon1607(b, n, o) : pbw::patchCommon1703(b, n, o))
-                                   : kind == 2 ? pbw::patchFixed(b, n, o)
+                                   : kind == 2 ? pbw::patchFixed(b, n, o, flagGet("/var/opt/hmi/data/rw/carplaymenu/mini_full_width"))
                                                : pbw::patch(b, n, o))
                                 : 0;
     if (m) {
@@ -1828,6 +1882,7 @@ void applyAtStart() {
     installTouchHook();
   if (knobDirs())
     installCtlHook();
+  installCcHook();  // logs every Check Control message; cc_filter IDs get no popup
   if (needConn())
     connOn();  // directions and zoom: Connectivity with libcppinch.so (its next start)
   iniApply();  // width, NudgeSupport, touchpad, touchscreen (Connectivity's next start)
@@ -1953,7 +2008,7 @@ void urlCard(bool card) {
 //    car 2026-12-09; the iPhone 408 x 120).
 //  - Map colours: hud_video's colours and clusterhud's bmp_colours: 64, 128 or all (0 / 1 = no cut; ~400 ms a picture at full width).
 //  - Map scale: the dpi told to the iPhone (100 more map, 300 bigger; it caps the density at about 300).
-//  - Map detail: the iPhone is told a screen 1x, 1.5x or 2x the drawn size (and the dpi times the same, so the scale stays); the
+//  - Map detail: the iPhone is told a screen 1x, 1.25x, 1.5x, 1.75x or 2x the drawn size (and the dpi times the same, so the scale stays); the
 //    player averages it down to the drawn size (hudvideo.h toBgra). Whether the iPhone draws finer or just more map: a car test.
 // Applies after Restart to apply (Connectivity and the player read the files when they start; clusterhud its prefs).
 struct Pick {
@@ -1964,8 +2019,9 @@ const Pick kMapSize[2] = { { 161, 162, "normal", "Normal" }, { 165, 166, "full",
 const Pick kMapCol[3] = { { 173, 174, "64", "64 colours" }, { 177, 178, "128", "128 colours" }, { 181, 182, "all", "All colours" } };
 const Pick kMapDpi[3] = { { 189, 190, "100", "Wide (100 dpi)" }, { 193, 194, "200", "Medium (200 dpi)" },
                           { 197, 198, "300", "Large (300 dpi)" } };
-const Pick kMapDet[3] = { { 205, 206, "10", "Normal (1x)" }, { 209, 210, "15", "Sharper (1.5x)" },
-                          { 213, 214, "20", "Sharpest (2x)" } };
+// Map detail in hundredths; on the car (2026-12-11) a higher one gave more map and a smaller position arrow, not finer lines
+const Pick kMapDet[5] = { { 205, 206, "100", "1x" }, { 270, 271, "125", "1.25x" }, { 209, 210, "150", "1.5x" },
+                          { 274, 275, "175", "1.75x" }, { 213, 214, "200", "2x" } };
 const Pick kMostTx[3] = { { 228, 229, "auto", "Automatic" }, { 232, 233, "0", "Type 0" }, { 236, 237, "1", "Type 1" } };
 // clusterhud prefs as checkboxes: the file with its value when ticked, none when not (read when the service starts)
 const Pick kPrefBox[3] = { { 218, 219, "near_off_carplay", "Map covers the arrow" },
@@ -1975,7 +2031,7 @@ const char *const kPrefOn[3] = { "1", "0", "2" };
 const char *const kChsPrefs = "/var/opt/hmi/data/rw/clusterhud/prefs";
 // size 2: the cluster's picture-in-picture (CarPlay map in cluster), hud_video's display 1
 const int kMapW[3] = { 248, 408, 800 }, kMapH[3] = { 116, 119, 480 }, kMapX[3] = { 0, -158, 0 }, kAltH[3] = { 116, 120, 480 };
-const int kCols[3] = { 64, 128, 0 }, kDpis[3] = { 100, 200, 300 }, kDets[3] = { 10, 15, 20 };
+const int kCols[3] = { 64, 128, 0 }, kDpis[3] = { 100, 200, 300 }, kDets[5] = { 100, 125, 150, 175, 200 };
 
 int numsRead(const char *path, int *v, int cap) {
   char b[128];
@@ -2073,8 +2129,8 @@ void mapLevels(int &size, int &col, int &dpi, int &det) {
   mapRead(hv, as);
   size = hv[9] == 1 ? 2 : hv[3] < 0 ? 1 : 0;
   col = hv[2] == 64 ? 0 : hv[2] == 128 ? 1 : hv[2] == 0 ? 2 : -1;
-  det = nearest(divPos(as[0] * 10, kMapW[size] ? kMapW[size] : 248), kDets, 3);
-  dpi = nearest(divPos(as[7] * 10, kDets[det]), kDpis, 3);
+  det = nearest(divPos(as[0] * 100, kMapW[size] ? kMapW[size] : 248), kDets, 5);
+  dpi = nearest(divPos(as[7] * 100, kDets[det]), kDpis, 3);
 }
 void prefWrite(const char *key, const char *value) {
   char p[160];
@@ -2092,8 +2148,8 @@ void mapApply(int size, int col, int dpi, int det) {
   hv[0] = kMapW[size], hv[1] = kMapH[size], hv[3] = kMapX[size], hv[9] = size == 2;
   if (col >= 0)
     hv[2] = kCols[col];
-  as[0] = (kMapW[size] * kDets[det] / 10 + 1) & ~1, as[1] = (kAltH[size] * kDets[det] / 10 + 1) & ~1;
-  as[7] = kDpis[dpi] * kDets[det] / 10;
+  as[0] = (kMapW[size] * kDets[det] / 100 + 1) & ~1, as[1] = (kAltH[size] * kDets[det] / 100 + 1) & ~1;
+  as[7] = kDpis[dpi] * kDets[det] / 100;
   mapFile("hud_video", kHudVideoDef, hp, sizeof hp);
   mapFile("alt_screen", kHudVideoAlt, ap, sizeof ap);
   numsWrite(hp, hv, 9 + (hv[9] != 0));
@@ -2121,7 +2177,7 @@ void mapTicks() {
   pickTick(kMapSize, 2, size);
   pickTick(kMapCol, 3, col);
   pickTick(kMapDpi, 3, dpi);
-  pickTick(kMapDet, 3, det);
+  pickTick(kMapDet, 5, det);
 }
 int mostTxLevel() {
   char p[160];
@@ -2532,13 +2588,13 @@ bool appOnInit(bmw::PluginApp *self) {
     static const PStub size[2] = { onPick<0, 0>, onPick<0, 1> };
     static const PStub col[3] = { onPick<1, 0>, onPick<1, 1>, onPick<1, 2> };
     static const PStub dpi[3] = { onPick<2, 0>, onPick<2, 1>, onPick<2, 2> };
-    static const PStub det[3] = { onPick<3, 0>, onPick<3, 1>, onPick<3, 2> };
+    static const PStub det[5] = { onPick<3, 0>, onPick<3, 1>, onPick<3, 2>, onPick<3, 3>, onPick<3, 4> };
     static const PStub tx[3] = { onPick<4, 0>, onPick<4, 1>, onPick<4, 2> };
     static const PStub box[3] = { onPick<5, 0>, onPick<5, 1>, onPick<5, 2> };
     pickRegister(self, kMapSize, 2, size);
     pickRegister(self, kMapCol, 3, col);
     pickRegister(self, kMapDpi, 3, dpi);
-    pickRegister(self, kMapDet, 3, det);
+    pickRegister(self, kMapDet, 5, det);
     pickRegister(self, kMostTx, 3, tx);
     pickRegister(self, kPrefBox, 3, box);
   }

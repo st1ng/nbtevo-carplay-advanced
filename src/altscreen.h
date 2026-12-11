@@ -747,11 +747,11 @@ static int as_corner_wanted(void) {
  * inset less than a third of the side. Fifth number 1: "viewAreas" also added to /info's extendedFeatures (the alt_screen probe's
  * third number 1 added it with altScreen, and the iPhone tore the session down after /info, car 2026-11-30; the alternate display's
  * view areas have worked without it since). Works with or without the probe; read once (Restart to apply). Log lines "view: ...". */
-static int g_mv_state = -1, g_mv[5];
+static int g_mv_state = -1, g_mv[6];
 static int as_view_wanted(void) {
   if (g_mv_state < 0) {
     g_mv_state = 0;
-    int k = switch_numsn("main_view", g_mv, 5);
+    int k = switch_numsn("main_view", g_mv, 6);
     if (k >= 2 && (g_cf.str || as_cf_load())) {
       g_mv_state = 1;
       char b[160];
@@ -777,7 +777,20 @@ static int as_view_set(void *m) {
   void *views = g_cf.array_new(0, 0, g_cf.array_cb);
   int ok = view && safe && views;
   if (ok) {
+    /* drawUIOutsideSafeArea (type 110 only, inside safeArea): the iPhone draws its content up to the view area's edges and keeps only
+       its controls in the safe area; without it the margins stay black (car 2026-12-11). Apple R16 480.7.1 in IDC23
+       libcarplay_plugin.so AirPlayScreenDictSetViewAreas 0x196b04; LIVI info.rs sets it true too. */
+    /* sixth number: 1 = drawUIOutsideSafeArea true (the iPhone leaves the margins transparent for the car's own UI: wallpaper to the
+       edges, the app in a rounded card), 2 = false, 0 / none = not sent (black margins) */
+    if (g_mv[5] == 1 || g_mv[5] == 2)
+      as_set(safe, "drawUIOutsideSafeArea", g_mv[5] == 1 ? g_cf.yes : g_cf.no);
     as_set(view, "safeArea", safe);
+    /* the type-110 keys BMW's R16 receiver always puts on a main view area (IDC23 AirPlayScreenDictSetViewAreas 0x1969dc); without
+       them the iPhone ended sessions that had both a view area and corner masks (car 2026-12-11) */
+    if (g_cf.no) {
+      as_set(view, "viewAreaTransitionControl", g_cf.no);
+      as_set(view, "viewAreaSupportsFocusTransfer", g_cf.no);
+    }
     g_cf.append(views, view);
     as_set(m, "viewAreas", views);
     as_set_int(m, "initialViewArea", 0);
@@ -843,6 +856,14 @@ static void *as_main_displays(void *r, int corner, int view) {
     static int logged;
     if (!logged++)
       log_text("corner: displays: cornerMasks true on the main display");
+  } else if (view && g_cf.no && flag_set("corner_mask_off")) {
+    /* test switch corner_mask_off (with main_view): cornerMasks false said outright, as BMW's receiver does for its alternate
+       display; does iOS then drop the rounded corners of its app card (drawUIOutsideSafeArea)? */
+    as_set(m, "cornerMasks", g_cf.no);
+    changed = 1;
+    static int logged_off;
+    if (!logged_off++)
+      log_text("corner: displays: cornerMasks false on the main display (corner_mask_off)");
   }
   if (view)
     changed |= as_view_set(m);
@@ -2130,6 +2151,44 @@ static void as_ui_start(void *ses) {
   }
 }
 
+/* A session SETUP (no streams) response: name added to its enabledFeatures when the iPhone's request lists it in "features". Corner masks
+   are negotiated this way, as altScreen: IDC23's session SETUP handler (0x18b7b0) records cornerMasks from the request's features and
+   answers with enabledFeatures; announcing cornerMasks on the display alone made the iPhone end 1280-wide sessions (car 2026-12-11). */
+static void as_enable_feature(const void *request, void **response, const char *name) {
+  char t[48];
+  const void *f = as_is(request, g_cf.dict_type()) ? as_get(request, "features") : 0;
+  if (!response || !as_is(*response, g_cf.dict_type()) || !as_is(f, g_cf.array_type()) || as_get(request, "streams"))
+    return;
+  int asked = 0;
+  for (long i = 0; i < g_cf.count(f); i++)
+    asked |= as_eq(as_text(g_cf.at(f, i), t, sizeof t), name);
+  const void *had = as_get(*response, "enabledFeatures");
+  if (as_is(had, g_cf.array_type()))
+    for (long i = 0; i < g_cf.count(had); i++)
+      if (as_eq(as_text(g_cf.at(had, i), t, sizeof t), name))
+        return;
+  char b[96];
+  snprintf(b, sizeof b, "corner: SETUP session: %s %s", name, asked ? "asked for: added to enabledFeatures" : "not asked for by the iPhone");
+  log_text(b);
+  if (!asked)
+    return;
+  void *copy = g_cf.dict_copy(0, 0, *response), *arr = g_cf.array_new(0, 0, g_cf.array_cb), *s1 = g_cf.str(0, name, AS_UTF8);
+  if (copy && arr && s1) {
+    if (as_is(had, g_cf.array_type()))
+      for (long i = 0; i < g_cf.count(had); i++)
+        g_cf.append(arr, g_cf.at(had, i));
+    g_cf.append(arr, s1);
+    as_set(copy, "enabledFeatures", arr);
+    g_cf.release(*response);
+    *response = copy;
+    copy = 0;
+  }
+  void *rel[] = { copy, arr, s1 };
+  for (u32 i = 0; i < 3; i++)
+    if (rel[i])
+      g_cf.release(rel[i]);
+}
+
 int AirPlayReceiverSessionSetup(void *session, void *request, void **response) {
   static as_setup_fn orig;
   if (!orig)
@@ -2141,6 +2200,8 @@ int AirPlayReceiverSessionSetup(void *session, void *request, void **response) {
       as_corner_request(request);
     void *before0 = response ? *response : 0;
     int r0 = orig(session, request, response);
+    if (!r0 && response && *response != before0 && as_corner_wanted())
+      as_enable_feature(request, response, "cornerMasks");
     if (!r0 && response && *response != before0 && g_cm_r)
       as_corner_setup(request, response);
     if (!r0)
@@ -2219,6 +2280,8 @@ int AirPlayReceiverSessionSetup(void *session, void *request, void **response) {
         if (rel[i])
           g_cf.release(rel[i]);
     }
+    if (as_corner_wanted())
+      as_enable_feature(request, response, "cornerMasks");
     if (g_cm_r && as_corner_wanted())
       as_corner_setup(request, response);
     as_log_obj("SETUP response:", *response);

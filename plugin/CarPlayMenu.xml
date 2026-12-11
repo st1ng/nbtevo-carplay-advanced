@@ -70,6 +70,8 @@
       <hmiAction id="186" target="187"/>
       <raAction id="205"/>
       <raAction id="209"/>
+      <raAction id="270"/>
+      <raAction id="274"/>
       <raAction id="213"/>
       <hmiAction id="202" target="203"/>
       <raAction id="218"/>
@@ -173,6 +175,10 @@
       <textIdModel id="211" textId="48"><synonyms/></textIdModel>
       <raBoolModel id="214"/>
       <textIdModel id="215" textId="49"><synonyms/></textIdModel>
+      <raBoolModel id="271"/>
+      <textIdModel id="272" textId="140"><synonyms/></textIdModel>
+      <raBoolModel id="275"/>
+      <textIdModel id="276" textId="141"><synonyms/></textIdModel>
       <textIdModel id="204" textId="46"><synonyms/></textIdModel>
       <raBoolModel id="219"/>
       <textIdModel id="220" textId="50"><synonyms/></textIdModel>
@@ -287,7 +293,9 @@
       <hmiState id="203" text="Map detail" textModel="204">
         <components>
           <radiobutton action="205" id="208" model="206" text="" textModel="207"/>
+          <radiobutton action="270" id="273" model="271" text="" textModel="272"/>
           <radiobutton action="209" id="212" model="210" text="" textModel="211"/>
+          <radiobutton action="274" id="277" model="275" text="" textModel="276"/>
           <radiobutton action="213" id="216" model="214" text="" textModel="215"/>
         </components>
       </hmiState>

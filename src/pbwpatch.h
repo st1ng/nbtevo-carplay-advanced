@@ -178,10 +178,25 @@ inline u32 findOnce(const u8 *b, u32 n, const u8 *p, u32 pn) {
   }
   return cnt == 1 ? hit + 1 : 0;  // position + 1, 0 = not exactly once
 }
+// The slot's position, vec3(55, 0, 0) before TabletCurrentContentOffset_Table: x 55 of 1440 is the 49 px margin on the screen.
+// clang-format off
+static const u8 kPos1703[] = {
+  0x08,0x15,0x10,0x02,0x10,0x02,0x10,0x02,                                    // vec3(float, float, float)
+  0x1a,0x0b,0x12,0x09,0x0a,0x07,0x2a,0x05,0x1d, 0x00,0x00,0x5c,0x42,           // literal 55.0f
+  0x1a,0x0b,0x12,0x09,0x0a,0x07,0x2a,0x05,0x1d, 0x00,0x00,0x00,0x00,           // literal 0
+  0x1a,0x0b,0x12,0x09,0x0a,0x07,0x2a,0x05,0x1d, 0x00,0x00,0x00,0x00,           // literal 0
+  0x1a,0x28,0x0a,0x22,0x12,0x20,'T','a','b','l','e','t','C','u','r','r','e','n','t','C','o','n','t','e','n','t',
+  'O','f','f','s','e','t','_','T','a','b','l','e' };
+const u32 kPosOff1703 = 17;
+static const u8 kFull1703[4] = { 0x00, 0x00, 0xb4, 0x44 };                    // 1440.0f: the whole design screen
+// clang-format on
+
 // out needs n + 64 bytes. Width (one byte) and the side panel's position; 0 if either place is not found exactly once.
-inline u32 patchFixed(const u8 *b, u32 n, u8 *out) {
+// full (test switch mini_full_width): the slot 1440 wide at x 0, the whole 1280 px screen, instead of 1328 at x 55.
+inline u32 patchFixed(const u8 *b, u32 n, u8 *out, bool full = false) {
   u32 w = findOnce(b, n, kOld1703, sizeof kOld1703), p = findOnce(b, n, kPanel1703, sizeof kPanel1703);
-  if (!w || !p)
+  u32 x = full ? findOnce(b, n, kPos1703, sizeof kPos1703) : 0;
+  if (!w || !p || (full && !x))
     return 0;
   u32 r = rewriteAt(b, n, p - 1 + kPanelOff1703, kPanelLen1703, kPanelNew1703, sizeof kPanelNew1703, out);
   if (r != n - kPanelLen1703 + sizeof kPanelNew1703)
@@ -191,7 +206,15 @@ inline u32 patchFixed(const u8 *b, u32 n, u8 *out) {
     wo -= kPanelLen1703 - sizeof kPanelNew1703;  // the width comes after the panel?
   if (out[wo] != 0x00 || out[wo + 2] != 0x53 || out[wo + 3] != 0x44)
     return 0;
-  memcpy(out + wo, kWide1703, 4);
+  memcpy(out + wo, full ? kFull1703 : kWide1703, 4);
+  if (full) {
+    u32 xo = x - 1 + kPosOff1703;
+    if (xo > p - 1)
+      xo -= kPanelLen1703 - sizeof kPanelNew1703;
+    if (out[xo] != 0x00 || out[xo + 2] != 0x5c || out[xo + 3] != 0x42)
+      return 0;
+    out[xo] = out[xo + 1] = out[xo + 2] = out[xo + 3] = 0;
+  }
   return r;
 }
 

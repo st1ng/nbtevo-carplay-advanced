@@ -330,6 +330,26 @@ __attribute__((constructor)) void cpPip() {
     switchText("hud_video", s, sizeof s);
     hc.parse(s);
     hc.hw = switchOn("hud_video_hw");
+    if (switchOn("hud_video_black")) {  // "[max] [tol]", default 80 14: the dark grey ground to black (the HUD shows black as nothing)
+      char b[32];
+      switchText("hud_video_black", b, sizeof b);
+      unsigned v[2] = { 80, 14 }, k = 0;
+      for (const char *q = b; *q && k < 2;) {
+        while (*q && (*q < '0' || *q > '9'))
+          q++;
+        if (!*q)
+          break;
+        unsigned a = 0;
+        while (*q >= '0' && *q <= '9')
+          a = a * 10 + (unsigned)(*q++ - '0');
+        v[k++] = a > 255 ? 255 : a;
+      }
+      hc.blackMax = v[0], hc.blackTol = v[1];
+      logLine("hud video: hud_video_black on: dark grey drawn black");
+    }
+    hc.bench = switchOn("hud_video_bench");
+    if (hc.bench)
+      logLine("hud video: hud_video_bench: the last picture again whenever clusterhud is free; pictures every 10 s in this log");
     logLine(hc.hw ? "hud video: hud_video_hw on: the hardware decoder (a second renderer context), OpenH264 if it fails"
                   : "hud video: the software decoder (OpenH264)");
 #ifdef CPPIP_CHS

@@ -70,21 +70,30 @@ class MenuHudMap(unittest.TestCase):
 
     def test_full_hud_2x_with_the_map_off(self):
         with tempfile.TemporaryDirectory() as d:
-            r = self.run_in(d, 1, 2, 2, 2)  # full HUD, all colours, 300 dpi, 2x
+            r = self.run_in(d, 1, 2, 2, 4)  # full HUD, all colours, 300 dpi, 2x
             self.assertEqual(r['hud_video'], '-')  # the map stays off: the settings go to the put-away copies
             self.assertEqual(r['hud_video.off'], '408 119 0 -158 0 438 0 1 40')
             self.assertEqual(r['alt_screen.off'], '816 240 2 1 2 16 1 600 10')  # the iPhone: twice the size, twice the dpi
-            self.assertEqual(r['levels'], '1 2 2 2')
+            self.assertEqual(r['levels'], '1 2 2 4')
             self.assertEqual((self.prefs / 'bmp_colours').read_text(), '1')  # no cut in clusterhud either
 
     def test_hand_numbers_kept(self):
         with tempfile.TemporaryDirectory() as d:
             Path(d, 'hud_video').write_text('248 116 32 0 3 2002 1 1 25 0\n')
             Path(d, 'alt_screen').write_text('248 116 2 1 2 8 1 200 15\n')
-            r = self.run_in(d, 0, 1, 0, 1)  # normal, 128, 100 dpi, 1.5x
+            r = self.run_in(d, 0, 1, 0, 2)  # normal, 128, 100 dpi, 1.5x
             self.assertEqual(r['hud_video'], '248 116 128 0 3 2002 1 1 25')  # y, seg, tx, keep stay
             self.assertEqual(r['alt_screen'], '372 174 2 1 2 8 1 150 15')    # MB and maxFPS stay
-            self.assertEqual(r['levels'], '0 1 0 1')
+            self.assertEqual(r['levels'], '0 1 0 2')
+
+    def test_quarter_steps(self):
+        with tempfile.TemporaryDirectory() as d:
+            r = self.run_in(d, 0, 0, 2, 1)  # normal, 64 colours, 300 dpi, 1.25x
+            self.assertEqual(r['alt_screen.off'], '310 146 2 1 2 16 1 375 10')
+            self.assertEqual(r['levels'], '0 0 2 1')
+            r = self.run_in(d, 0, 0, 2, 3)  # 1.75x
+            self.assertEqual(r['alt_screen.off'], '434 204 2 1 2 16 1 525 10')
+            self.assertEqual(r['levels'], '0 0 2 3')
 
     def test_cluster_map(self):
         with tempfile.TemporaryDirectory() as d:

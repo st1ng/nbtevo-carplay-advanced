@@ -440,6 +440,9 @@ restart_unit() {
     if [ -n "$ONOFF" ]; then how="${ONOFF_ON:+on -f $ONOFF_ON }$ONOFF appreset"
     elif [ -n "$REBOOT_LIB" ]; then how="$REBOOT_LIB"
     else say 'Neither OnOffDSICommander nor libcpreboot.so is available. Reboot manually.'; exit 3; fi
+    # a restart asked for is not a failed boot: without this, restarts less than a minute apart counted for boot.sh's bootloop guard
+    # and put the plugin in safe mode (car session 2026-12-11)
+    rm -f /var/opt/hmi/data/rw/carplaymenu/boot_pending 2>/dev/null || :
     say "Restarting the head unit ($how). The SSH connection may close."
     # A reset may end this shell before its EXIT trap: release the lock and flush first.
     if [ "$LOCKED" -eq 1 ] && ! release_lock; then
@@ -474,7 +477,10 @@ restart_unit() {
 usage() {
     cat <<'EOF'
 CarPlay Advanced Settings installer 1.6.0-beta.3 (NBT Evo iDrive 5 / iDrive 6)
-Usage: sh carplay-advanced.sh install|uninstall|status|restart|check|hud-probe [options]
+Usage: sh carplay-advanced.sh install|uninstall|status|restart|check|hud-probe|safe-off [options]
+  safe-off              Leave the plugin's safe mode (set by its bootloop guard after 3 boots in a row that did not run a minute):
+                        deletes safe_mode and the failed-boot count, and puts back a manifest the guard disabled. Applies at the
+                        next restart (add --restart-hmi). Same as the menu's "Restart to apply" when the menu is not reachable.
   hud-probe             Ask the cluster / HUD what it has (about 40 s, nothing installed or changed): the plugin's HUD state,
                         the HUDTerminal instances, the surfaces and their sizes, the navigation's instance names. Then, on a
                         terminal, a visual check: five test pictures (6WA, MINI, 6WB layouts; cluster terminal 82/00 and HUD
@@ -527,7 +533,7 @@ EOF
 parse_args() {
  while [ "$#" -gt 0 ]; do
     case "$1" in
-        install|uninstall|status|restart|check|hud-probe)
+        install|uninstall|status|restart|check|hud-probe|safe-off)
             [ -z "$ACTION" ] || die 'Specify exactly one action.'
             ACTION=$1 ;;
         --host)
@@ -572,7 +578,8 @@ parse_args "$@"
 [ -n "$ACTION" ] || { usage; exit 1; }
 [ "$ACTION" != check ] || [ "$(uname -s)" != QNX ] || die 'check runs from a computer: it reads the HMI over SSH and hashes and scans it there.'
 [ "$KEEP_CONFIG" -eq 0 ] || [ "$ACTION" = uninstall ] || die '--keep-config requires uninstall.'
-[ "$RESTART" -eq 0 ] || [ "$ACTION" = install ] || [ "$ACTION" = uninstall ] || die '--restart-hmi goes with install or uninstall.'
+[ "$RESTART" -eq 0 ] || [ "$ACTION" = install ] || [ "$ACTION" = uninstall ] || [ "$ACTION" = safe-off ] ||
+    die '--restart-hmi goes with install, uninstall or safe-off.'
 # On the head unit the computer passes --mode (and --kind); a manual run falls back to the generation's default. From a computer the
 # mode is resolved after the generation is detected, so this initial value is replaced there.
 [ -n "$MODE" ] || MODE=$(default_mode)
@@ -719,28 +726,57 @@ ASKPASS
         omap "/bin/ksh -c 'cat > $2'" < "$1" || die "Upload of ${1##*/} failed."
         omap "/bin/cat $2" < /dev/null | cmp -s - "$1" || die "The uploaded ${1##*/} differs from $1."
     }
-    fetch_file() {    # fetch_file <file on hu-omap> <local file>: compared by size with the original
+    # Copies are kept on this computer (~/.cache/carplay-advanced/files), keyed by the path and its ls -ln line (size, date to the
+    # minute): an unchanged file is not read over SSH again. Only a file whose time is not the unit's current minute is kept, so a
+    # rewrite of the same size later in that minute cannot pass for the kept copy. CPA_NO_CACHE=1 reads everything.
+    unit_minute() { omap "/bin/date '+%b %e %H:%M'" < /dev/null 2>/dev/null | tr -s ' ' || :; }
+    fetch_file() {    # fetch_file <file on hu-omap> <local file> [<its ls -ln line>]: compared by size with the original
+        ff_ls=${3:-}
+        [ -n "$ff_ls" ] || ff_ls=$(omap "/bin/ls -ln $1" < /dev/null 2>/dev/null) || ff_ls=
+        ff_size=$(echo "$ff_ls" | awk '{print $5}')
+        ff_c=
+        if [ -z "${CPA_NO_CACHE:-}" ] && [ -n "$ff_size" ]; then
+            # shellcheck disable=SC2086
+            ff_key=$(printf '%s\n%s\n' "$1" "$ff_ls" | tr -s ' ' | $SHA256) && ff_c=${XDG_CACHE_HOME:-$HOME/.cache}/carplay-advanced/files/${ff_key%% *}
+            if [ -f "$ff_c" ] && [ "$(wc -c < "$ff_c" | tr -d ' ')" = "$ff_size" ] && cp "$ff_c" "$2"; then
+                n_cached=$((${n_cached:-0} + 1)); return 0
+            fi
+        fi
         omap "/bin/cat $1" < /dev/null > "$2" || return 1
-        remote_size=$(omap "/bin/ksh -c 'wc -c < $1'" < /dev/null | tr -d ' \r') || return 1
-        [ "$(wc -c < "$2" | tr -d ' ')" = "$remote_size" ] || { say "Size of the copy of $1 differs."; return 1; }
+        [ -n "$ff_size" ] || ff_size=$(omap "/bin/ksh -c 'wc -c < $1'" < /dev/null | tr -d ' \r') || return 1
+        [ "$(wc -c < "$2" | tr -d ' ')" = "$ff_size" ] || { say "Size of the copy of $1 differs."; return 1; }
+        ff_t=$(echo "$ff_ls" | awk '{print $6, $7, $8}' | tr -s ' ')
+        if [ -n "$ff_c" ] && [ -n "${UNIT_MINUTE:-}" ] && [ "$ff_t" != "$UNIT_MINUTE" ] && mkdir -p "${ff_c%/*}" 2>/dev/null; then
+            cp "$2" "$ff_c.part" 2>/dev/null && mv "$ff_c.part" "$ff_c" 2>/dev/null || :
+        fi
     }
     fetch_tree() {    # fetch_tree <folder on hu-omap> <local folder>: every file, compared by size with the original
-        walk='walk() { for f in "$1"/*; do if [ -d "$f" ] && [ ! -L "$f" ]; then echo "D $f"; walk "$f"; elif [ -f "$f" ]; then echo "F $f"; fi; done; }; walk '
+        # one listing with every file's ls -ln line (the cache key, and the size the copy is compared with)
+        walk='walk() { for f in "$1"/*; do if [ -d "$f" ] && [ ! -L "$f" ]; then echo "D $f"; walk "$f"; elif [ -f "$f" ]; then echo "F $f"; ls -ln "$f"; fi; done; }; walk '
         listing=$(omap "/bin/ksh -c '$walk$1'" < /dev/null) || return 1
         mkdir -p "$2" || return 1
+        ft_path=
         while read -r kind path; do
+            if [ -n "$ft_path" ]; then    # the ls -ln line of the file just listed (none if ls failed: fetched without it)
+                case "$kind" in
+                    D|F) fetch_file "$ft_path" "$ft_local" || return 1; ft_path= ;;
+                    *) fetch_file "$ft_path" "$ft_local" "$kind $path" || return 1; ft_path=; continue ;;
+                esac
+            fi
             [ -n "$path" ] || continue
             local_path=$2/${path#"$1"/}
             if [ "$kind" = D ]; then mkdir -p "$local_path" || return 1; continue; fi
-            fetch_file "$path" "$local_path" || return 1
+            ft_path=$path; ft_local=$local_path
         done <<EOF
 $listing
 EOF
+        if [ -n "$ft_path" ]; then fetch_file "$ft_path" "$ft_local" || return 1; fi
     }
     # Before anything is sent: every head unit file this run may replace or link over, copied here (BACKUP/<time>-<action>-before).
     # A file that is already one of the plugin's links is not copied (cat would read the plugin's copy): its original is in the
     # switches folder (bin/) or the kept originals, which are copied whole. manifest.txt says what was found where.
     pre_backup() {
+        UNIT_MINUTE=$(unit_minute); n_cached=0
         PRE=$LOCAL_BACKUPS/$(date +%Y%m%d-%H%M%S)-$ACTION-before
         mkdir -p "$PRE/system" || return 1
         : > "$PRE/manifest.txt" || return 1
@@ -848,10 +884,21 @@ EOF
     }
 
     # -------- the head unit's software, by hash (read over SSH and hashed here: the head unit has no hash tool)
-    remote_sha256() {    # remote_sha256 <path on hu-omap>: its SHA-256, or "missing"
-        omap "/bin/ksh -c '[ -f $1 ]'" < /dev/null || { echo missing; return 0; }
+    remote_sha256() {    # remote_sha256 <path on hu-omap>: its SHA-256, or "missing" (kept by its ls -ln line, as fetch_file's copies)
+        rs_ls=$(omap "/bin/ksh -c '[ -f $1 ] && ls -ln $1'" < /dev/null 2>/dev/null) || { echo missing; return 0; }
+        rs_c=
+        if [ -z "${CPA_NO_CACHE:-}" ] && [ -n "$rs_ls" ]; then
+            # shellcheck disable=SC2086
+            rs_key=$(printf '%s\n%s\n' "$1" "$rs_ls" | tr -s ' ' | $SHA256) && rs_c=${XDG_CACHE_HOME:-$HOME/.cache}/carplay-advanced/sha256/${rs_key%% *}
+            if [ -s "$rs_c" ]; then cat "$rs_c"; return 0; fi
+        fi
         # shellcheck disable=SC2086
         sum=$(omap "/bin/cat $1" < /dev/null | $SHA256) || return 1
+        rs_t=$(echo "$rs_ls" | awk '{print $6, $7, $8}' | tr -s ' ')
+        [ -n "${UNIT_MINUTE:-}" ] || UNIT_MINUTE=$(unit_minute)
+        if [ -n "$rs_c" ] && [ -n "$UNIT_MINUTE" ] && [ "$rs_t" != "$UNIT_MINUTE" ] && mkdir -p "${rs_c%/*}" 2>/dev/null; then
+            echo "${sum%% *}" > "$rs_c" 2>/dev/null || :
+        fi
         echo "${sum%% *}"
     }
     # iDrive 6 vs iDrive 5, by content not by hash: iDrive 6's CCarPlayActivity::handleControllerInput sends the four knob tilts to
@@ -951,7 +998,7 @@ $(grep -v '^hmi ' "$WORK/build.tab")"
         hash_hmi=${hash_hmi%% *}
         hash_conn=$(remote_sha256 "$CONN_LIB") || die "Cannot read $CONN_LIB on hu-omap."
         known=$(supported_as "$hash_hmi" "$hash_conn")
-        say 'Searching HmiMain3D for the places the plugin uses (about 20 s)...'
+        [ -n "$hmi_cache" ] && [ -f "$hmi_cache/scan_ok" ] || say 'Searching HmiMain3D for the places the plugin uses (about 20 s)...'
         if hmi_scan "$WORK/HmiMain3D" "$hmi_version" > "$WORK/build.tab" 2> "$WORK/scan.err"; then scan_ok=1; else scan_ok=0; fi
         n_fs=0
         [ "$scan_ok" -eq 0 ] || n_fs=$(grep -c '^fs ' "$WORK/build.tab" || :)
@@ -1075,12 +1122,30 @@ Result: (what the cluster / HUD shows: arrow, distance, street, lanes)"
         say "  $ISSUES_URL?title=$(urlencode "$title")&body=$(urlencode "$body")"
     }
     if [ "$ACTION" = install ] || [ "$ACTION" = status ] || [ "$ACTION" = check ]; then
-        step 'Checking the head unit software (reads HmiMain3D, about 60 MB)'
+        step 'Checking the head unit software (HmiMain3D, about 60 MB, read once and then kept on this computer)'
         hmi_path=$HMI_BIN
         omap "/bin/ksh -c '[ -f $HMI_BIN ]'" < /dev/null || hmi_path=$HMI_BIN_PLAIN
         hmi_version=$(omap "/bin/cat $HMI_VERSION_FILE" < /dev/null 2>/dev/null | tr -cd '[:print:]') || hmi_version=
-        # one read over SSH; the hash, the iDrive 6 check and the scan all use this copy
-        omap "/bin/cat $hmi_path" < /dev/null > "$WORK/HmiMain3D" && [ -s "$WORK/HmiMain3D" ] || die "Cannot read $hmi_path on hu-omap."
+        # one read over SSH; the hash, the iDrive 6 check and the scan all use this copy. It is kept on this computer
+        # (~/.cache/carplay-advanced), keyed by the file's ls -l line and the version: the next run with the same HmiMain3D reuses it
+        # and its scan instead of reading 60 MB again. CPA_NO_CACHE=1 reads it anyway.
+        hmi_cache=
+        if [ -z "${CPA_NO_CACHE:-}" ]; then
+            hmi_ls=$(omap "/bin/ls -l $hmi_path" < /dev/null 2>/dev/null) || hmi_ls=
+            if [ -n "$hmi_ls" ]; then
+                # shellcheck disable=SC2086
+                hmi_key=$(printf '%s\n%s\n' "$hmi_ls" "$hmi_version" | $SHA256) && hmi_key=${hmi_key%% *}
+                hmi_cache=${XDG_CACHE_HOME:-$HOME/.cache}/carplay-advanced/hmi-$hmi_key
+            fi
+        fi
+        if [ -n "$hmi_cache" ] && [ -s "$hmi_cache/HmiMain3D" ] && cp "$hmi_cache/HmiMain3D" "$WORK/HmiMain3D"; then
+            ok "HmiMain3D unchanged since an earlier run: its copy in $hmi_cache is used (CPA_NO_CACHE=1 reads it again)"
+        else
+            omap "/bin/cat $hmi_path" < /dev/null > "$WORK/HmiMain3D" && [ -s "$WORK/HmiMain3D" ] || die "Cannot read $hmi_path on hu-omap."
+            if [ -n "$hmi_cache" ] && mkdir -p "$hmi_cache" 2>/dev/null; then
+                cp "$WORK/HmiMain3D" "$hmi_cache/HmiMain3D.part" && mv "$hmi_cache/HmiMain3D.part" "$hmi_cache/HmiMain3D" || :
+            fi
+        fi
         if is_id6 "$WORK/HmiMain3D"; then KIND=id6; else KIND=id5; fi
         MODE=${MODE_REQ:-$(default_mode)}; apply_mode
         gen=$([ "$KIND" = id6 ] && echo 'iDrive 6' || echo 'iDrive 5')
@@ -1110,8 +1175,16 @@ Result: (what the cluster / HUD shows: arrow, distance, street, lanes)"
             hash_conn=$(remote_sha256 "$CONN_LIB") || die "Cannot read $CONN_LIB on hu-omap."
             SOFTWARE=$(supported_as "$hash_hmi" "$hash_conn")
             # the scan runs for known builds too: it must find exactly the built-in addresses there (a check of the scanner)
-            say 'Searching HmiMain3D for the places the plugin uses (about 20 s)...'
-            if hmi_scan "$WORK/HmiMain3D" "$hmi_version" > "$WORK/build.tab" 2> "$WORK/scan.err"; then scan_ok=1; else scan_ok=0; fi
+            [ -n "$hmi_cache" ] && [ -f "$hmi_cache/scan_ok" ] || say 'Searching HmiMain3D for the places the plugin uses (about 20 s)...'
+            if [ -n "$hmi_cache" ] && [ -f "$hmi_cache/scan_ok" ] && cp "$hmi_cache/build.tab" "$WORK/build.tab" 2>/dev/null &&
+                cp "$hmi_cache/scan.err" "$WORK/scan.err" 2>/dev/null; then
+                read -r scan_ok < "$hmi_cache/scan_ok"
+            else
+                if hmi_scan "$WORK/HmiMain3D" "$hmi_version" > "$WORK/build.tab" 2> "$WORK/scan.err"; then scan_ok=1; else scan_ok=0; fi
+                if [ -n "$hmi_cache" ] && [ -d "$hmi_cache" ]; then
+                    cp "$WORK/build.tab" "$WORK/scan.err" "$hmi_cache/" 2>/dev/null && echo "$scan_ok" > "$hmi_cache/scan_ok" || :
+                fi
+            fi
             if [ -n "$SOFTWARE" ]; then
                 ok "Supported software: $SOFTWARE (HmiMain3D and libconn_carplay.so match by hash)"
                 want=$(known_scan "$SOFTWARE")
@@ -1182,7 +1255,7 @@ Result: (what the cluster / HUD shows: arrow, distance, street, lanes)"
     if { [ "$ACTION" = install ] || [ "$ACTION" = uninstall ]; } && [ "$DRY_RUN" -eq 0 ]; then
         step 'Copying the head unit files this run may change to this computer'
         pre_backup || die "The copy to ${PRE:-$LOCAL_BACKUPS} failed; nothing was sent to the head unit or changed."
-        ok "Copied to BACKUP/${PRE##*/} ($n_pre files; manifest.txt lists them)."
+        ok "Copied to BACKUP/${PRE##*/} ($n_pre files, $n_cached of them unchanged since an earlier run and taken from its copy; manifest.txt lists them)."
     fi
 
     # -------- upload, run on hu-omap, fetch the backup
@@ -1206,6 +1279,7 @@ Result: (what the cluster / HUD shows: arrow, distance, street, lanes)"
         status) step 'State on the head unit' ;;
         restart) step 'Restarting the head unit' ;;
         hud-probe) step 'Asking the cluster and the HUD (about 40 s)' ;;
+        safe-off) step 'Leaving safe mode' ;;
         *) step "$ACTION on the head unit" ;;
     esac
     if [ "$ACTION" = restart ]; then
@@ -1217,6 +1291,13 @@ Result: (what the cluster / HUD shows: arrow, distance, street, lanes)"
     read -r rc < "$WORK/rc" || rc=1
     if [ "$ACTION" = hud-probe ] && [ "$rc" -eq 0 ]; then hud_visual_check; fi
     omap "/bin/ksh -c 'rm -rf $STAGE'" < /dev/null > /dev/null 2>&1 || say "Note: $STAGE is left on hu-omap (removed by the next run)."
+    if [ "$ACTION" = safe-off ]; then
+        if [ "$rc" -eq 0 ] && [ "$RESTART" -eq 1 ] && [ "$DRY_RUN" -eq 0 ]; then
+            step 'Restarting the head unit'
+            restart_staged || exit $?
+        fi
+        exit "$rc"
+    fi
     if [ "$ACTION" = hud-probe ]; then
         out=$LOCAL_BACKUPS/hud-probe-$(date +%Y%m%d-%H%M%S).txt
         if mkdir -p "$LOCAL_BACKUPS" && cp "$WORK/out" "$out"; then
@@ -1540,6 +1621,23 @@ fi
 if [ "$ACTION" = hud-probe ]; then
     hud_probe
     exit $?
+fi
+
+# ---------------------------------------------------------------------------------------------------------------- safe-off
+# boot.sh's bootloop guard (plugin/boot.sh): safe_mode after 3 failed boots in a row, the manifest renamed .disabled after 3 more
+if [ "$ACTION" = safe-off ]; then
+    sm=no; [ -f "$SETTINGS/safe_mode" ] && sm=yes
+    dis=no; { [ -f "$PLUGIN/CarPlayMenu.manifest.disabled" ] && [ ! -f "$PLUGIN/CarPlayMenu.manifest" ]; } && dis=yes
+    strikes=0; [ -f "$SETTINGS/boot_strikes" ] && read -r strikes < "$SETTINGS/boot_strikes"
+    say "Safe mode: $sm; plugin disabled by the guard: $dis; failed boots in a row: ${strikes:-0}"
+    if [ "$DRY_RUN" -eq 1 ]; then say 'DRY RUN: safe mode would be cleared.'; exit 0; fi
+    rm -f "$SETTINGS/safe_mode" "$SETTINGS/boot_pending" "$SETTINGS/boot_strikes" || die "Cannot clear safe mode in $SETTINGS."
+    if [ "$dis" = yes ]; then
+        mv "$PLUGIN/CarPlayMenu.manifest.disabled" "$PLUGIN/CarPlayMenu.manifest" || die 'Cannot put the plugin manifest back.'
+    fi
+    say 'Safe mode cleared: the switches apply again from the next restart.'
+    if [ "$RESTART" -eq 0 ]; then say 'Restart the head unit to apply (or run again with --restart-hmi).'; fi
+    exit 0
 fi
 
 # ---------------------------------------------------------------------------------------------------------------- restart

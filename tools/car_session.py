@@ -512,6 +512,14 @@ def cmd_samples(car, args):
         print('no cluster.h264: is the alternate screen taken (alt_screen 5th number 2) and streaming?')
     bgra = car.raw(SHM + '/hudvideo.bgra')
     hv = nums(sw['hud_video'], 2) or [248, 116]
+    # the player writes its 1st picture and every 100th: right after a (re)start that is the black first one, so wait for the next
+    t0 = time.time()
+    while bgra and not any(bgra[i] or bgra[i + 1] or bgra[i + 2] for i in range(0, len(bgra) - 3, 4)) and time.time() - t0 < 40:
+        if t0 == time.time() or not hasattr(cmd_samples, 'said'):
+            print('hudvideo.bgra is black (the player\'s first picture?): waiting up to 40 s for its next one (every 100th)')
+            cmd_samples.said = True
+        time.sleep(3)
+        bgra = car.raw(SHM + '/hudvideo.bgra')
     if bgra and len(hv) == 2 and len(bgra) == hv[0] * hv[1] * 4:
         print('saved', save(d, 'hudvideo-%dx%d.png' % tuple(hv), png_rgba(hv[0], hv[1], bgra)), '(the picture as the player sized it)')
         save(d, 'hudvideo-%dx%d.bgra' % tuple(hv), bgra)

@@ -38,8 +38,14 @@ struct Wide {
 const Wide kWideMini = { "Width=1184", "PhysicalWidth=194", "dstw=1180" };  // 750_480 / 711_480
 const Wide kWide1440 = { "Width=1440", "PhysicalWidth=242", "dstw=1440" };  // 900_540, BMW 10.25"
 const Wide kWide1280 = { "Width=1280", "PhysicalWidth=208", "dstw=1280" };  // 800_480, BMW 8.8"
+// test switch mini_full_width: the MINI's whole 1280 x 480 screen (with pbw::patchFixed's full slot at x 0) in place of 1184 / 1180
+inline bool &miniFull() {
+  static bool f = false;
+  return f;
+}
+inline const Wide &miniWide() { return miniFull() ? kWide1280 : kWideMini; }
 inline const Wide &wideFor(const u8 *l, u32 n) {                            // l = "Width=..."
-  return startsWith(l, n, "Width=900") && n == 9 ? kWide1440 : startsWith(l, n, "Width=800") && n == 9 ? kWide1280 : kWideMini;
+  return startsWith(l, n, "Width=900") && n == 9 ? kWide1440 : startsWith(l, n, "Width=800") && n == 9 ? kWide1280 : miniWide();
 }
 // The width of the [Screen] section whose lines start at b[i]: its first "Width=" line before the next section.
 inline const Wide &sectionWide(const u8 *b, u32 n, u32 i) {
@@ -54,14 +60,14 @@ inline const Wide &sectionWide(const u8 *b, u32 n, u32 i) {
       return wideFor(b + i, len);
     i = e + 1;
   }
-  return kWideMini;
+  return miniWide();
 }
 
 // b[0..n) -> o (needs n + 64 bytes). Returns the length written, or 0 if an asked change has no place in this file (wide: exactly the
 // 6 lines of the two sections; nudge: one [KnobInput] section). bmw: the BMW sections (900_540, 800_480) instead of the MINI ones.
 inline u32 patch(const u8 *b, u32 n, u8 *o, bool wide, bool nudge, bool bmw = false) {
   bool sec = false, knob = false, nudged = false;
-  const Wide *v = &kWideMini;
+  const Wide *v = &miniWide();
   u32 m = 0, hits = 0, knobs = 0;
   for (u32 i = 0; i < n;) {
     u32 e = i;
@@ -74,7 +80,7 @@ inline u32 patch(const u8 *b, u32 n, u8 *o, bool wide, bool nudge, bool bmw = fa
     if (startsWith(l, len, "Option: ")) {
       sec = bmw ? startsWith(l, len, "Option: 900_540") || startsWith(l, len, "Option: 800_480")
                 : startsWith(l, len, "Option: 750_480") || startsWith(l, len, "Option: 711_480");
-      v = !bmw ? &kWideMini : startsWith(l, len, "Option: 900_540") ? &kWide1440 : &kWide1280;
+      v = !bmw ? &miniWide() : startsWith(l, len, "Option: 900_540") ? &kWide1440 : &kWide1280;
     } else if (wide && sec && startsWith(l, len, "Width="))
       rep = v->w;
     else if (wide && sec && startsWith(l, len, "PhysicalWidth="))
@@ -152,7 +158,7 @@ const char kConnTouch[] = "[TouchScreen]\nName=TouchScreen\n";
 inline u32 patchConn(const u8 *b, u32 n, u8 *o, bool wide, bool nudge, const char *pad, bool ts = false, const char *const *scr = 0,
                      const char **wout = 0) {
   bool screen = false, knob = false, tpad = false, hasTs = false;
-  const Wide *v = &kWideMini;
+  const Wide *v = &miniWide();
   u32 m = 0, hits = 0, knobs = 0;
   for (u32 i = 0; i < n;) {
     u32 e = i;

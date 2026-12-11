@@ -431,11 +431,15 @@ struct HvConfig {
   u32 w, h, colours, seg, tx, sender, keep, display;  // display: 0 the HUD, 1 the cluster (picture-in-picture, sender 1)
   u32 handle;      // the C05 handle (11th number; 0x18 = the 6WB cluster's top strip); default 0x13, the junction view
   int x, y, term;  // term: the HUDTerminal (12th number, 0 or 2); -1 the plugin's (hud_inst)
+  u32 blackMax, blackTol;  // test switch hud_video_black "[max] [tol]": pixels no brighter than max and no more coloured than tol -> black
+  bool bench;              // test switch hud_video_bench: send the last picture again whenever clusterhud is free (pictures a second)
   bool
       hw;  // the test switch hud_video_hw (not in hud_video's numbers): decode with the hardware (pipdecoder.h) instead of OpenH264
   void defaults() {
     w = 248, h = 116, colours = 8, x = 0, y = 0, seg = kHvSeg, tx = 0, sender = 0, keep = 0, display = 0, handle = 0x13, term = -1;
     hw = false;
+    blackMax = blackTol = 0;
+    bench = false;
   }
   // "[w] [h] [colours] [x] [y] [seg] [tx] [sender] [keep %] [display] [handle] [terminal]" (numbers decimal or 0x..)
   void parse(const char *s) {
@@ -516,6 +520,8 @@ struct HudVideo {
   bool decOpen, busy, fresh, everShown;
   u32 drawn, dropped, taken;
   unsigned long long sentAt, startedAt, triedAt, lastPicAt = 0, keyAskedAt = 0;
+  unsigned long long benchAt = 0;  // hud_video_bench: the start of the current 10 s
+  u32 benchDrawn = 0;
   u32 keyAsks = 0;
   u32 refused;
   u8 *pic, *au, *data;
@@ -701,12 +707,25 @@ struct HudVideo {
       }
     }
   }
+  // hud_video_black: the dark grey ground (Apple's cards, Waze's bars) to black, which the HUD does not light: smaller pictures
+  void blackKey() {
+    if (!cfg.blackMax)
+      return;
+    for (u32 i = 0, n = cfg.w * cfg.h; i < n; i++) {
+      u8 *o = pic + i * 4;
+      u8 hi = o[0] > o[1] ? (o[0] > o[2] ? o[0] : o[2]) : (o[1] > o[2] ? o[1] : o[2]);
+      u8 lo = o[0] < o[1] ? (o[0] < o[2] ? o[0] : o[2]) : (o[1] < o[2] ? o[1] : o[2]);
+      if (hi <= cfg.blackMax && (u32)(hi - lo) <= cfg.blackTol)
+        o[0] = o[1] = o[2] = o[3] = 0;  // alpha 0: clusterhud codes it as a transparent pixel (top bit clear)
+    }
+  }
   // the newest picture -> one batch; false if it could not be coded (too big even in fewer colours)
   bool send() {
     if (!yw || !yh)
       return false;
     toBgra();
-    if (io.dump && (drawn == 0 || drawn % 100 == 0))
+    blackKey();
+    if (io.dump && (drawn == 0 || (hwOn ? (drawn & 3u) == 0 : drawn % 100 == 0)))
       io.dump(pic, cfg.w * cfg.h * 4);
     u32 colours = cfg.colours ? cfg.colours : kHvMaxColours, n = 0, len = 0;
     bool show = !everShown || drawn % 30 == 29;
@@ -851,14 +870,23 @@ struct HudVideo {
     unsigned long long now = api->now_us();
     if (cfg.sender == 1) {  // clusterhud: the newest picture whenever the service has taken the last one
       io.idle();
-      if (fresh && now - triedAt >= 50000ull) {
+      if (cfg.bench && drawn)
+        fresh = true;  // hud_video_bench: the same picture again, to measure what the link takes
+      if (cfg.bench && now - benchAt >= 10000000ull) {
+        if (benchAt)
+          logNum("hud video: bench: ", (u32)(drawn - benchDrawn), " pictures in 10 s", 0, "");
+        benchAt = now, benchDrawn = drawn;
+      }
+      if (fresh && now - triedAt >= (cfg.bench ? 1000ull : 50000ull)) {
         triedAt = now;
         toBgra();
-        if (io.dump && (drawn == 0 || drawn % 100 == 0))
+        blackKey();
+        if (io.dump && (drawn == 0 || (hwOn ? (drawn & 3u) == 0 : drawn % 100 == 0)))
           io.dump(pic, cfg.w * cfg.h * 4);
         if (cfg.keep && cfg.colours) {  // the kept palette here; the service's own cut then keeps these colours
           q->runKeep(pic, cfg.w, cfg.h, cfg.colours, px, cfg.keep);
           hvToBgra(px, cfg.w * cfg.h, pic);
+          blackKey();  // the palette's copy is opaque again
         }
         int k = io.picture(pic, cfg.w, cfg.h, cfg.x, cfg.y);
         if (k > 0) {
