@@ -31,10 +31,10 @@ static int W = 248, H = 116;
 struct Fake {
   int ctx, dsp[2], parentw, rwin, ev, pixmap, capBuf, conn, rend, outWin;
   unsigned char capPx[512 * 4 * 128];
-  std::string winid; int pendingWin = 0, reads = 0;
+  std::string winid; int pendingWin = 0, reads = 0, packets = 0; bool noRenderer = false;
   unsigned long long t = 1000000;
   pthread_t th; pthread_mutex_t m;
-  void *mmr_connect(const char *) { return &conn; }
+  void *mmr_connect(const char *) { return noRenderer ? 0 : &conn; }
   void mmr_disconnect(void *) {}
   void *mmr_context_create(void *, const char *, unsigned, unsigned) { return &rend; }
   void mmr_context_destroy(void *) {}
@@ -94,7 +94,7 @@ struct Fake {
       bool bar = (x + reads * 7) % 60 < 12;
       p[0] = bar ? 255 : (unsigned char)(x * 255 / W); p[1] = bar ? 255 : (unsigned char)(y * 255 / H); p[2] = bar ? 0 : 128; p[3] = 255; }
     return 0; }
-  int send_packet(int, unsigned, const void *, unsigned, const unsigned long long *) { return 0; }
+  int send_packet(int, unsigned, const void *, unsigned, const unsigned long long *) { packets++; return 0; }
   void *malloc_(unsigned long n) { return malloc(n); }
   void free_(void *p) { free(p); }
   void *mutex_new() { pthread_mutex_init(&m, 0); return &m; }
@@ -179,6 +179,10 @@ int main(int argc, char **argv) {
   bool chs = argc > 3 && !strcmp(argv[3], "chs");
   if (chs) { c.parse("248 116 8 0 0 438 0 1"); io.picture = picture; io.idle = idle; io.end = end; }
   if (argc > 4) c.parse(argv[4]);  // loop <file> cfg "<hud_video numbers>"
+  for (int i = 3; i < argc; i++) {  // hud_video_hw: "hw", "hwfail" (no renderer to connect to)
+    if (!strcmp(argv[i], "hw")) c.hw = true;
+    if (!strcmp(argv[i], "hwfail")) c.hw = A.noRenderer = true;
+  }
   feedListen = socket(AF_INET, SOCK_STREAM, 0);
   struct sockaddr_in a = {0}; a.sin_family = AF_INET; a.sin_addr.s_addr = htonl(0x7f000001);
   bind(feedListen, (struct sockaddr *)&a, sizeof a); listen(feedListen, 1);
@@ -190,7 +194,7 @@ int main(int argc, char **argv) {
   unsigned taken = V.taken, dropped = V.dropped, drawn = V.drawn;
   V.stop();
   pthread_join(ft, 0);
-  printf("taken %u dropped %u drawn %u batches %zu overlap %d reads %d\n", taken, dropped, drawn, batches.size(), (int)overlap, A.reads);
+  printf("taken %u dropped %u drawn %u batches %zu overlap %d reads %d packets %d\n", taken, dropped, drawn, batches.size(), (int)overlap, A.reads, A.packets);
   if (chs) printf("chs taken %d busy %d idle %d end %d badsize %d\n", chsTaken, chsBusy, chsIdle, chsEnd, chsBadSize);
   for (auto &s : batches) { printf("BATCH %zu ", s.size()); for (char ch : s) putchar(ch == '\n' ? '|' : ch); printf("\n"); }
   return 0;
@@ -426,6 +430,49 @@ class HudVideo(unittest.TestCase):
         self.assertLess(right, base + 8, (right, base))
         self.assertLess(right, swapped)
 
+
+    def stats(self, out):
+        f = [l for l in out.splitlines() if l.startswith('taken ')][0].split()
+        return {f[i]: int(f[i + 1]) for i in range(0, len(f), 2)}
+
+    def test_hardware_decoder_switch(self):
+        """hud_video_hw: every access unit to the second renderer context, the pictures from Screen's read-back at the HUD size;
+        OpenH264 never opened, the renderer context closed at the end."""
+        out = self.run_exe('loop', self.aus, '-', '', 'hw')
+        self.assertIn('LOG hud video: hardware decoder ready (second renderer context), read back at 248 x 116', out)
+        self.assertNotIn('software decoder ready', out)
+        self.assertNotIn('hardware decoder closed', out)
+        st = self.stats(out)
+        self.assertEqual(st['packets'], 2 + 1 + self.naus)  # sync, format, the SPS / PPS once, then every access unit
+        self.assertGreater(st['reads'], 0)
+        self.assertGreaterEqual(st['drawn'], 3)
+        self.assertEqual(st['overlap'], 0)
+        pics = [l for l in out.splitlines() if l.startswith('BATCH ')][:-1]
+        self.assertTrue(all('|c05 0013000000008301' in b and b.endswith('#end|') for b in pics))
+        # the fake's read-back (a gradient with a moving bar, alpha 255) reaches the HUD, not the clip's picture
+        data = b''.join(bytes.fromhex(l[24:]) for l in pics[0][6:].split('|') if l.startswith('c05 '))
+        w, h, rows = hud_c05.unrle16(data)
+        self.assertEqual((w, h), (248, 116))
+        self.assertIn('LOG hud video: ended, ', out)
+
+    def test_hardware_decoder_switch_clusterhud(self):
+        out = self.run_exe('loop', self.aus, 'chs', '', 'hw')
+        self.assertIn('hardware decoder ready', out)
+        chs = [l for l in out.splitlines() if l.startswith('chs ')][0].split()
+        self.assertGreaterEqual(int(chs[2]), 3)   # pictures taken by the service
+        self.assertEqual(int(chs[10]), 0, out)    # every one 248 x 116 at 0, 0, opaque
+
+    def test_hardware_decoder_fails_open_software_goes_on(self):
+        """No renderer: logged, and OpenH264 decodes the same stream from its first access unit (the keyframe)."""
+        out = self.run_exe('loop', self.aus, '-', '', 'hwfail')
+        self.assertIn('LOG hud video: the hardware decoder could not be opened', out)
+        self.assertIn('LOG hud video: hardware decoder closed: the software decoder (OpenH264) goes on', out)
+        self.assertIn('LOG hud video: software decoder ready (OpenH264)', out)
+        self.assertNotIn('decode error', out)
+        st = self.stats(out)
+        self.assertEqual(st['taken'], self.naus)
+        self.assertGreaterEqual(st['drawn'], 3)
+        self.assertEqual(st['reads'], 0)
 
     def test_bigger_screen_is_averaged_down(self):
         """alt_screen twice hud_video's size ("Map detail" 2x): each HUD pixel is the mean of the 2 x 2 it covers, not one of them.

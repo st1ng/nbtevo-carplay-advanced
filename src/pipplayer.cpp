@@ -100,7 +100,8 @@ void switchText(const char *name, char *out, unsigned cap) {
 }
 // the HUD video's side of the plugin's test channel (hud.h runCmds): the batch beside the command file, then renamed into place (the
 // plugin never sees it half written); the plugin deletes the command file when it takes a batch and writes <file>.done after it
-const char kHvCmd[] = "/dev/shmem/carplaymenu-hudcmd", kHvTmp[] = "/dev/shmem/carplaymenu-hudcmd.hv", kHvDone[] = "/dev/shmem/carplaymenu-hudcmd.done";
+const char kHvCmd[] = "/dev/shmem/carplaymenu-hudcmd", kHvTmp[] = "/dev/shmem/carplaymenu-hudcmd.hv",
+           kHvDone[] = "/dev/shmem/carplaymenu-hudcmd.done";
 bool exists(const char *p) {
   int fd = open(p, 0);
   if (fd < 0)
@@ -179,7 +180,8 @@ void chsSummary() {
     return;
   char m[200], t[32];
   unsigned k = 0;
-  chsAppend(m, k, sizeof m, g_chsDisplay == CHS_DISPLAY_CLUSTER ? "hud video: 30 s, cluster map area: " : "hud video: 30 s, HUD map area: ");
+  chsAppend(m, k, sizeof m,
+            g_chsDisplay == CHS_DISPLAY_CLUSTER ? "hud video: 30 s, cluster map area: " : "hud video: 30 s, HUD map area: ");
   pip::fmtU(t, "pictures taken ", g_chsTaken);
   chsAppend(m, k, sizeof m, t);
   pip::fmtU(t, ", busy ", g_chsBusy);
@@ -327,6 +329,9 @@ __attribute__((constructor)) void cpPip() {
     char s[64];
     switchText("hud_video", s, sizeof s);
     hc.parse(s);
+    hc.hw = switchOn("hud_video_hw");
+    logLine(hc.hw ? "hud video: hud_video_hw on: the hardware decoder (a second renderer context), OpenH264 if it fails"
+                  : "hud video: the software decoder (OpenH264)");
 #ifdef CPPIP_CHS
     g_chsDisplay = hc.display == 1 ? CHS_DISPLAY_CLUSTER : CHS_DISPLAY_HUD;
     pip::HvIo io = { hvPut, hvPending, hvDone, hvClearDone, hvDump, chsPicture, chsIdle, chsEnd, hvNeedKey };

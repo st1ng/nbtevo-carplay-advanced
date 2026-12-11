@@ -32,10 +32,10 @@ namespace pip {
 enum {
   kHvMaxW = 800,  // the G30 / Supra cluster's picture-in-picture frame (hud_video's 10th number 1)
   kHvMaxH = 480,
-  kHvMaxColours = 255,     // the box index is a byte (car 2026-12-09: 64 / 128 / 255 tried)
-  kHvSeg = 438,            // C05 data bytes a call by default (the 448-byte calls of older test channels; 10 are the header)
-  kHvSegMax = 2002,        // one MOST High block: 2012 bytes with the header (tx 1)
-  kHvBatchMax = 64000,     // the plugin reads up to 65535 bytes of a batch
+  kHvMaxColours = 255,  // the box index is a byte (car 2026-12-09: 64 / 128 / 255 tried)
+  kHvSeg = 438,         // C05 data bytes a call by default (the 448-byte calls of older test channels; 10 are the header)
+  kHvSegMax = 2002,     // one MOST High block: 2012 bytes with the header (tx 1)
+  kHvBatchMax = 64000,  // the plugin reads up to 65535 bytes of a batch
   kHvDataMax = kHvMaxW * kHvMaxH * 21 / 10 + 16
 };
 
@@ -57,8 +57,8 @@ inline u32 hvDiv(u32 a, u32 b) {
 // ---- N colours from BGRA (median cut on RGB555, count-weighted, no dithering) ----------------------------------------------
 struct HvQuant {
   u32 hist[32768];
-  u16 entries[32768];  // the distinct RGB555 colours present
-  u8 lut[32768];       // colour -> box
+  u16 entries[32768];        // the distinct RGB555 colours present
+  u8 lut[32768];             // colour -> box
   u16 pal16[kHvMaxColours];  // the boxes' colours, F54 16-bit (0x8000 | RGB555)
   u32 nEntries, nBoxes;
   u32 boxLo[kHvMaxColours], boxHi[kHvMaxColours], boxN[kHvMaxColours];  // boxN: pixels in the box, kept on each split
@@ -66,7 +66,9 @@ struct HvQuant {
   static u32 comp(u16 c, u32 axis) {
     return axis == 0 ? (c >> 10) & 31 : axis == 1 ? (c >> 5) & 31 : c & 31;
   }
-  u32 boxCount(u32 b) const { return boxN[b]; }
+  u32 boxCount(u32 b) const {
+    return boxN[b];
+  }
   u32 countOf(u32 lo, u32 hi) const {
     u32 t = 0;
     for (u32 i = lo; i < hi; i++)
@@ -427,10 +429,13 @@ struct HvIo {
 
 struct HvConfig {
   u32 w, h, colours, seg, tx, sender, keep, display;  // display: 0 the HUD, 1 the cluster (picture-in-picture, sender 1)
-  u32 handle;  // the C05 handle (11th number; 0x18 = the 6WB cluster's top strip); default 0x13, the junction view
+  u32 handle;      // the C05 handle (11th number; 0x18 = the 6WB cluster's top strip); default 0x13, the junction view
   int x, y, term;  // term: the HUDTerminal (12th number, 0 or 2); -1 the plugin's (hud_inst)
+  bool
+      hw;  // the test switch hud_video_hw (not in hud_video's numbers): decode with the hardware (pipdecoder.h) instead of OpenH264
   void defaults() {
     w = 248, h = 116, colours = 8, x = 0, y = 0, seg = kHvSeg, tx = 0, sender = 0, keep = 0, display = 0, handle = 0x13, term = -1;
+    hw = false;
   }
   // "[w] [h] [colours] [x] [y] [seg] [tx] [sender] [keep %] [display] [handle] [terminal]" (numbers decimal or 0x..)
   void parse(const char *s) {
@@ -450,7 +455,10 @@ struct HvConfig {
       if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) {
         s += 2;
         for (;; s++) {
-          int d = *s >= '0' && *s <= '9' ? *s - '0' : *s >= 'a' && *s <= 'f' ? *s - 'a' + 10 : *s >= 'A' && *s <= 'F' ? *s - 'A' + 10 : -1;
+          int d = *s >= '0' && *s <= '9'   ? *s - '0'
+                  : *s >= 'a' && *s <= 'f' ? *s - 'a' + 10
+                  : *s >= 'A' && *s <= 'F' ? *s - 'A' + 10
+                                           : -1;
           if (d < 0)
             break;
           a = a * 16 + d;
@@ -490,8 +498,16 @@ struct HudVideo {
   A *api;
   HvIo io;
   HvConfig cfg;
-  void *sw;            // the software decoder (h264sw.h; OpenH264): no renderer context, nothing shared with CarPlay's own video
-  u8 *yuv;             // the newest decoded picture, I420 without padding (yw x yh)
+  void *sw;  // the software decoder (h264sw.h; OpenH264): no renderer context, nothing shared with CarPlay's own video
+  // hud_video_hw (test switch): NBT-AAD's hardware path instead. A second context of the factory mm-renderer decodes (IVA-HD) into a
+  // hidden window and Screen scales it into a cfg.w x cfg.h read-back on a thread of its own (pipdecoder.h Decoder in plain mode,
+  // Capture). The software decoder was made because a CarPlay drop (reason 248, car 2026-12-02) came with this path; such drops came
+  // again without it (2026-12-09), hence the switch for the A / B test (docs/NEXT_CAR_SESSION.md). Any failure of the hardware path
+  // closes it and the software decoder goes on (from the next keyframe, which is asked for).
+  Decoder<A> *dec;
+  Capture<A> *cap;
+  bool hwOn, hwOpen;
+  u8 *yuv;  // the newest decoded picture, I420 without padding (yw x yh)
   u32 yw, yh, yuvCap;
   u16 xmap[kHvMaxW + 1], ymap[kHvMaxH + 1];  // the decoded picture's columns / rows that make up each of cfg.w x cfg.h (box edges)
   u32 mapW, mapH, errors;
@@ -515,6 +531,10 @@ struct HudVideo {
     io = f;
     sw = 0;
     yuv = 0;
+    dec = 0;
+    cap = 0;
+    hwOn = cfg.hw;
+    hwOpen = false;
     yw = yh = yuvCap = mapW = mapH = errors = 0;
     feedFd = -1;
     decOpen = busy = fresh = everShown = false;
@@ -530,6 +550,14 @@ struct HudVideo {
     px = (u16 *)a->malloc_(c.w * c.h * 2);
     batch = (char *)a->malloc_(kHvBatchMax + 1);
     q = (HvQuant *)a->malloc_(sizeof(HvQuant));
+    if (hwOn) {
+      dec = (Decoder<A> *)a->malloc_(sizeof(Decoder<A>));
+      cap = (Capture<A> *)a->malloc_(sizeof(Capture<A>));
+      if (!dec || !cap)
+        return false;
+      dec->init(a);
+      memset(cap, 0, sizeof *cap);
+    }
     return pic && au && data && px && batch && q;
   }
   bool connectFeed(u16 port) {
@@ -634,6 +662,8 @@ struct HudVideo {
     b = b < 0 ? 0 : b > 255 ? 255 : b;
   }
   void toBgra() {
+    if (hwOn)
+      return;  // the hardware read-back is already cfg.w x cfg.h BGRA in pic
     if (mapW != yw || mapH != yh) {
       for (u32 x = 0; x <= cfg.w; x++)
         xmap[x] = (u16)hvDiv(x * yw, cfg.w);
@@ -705,14 +735,77 @@ struct HudVideo {
       logNum("hud video: picture sent, ", n, " bytes coded, colours ", q->nBoxes, "");
     return true;
   }
+  // the hardware path closed (a failure): the software decoder from the next keyframe
+  void hwClose(const char *why) {
+    if (g_log) {
+      g_log(why);
+      g_log("hud video: hardware decoder closed: the software decoder (OpenH264) goes on");
+    }
+    if (hwOpen) {
+      cap->stop();
+      dec->close();
+    }
+    hwOpen = hwOn = false;
+    yw = yh = 0;  // pic holds a read-back, not a decoded picture: nothing to send until OpenH264 has one
+    fresh = false;
+    if (io.needKey) {
+      io.needKey();
+      keyAskedAt = api->now_us();
+    }
+  }
+  // one access unit to the hardware decoder
+  void hwFeed(u32 n) {
+    if (!hwOpen) {
+      dec->plainSize(cfg.w, cfg.h);
+      if (!dec->open() || !cap->start(api, dec)) {
+        hwClose("hud video: the hardware decoder could not be opened");
+        return;
+      }
+      hwOpen = true;
+      logNum("hud video: hardware decoder ready (second renderer context), read back at ", cfg.w, " x ", cfg.h, "");
+    }
+    if (dec->decode(au, n) < 0) {
+      if (!dec->configured && !dec->failed) {  // no keyframe yet: wait for one
+        unsigned long long t = api->now_us();
+        if (io.needKey && t - keyAskedAt > 2000000ull) {
+          keyAskedAt = t;
+          io.needKey();
+          if (keyAsks++ < 10 && g_log)
+            g_log("hud video: keyframe asked (hardware decoder waiting for SPS / PPS / IDR)");
+        }
+        return;
+      }
+      hwClose("hud video: the hardware decoder refused an access unit");
+    }
+  }
+  // the newest read-back: 1 a new picture in pic, 0 none
+  int hwTake() {
+    int k = cap->take(pic);
+    if (k < 0) {
+      hwClose("hud video: the hardware read-back failed");
+      return 0;
+    }
+    if (k > 0) {
+      for (u32 i = 3; i < cfg.w * cfg.h * 4; i += 4)
+        pic[i] = 255;  // opaque, whatever alpha the read-back left
+      yw = cfg.w, yh = cfg.h;
+      lastPicAt = api->now_us();
+    }
+    return k;
+  }
   // one turn; false = the session ends
   bool step() {
     int r = readUnit();
     if (r < 0)
       return false;
+    u32 n = 0;
     if (r > 0) {
-      u32 n = auWant;
+      n = auWant;
       auWant = 0;
+      if (hwOn)
+        hwFeed(n);  // may close the hardware path: then OpenH264 takes this unit
+    }
+    if (r > 0 && !hwOn) {
       if (!sw) {
         sw = h264swOpen();
         if (!sw) {
@@ -723,9 +816,9 @@ struct HudVideo {
         decOpen = true;
         if (g_log)
           g_log("hud video: software decoder ready (OpenH264)");
-          if (cfg.sender == 0)
-            logNum("hud video: C05 handle ", cfg.handle, ", terminal ", cfg.term < 0 ? 99u : (u32)cfg.term,
-                   " (99: the plugin's, hud_inst)");
+        if (cfg.sender == 0)
+          logNum("hud video: C05 handle ", cfg.handle, ", terminal ", cfg.term < 0 ? 99u : (u32)cfg.term,
+                 " (99: the plugin's, hud_inst)");
       }
       H264Pic p;
       int k = h264swDecode(sw, au, n, &p);
@@ -746,6 +839,8 @@ struct HudVideo {
         k = 0;
       r = k;
     }
+    if (hwOn)
+      r = hwOpen ? hwTake() : 0;
     if (r > 0) {
       if (fresh)
         dropped++;  // the one before was never drawn: the plugin is still busy
@@ -805,6 +900,15 @@ struct HudVideo {
     return true;
   }
   void stop() {
+    if (hwOpen) {
+      cap->stop();
+      dec->close();
+    }
+    hwOpen = false;
+    api->free_(dec);
+    api->free_(cap);
+    dec = 0;
+    cap = 0;
     if (sw)
       h264swClose(sw);
     sw = 0;
