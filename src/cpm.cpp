@@ -2047,6 +2047,19 @@ void mapRead(int *hv, int *as) {
   for (int i = 0; i < n; i++)
     as[i] = t[i];
 }
+// a / b (b > 0) by shift and subtract: a "/" by a variable needs __aeabi_idiv, which the head unit's libc does not have (a missing
+// EABI import made the HMI refuse the plugin, car 2026-11-13); as hudshapes.h's udiv, here so this block also builds on its own
+int divPos(int a, int b) {
+  unsigned n = a < 0 ? 0u - (unsigned)a : (unsigned)a, q = 0, r = 0;
+  for (int i = 31; i >= 0; i--) {
+    r = (r << 1) | ((n >> i) & 1u);
+    if (r >= (unsigned)b) {
+      r -= (unsigned)b;
+      q |= 1u << i;
+    }
+  }
+  return a < 0 ? -(int)q : (int)q;
+}
 int nearest(int v, const int *set, int n) {
   int best = 0;
   for (int k = 1; k < n; k++)
@@ -2060,8 +2073,8 @@ void mapLevels(int &size, int &col, int &dpi, int &det) {
   mapRead(hv, as);
   size = hv[9] == 1 ? 2 : hv[3] < 0 ? 1 : 0;
   col = hv[2] == 64 ? 0 : hv[2] == 128 ? 1 : hv[2] == 0 ? 2 : -1;
-  det = nearest(as[0] * 10 / (kMapW[size] ? kMapW[size] : 248), kDets, 3);
-  dpi = nearest(as[7] * 10 / kDets[det], kDpis, 3);
+  det = nearest(divPos(as[0] * 10, kMapW[size] ? kMapW[size] : 248), kDets, 3);
+  dpi = nearest(divPos(as[7] * 10, kDets[det]), kDpis, 3);
 }
 void prefWrite(const char *key, const char *value) {
   char p[160];

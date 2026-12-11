@@ -1110,7 +1110,8 @@ long write(int fd, const void *pv, size_t n) {
           u32 nm = patch_ident(pk + 9, ml, mb);
           memcpy(pk + 9, mb, nm);
           nl = 9 + nm + 1;
-          char b[320], th[96] = "";
+          char b[320], th[96];
+          th[0] = 0; /* not = "": that zeroes all 96 bytes through __aeabi_memclr8, which the unit's libc lacks */
           if (ident_theme[0])
             snprintf(th, sizeof th, ", theme asset id %s in %u CarPlay transport(s)", ident_theme, ident_themed);
           snprintf(b, sizeof b, "IdentificationInformation patched %u -> %u bytes, params%s%s\n", ml, nm, ident_ids, th);

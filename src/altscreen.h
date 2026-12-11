@@ -574,7 +574,8 @@ static void *as_displays(void *r) {
     g_cf.release(alt2);
   g_cf.release(r); /* main0 belonged to r: not used after this */
   if (as_due()) {
-    char b[160], b2[48] = "";
+    char b[160], b2[48];
+    b2[0] = 0;  // not = "": that zeroes all 48 bytes through __aeabi_memclr8, which the unit's libc lacks
     if (alt2)
       snprintf(b2, sizeof b2, ", second alternate %dx%d (alt_screen2)", alt2w, alt2h);
     snprintf(b, sizeof b, "displays: main %dx%d, alternate %dx%d added%s (%d entries)", (int)w, (int)h, g_as_w, g_as_h, b2,
