@@ -456,6 +456,12 @@ static void *as_alt_display_of(const char *uuid, int w, int h);
 static void *as_alt_display(void) {
   return as_alt_display_of(AS_UUID, g_as_w, g_as_h);
 }
+/* "Force HUD black" on: the user's switch hud_black, or hud_black_forced, which the menu writes while Guidance in HUD runs in
+   Apple Maps or Waze mode (their grey card and black bar need the dark appearance to be cut out of the picture) */
+static int as_black_on(void) {
+  return flag_set("hud_black") || flag_set("hud_black_forced");
+}
+
 static void *as_alt_display_of(const char *uuid, int w, int h) {
   void *d = g_cf.dict_new(0, 0, g_cf.key_cb, g_cf.val_cb);
   if (!d)
@@ -480,7 +486,7 @@ static void *as_alt_display_of(const char *uuid, int w, int h) {
       g_cf.release(adj);
     /* "Force HUD black" (hud_black): dark (mode 1), always (setting 2) from the start, as LIVI's info.rs describes a dark cluster;
        as_black sends the same as commands after showUI */
-    int black = flag_set("hud_black");
+    int black = as_black_on();
     as_set_int(d, "uiAppearanceMode", black);
     as_set_int(d, "uiAppearanceSetting", black ? 2 : 0);
     as_set_int(d, "mapAppearanceMode", black ? 1 : g_as_map_app < 0 ? 0 : g_as_map_app);
@@ -2034,9 +2040,9 @@ static void as_ui_watch(void *ses, u32 gen) {
   as_log("showUI: watching alt_screen_url (every second)");
   char u[sizeof g_as_url], b[260];
   u32 keys = 0;
-  int black = flag_set("hud_black");
+  int black = as_black_on();
   while (as_ui_sleep(gen, 1000)) {
-    if (flag_set("hud_black") != black) {
+    if (as_black_on() != black) {
       black = !black;
       as_black(ses, black);
     }
@@ -2106,7 +2112,7 @@ static void *as_ui_thread(void *arg) {
       snprintf(b, sizeof b, "showUI: no new keyframe within 3 s (keyframes %u, frames %u -> %u)", k0, f0, g_as_frames_seen);
     as_log(b);
   }
-  if (alive && flag_set("hud_black"))
+  if (alive && as_black_on())
     as_black(ses, 1);
   if (!alive)
     as_log("showUI: torn down: stopped");

@@ -192,6 +192,19 @@ class MenuGuidanceUrl(unittest.TestCase):
             self.assertEqual(self.url(d, 2, 1), self.CARD)        # Apple Maps mode: the card alone
             self.assertEqual(self.url(d, 2, 2), self.GUIDE)       # Waze mode: the bar over the map, the player crops it
 
+    def test_apple_and_waze_modes_force_black(self):
+        # 2026-12-11: Apple Maps / Waze mode need the dark appearance: the menu writes hud_black_forced, greys "Force HUD black" (269)
+        cpm = (ROOT / 'src' / 'cpm.cpp').read_text()
+        ticks = cpm[cpm.index('void mapTicks() {'):]
+        ticks = ticks[:ticks.index('\n}\n')]
+        self.assertIn('bool forced = on && card && guideMode() != 0;', ticks)
+        self.assertIn('hud_black_forced', ticks)
+        self.assertIn('const unsigned kRowsBlack[] = { 269 };', cpm)
+        alt = (ROOT / 'src' / 'altscreen.h').read_text()
+        self.assertNotIn('flag_set("hud_black")) ', alt)
+        self.assertIn('return flag_set("hud_black") || flag_set("hud_black_forced");', alt)
+        self.assertEqual(alt.count('flag_set("hud_black")'), 1)  # only inside as_black_on
+
     def test_guidance_settings_page(self):
         t = (ROOT / 'plugin' / 'CarPlayMenu.xml').read_text()
         app = ET.fromstring(t[t.index('<pluginApps'):]).find('pluginApp')

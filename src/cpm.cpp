@@ -2215,6 +2215,7 @@ const Pick kMapDet[5] = { { 205, 206, "100", "1x" }, { 557, 558, "125", "1.25x" 
                           { 561, 562, "175", "1.75x" }, { 213, 214, "200", "2x" } };
 const Pick kGuide[3] = { { 569, 570, "0", "With map" }, { 573, 574, "1", "Apple Maps mode" }, { 577, 578, "2", "Waze mode" } };
 const unsigned kRowsGuide[] = { 566 };  // the "Guidance settings >" button
+const unsigned kRowsBlack[] = { 269 };  // "Force HUD black"
 const Pick kMostTx[3] = { { 228, 229, "auto", "Automatic" }, { 232, 233, "0", "Type 0" }, { 236, 237, "1", "Type 1" } };
 // clusterhud prefs as checkboxes: the file with its value when ticked, none when not (read when the service starts)
 const Pick kPrefBox[3] = { { 218, 219, "near_off_carplay", "Map covers the arrow" },
@@ -2449,6 +2450,20 @@ void mapTicks() {
   pickTick(kMapDet, 5, det);
   pickTick(kGuide, 3, guideMode());
   rowsShow(kRowsGuide, 1, mode == 2);  // "Guidance settings >" only while Guidance in HUD is the pick
+  // Apple Maps / Waze mode cut the grey card / black bar out of the dark appearance: "Force HUD black" is forced on (its own switch
+  // hud_black stays as the user left it; altscreen.h reads hud_black_forced too) and its row is ticked and greyed while so
+  bool forced = on && card && guideMode() != 0;
+  char f[128];
+  snprintf(f, sizeof f, "%s/hud_black_forced", kCfgDir);
+  if (forced != flagGet(f)) {
+    if (forced)
+      fileWrite(f, "1\n");
+    else
+      unlink(f);
+  }
+  g_app->updateModel(g_options[OPT_BLACK].model, forced || g_options[OPT_BLACK].on);
+  if (on)
+    rowsEnable(kRowsBlack, 1, !forced);
 }
 int mostTxLevel() {
   char p[160];
