@@ -7,12 +7,84 @@ restart, nothing outside this plan that changes the car without asking, no phone
 photos in commits, `sloginfo` only through `car_session.py bootlog` (it blanks Wi-Fi credentials and BT addresses), 5-minute limit
 on every long command.
 
+## TOP PRIORITY before the session: implement CarPlay corner masks (MINI full-width screen)
+
+The user's request (2026-12-11). The MINI's main screen has rounded left and right corners. With corner masks, CarPlay can
+use the full 1280 px width and the iPhone draws its UI around the corners: nothing is hidden under them, and the car
+doesn't have to crop. The idea comes from iDrive 8, which uses this on its "stage" display (findings in MINIHU worktree
+`idrive8-ultra-ab8cfb`, `docs/IDRIVE8_CARPLAY_ULTRA.md`).
+
+How Apple's receiver does it (iDrive 8, Cinemo on Apple's Communication Plug-in R16, receiver 450.14; MINI OS 9 and
+Neue Klasse 480.7.1 have it too):
+1. **Advertise:** `/info`'s display entry carries `cornerMasks` true (`libNmeCarPlay.so` 0x10c3c0, next to `safeArea`,
+   `initialViewArea` and the appearance keys). The receiver feature is `CARPLAY_ENABLED_FEATURE_CORNER_MASKS`.
+2. **Send the mask:** the mask goes back in the **screen stream's SETUP response** under the key `topLeftCornerMask`
+   (0x10b9b8, beside `_ScreenSetup`). BMW's daemon loads it from `/etc/cinemo/CornerMask.png`, a 40 x 40 8-bit grayscale
+   PNG, and passes the bytes to `AirPlayReceiverSessionScreen_SetCornerMask` / `ScreenStreamSetCornerMask(ref, bytes, len)`.
+   One corner is sent; iOS probably mirrors it to the other three (inferred from the key name).
+
+**Correction (2026-12-11, IDC23 disassembly): the mask normally goes from the iPhone to the car.**
+- In IDC23's `libcarplay_plugin.so`, `AirPlayReceiverSessionSetup` (0x190740) looks for `topLeftCornerMask` in the iPhone's
+  **SETUP request** (`CFLDictionaryContainsKey` / `CFDictionaryCopyData`) and keeps it on the stream (+0x50).
+- It then hands it over: `AirPlayReceiverSessionScreen_SetCornerMask` (0x1986cc) -> BMW's `ScreenStreamSetCornerMask` ->
+  `onCornerMask` -> the Java video surface (`CornerMaskCallback`, which caches it), and the car rounds the video's corners
+  itself.
+- `cornerMasks` true says "I can mask the corners you send me". It does not tell the iPhone about the screen's corners. The
+  tool for that is the `safeArea` of a view area, see below.
+- iDrive 8's `/etc/cinemo/CornerMask.png` and IDC23's `dummy_corner_mask.png` (both 40 x 40) are local files. Whether one is
+  ever sent to the iPhone is not shown, so the build tests both directions.
+
+Built on this branch (uncommitted; `src/altscreen.h` "corner masks", `tests/test_corner_mask.py`, 8 tests):
+- **Switch file `corner_mask`** `"[radius 0 | 8..200] [where 0|1|2]"` in the settings folder. Read once, so Restart to
+  apply. It works without the `alt_screen` probe. Log lines `corner: ...` in `/dev/shmem/cppinch.log`.
+- **Receive (an empty file, or radius 0).** `cornerMasks` true goes on the main display entry. If the iPhone sends a
+  `topLeftCornerMask` (stream 110 entry or top level), it is logged and written to `/dev/shmem/corner_mask.png`. Nothing
+  applies it: Connectivity draws the video unmasked.
+- **Both ways (a radius).** On top of receiving, our own mask goes into the SETUP answer for stream 110:
+  - generated: radius x radius, 8-bit grayscale, 0 = cut away, 255 = shown, anti-aliased;
+  - or `corner_mask.png` from the settings folder, sent as it is;
+  - `where`: 0 = the stream-110 entry of `streams`, 1 = the answer's top level, 2 = both.
+
+Car test (K1 below), reconnect the iPhone after each change:
+
+    touch /var/opt/hmi/data/rw/carplaymenu/corner_mask            # receive; Restart to apply
+    grep corner: /dev/shmem/cppinch.log                           # "SETUP request: topLeftCornerMask in stream 110, N bytes (PNG), written ..."
+    ls -l /dev/shmem/corner_mask.png                              # copy it to BACKUP and look at it
+    echo 40 > /var/opt/hmi/data/rw/carplaymenu/corner_mask        # both ways; then '40 1', '40 2'; photograph the corners each time
+    rm /var/opt/hmi/data/rw/carplaymenu/corner_mask               # off
+
+If no mask arrives and nothing changes: repeat with the `alt_screen` probe on and `cs ultra 450.14` (the receiver says
+280.33.8, older than the feature). If the iPhone sends a mask, applying it is our job (the HMI or the video path).
+
+**For the MINI's own rounded corners, view areas are the better tool (built, uncommitted).**
+- Test switch `main_view` `"<left> <right> [top] [bottom] [extendedFeatures 0|1]"`: the main display entry gets one
+  view area of its whole size, with `safeArea` inset by those pixels, and `initialViewArea` 0.
+- The map is drawn under the corners; the dock, buttons and status bar should stay inside the safe area.
+- Insets are in the main display's pixels as Connectivity reports them: 1184 x 480 with Full-screen, or what
+  `screen_size` says. Each inset must be under a third of its side.
+- Fifth number 1 also adds `viewAreas` to `/info`'s `extendedFeatures`. Careful: with `altScreen` added too, the iPhone tore
+  the session down on 2026-11-30.
+- Read once, so Restart to apply. It works without the `alt_screen` probe. Log lines `view: ...`.
+- `tests/test_corner_mask.py` class `MainView` covers it.
+- The 1280 px slot itself still needs a layout patch: today's Full-screen is 1184 / slot 1180 (`iniwide.h`, `pbwpatch.h`).
+  Until then, test the safe area at 1184.
+
+Car test of view areas (K2 below), reconnect the iPhone after each change:
+
+    echo '40 40' > /var/opt/hmi/data/rw/carplaymenu/main_view     # Restart to apply
+    grep view: /dev/shmem/cppinch.log                             # "view: main display 1184x480: view area 1184x480 at 0,0, safe area 1104x480 at 40,0"
+    echo '80 80' > /var/opt/hmi/data/rw/carplaymenu/main_view     # does the dock / status bar move in? photo of each side
+    echo '40 40 0 0 1' > /var/opt/hmi/data/rw/carplaymenu/main_view   # nothing moved: with viewAreas in extendedFeatures (watch for a TEARDOWN after /info)
+    rm /var/opt/hmi/data/rw/carplaymenu/main_view                 # off
+
 ## Plan for the session (in order; about 2.5 h, driving parts marked)
 
 Commands: `python3 tools/car_session.py <cmd>` is written `cs <cmd>` below.
 
 | # | step | how | look for / record |
 |---|---|---|---|
+| K1 | **Corner masks, FIRST after B1 (top priority, parked):** the build with the corner-mask switch (see "TOP PRIORITY" above): `corner_mask` empty (receive), then 40 / '40 1' / '40 2' (both ways); Restart to apply; reconnect the iPhone each time | switch files (no menu row yet); `grep corner: /dev/shmem/cppinch.log`; `/dev/shmem/cppinch.log` (`/info` display entry with `cornerMasks`, the screen SETUP reply with `topLeftCornerMask`) | does the iPhone send a `topLeftCornerMask` (keep `/dev/shmem/corner_mask.png`)? with ours sent: any change at the corners (photo of each corner, dock and status bar)? Nothing changes: repeat with `cs ultra 450.14` (then `950.7.1`), reconnect each time (the override works only while the `alt_screen` probe is on: it sits in the probe's AirPlayCopyServerInfo hook; log `info: sourceVersion 280.33.8 -> 450.14`). CarPlay drops: switch off, note the log |
+| K2 | **Main view area, right after K1 (parked):** `main_view` 40 40, then 80 80, then `40 40 0 0 1` (see "view areas" above); Full-screen on; Restart to apply and reconnect each time | switch files; `grep view: /dev/shmem/cppinch.log`; the `SETUP request` lines (probe on) | do the dock, status bar and buttons move in from the sides while the map still fills the screen (photo of each side)? Nothing changes: the 280.33.8 receiver may need `viewAreas` in extendedFeatures (the 5th number), then `cs ultra 450.14`. CarPlay drops: switch off, note the TEARDOWN reason |
 | A1 | Unit reachable, state as left on 2026-12-09 | `./carplay-advanced.sh status --yes` | 1.6.0-beta.1-era build, `hud_video.off`, `alt_screen` "408 120 2 1 2 16 1 300 10" |
 | A2 | **Why CarPlay did not connect by itself** (morning of 2026-12-10): before anything else, from a cold start (ignition off > 2 min, on, wait) | `cs bootlog` (then `cs bootlog <word>` to narrow) | is the iPhone seen (Wi-Fi association, Bonjour), does iAP2 start, a TEARDOWN / error at the start; clusterhud's start time against CarPlay's (the client spawns the service without waiting) |
 | B1 | Install 1.6.0-beta.3 with clusterhud as the sender; one reboot | `./carplay-advanced.sh install --cluster chs --yes --restart-hmi` | installer output: clusterhud 0.5.0 -> 0.5.1 replaced; menu entry back after the reboot |
@@ -35,6 +107,9 @@ Commands: `python3 tools/car_session.py <cmd>` is written `cs <cmd>` below.
 | G1 | **Reason-248 A/B** (open since 2026-12-09, parked): screen away and back five times with the HUD map off, then five times with it on | BMW menu / CarPlay button; `cs mmipod`; `/dev/shmem/cppinch.log` TEARDOWN lines | drops (reason 248) only with the map on? |
 | H1 | Open items while driving: long street names (item 10), the HUD going blank mid-drive (`cs prefs hud_sel_poll=1`, watch `cs log`), BMW navigation started during CarPlay guidance (factory signs from the HMI, clusterhud 0.4.0) | `cs log 80`, photos | what shows; `factory` lines in the log |
 | U1 | **CarPlay Ultra check** (parked, 15 min; the `alt_screen` probe on, as left): does the iPhone offer Ultra to a receiver that says it is newer, and to a car that names a car maker's theme? Three rounds, each against the one before; reconnect the iPhone each time (unplug, or iPhone Wi-Fi off / on: identification, `/info` and SETUP come only with a new connection) | (a) `cs ultra` (baseline: identification params, `/info` line, the iPhone's SETUP requests); (b) `cs ultra 950.7.1`, reconnect, `cs ultra`; (c) `cs ultra theme 44C9FA31EC:985:19.0` (LIVI's example theme), reconnect, `cs ultra`; at the end `cs ultra theme off`, `cs ultra off`, reconnect | (b) the `info: sourceVersion 280.33.8 -> 950.7.1` line; (c) `IdentificationInformation patched ... theme asset id 44C9FA31EC in 1 CarPlay transport(s)` (0 transports: our identification has no param 24 / 16, note the params list), then `IdentificationAccepted` (an `IdentificationRejected` = the iPhone refuses the field from this accessory: CarPlay does not start that time; `cs ultra theme off` and reconnect). In the iPhone's SETUP requests anything new against the baseline: a `features` list, `vehicleState`, `uiSync`, theme / image-archive keys, data streams of type 130 with a `clientTypeUUID`. Offered = Ultra is negotiable (our receiver cannot answer `enabledFeatures` yet: next step is a build that does). Nothing new, or a TEARDOWN right after `/info` (as with LIVI's keys on 2026-11-30): out of reach, note the reason. CarPlay must work as before after `off` |
+| S1 | **Image samples for HMIEmu** (parked, 15 min, alongside D2 / D3 / V1 / V2; the alternate screen taken: `alt_screen` 5th number 2, a route on Apple Maps): for each alternate-screen size tried, keep the iPhone's own stream and the picture as the player reduced it, so HMIEmu can replay them on the emulated clusters / HUDs offline. Sizes: 248 x 116 (normal HUD), 408 x 120 (Full HUD), 496 x 232 (2x), 304 x 44 (6WB cluster strip, V1), 640 x 480 (default), and V2's second size | after each Restart to apply / reconnect with a new `alt_screen` size and a few seconds of map: `cs samples <label>` (e.g. `cs samples hud-normal`, `cs samples strip-6wb`); day and night once each at 248 x 116 | `samples/<WxH>-<label>-<time>/`: `cluster.h264` (parameter sets + every picture since the last keyframe), `hudvideo-<w>x<h>.png` / `.bgra`, `switches.txt`, `cppip.log`. No cluster.h264 = the stream is not taken. Samples are map pictures of where the car stands: keep them in BACKUP only (never committed), as the other session data |
+| V1 | **CarPlay in the 6WB cluster's top strip** (only on a BMW with a **6WB** cluster; skip on the F54; parked, 20 min, HUD debug log on): the small C05 slot at the top of the cluster's navigation area, Road_Icon_11_1 / 2 (handles 0x18 / 0x19 on HUDTerminal **82/00**; the emulated 6WB: 305 x 44, the slot clips to it, drawn at display x ~489..794, y ~89..133, HMIEmu `bmw-6wb.md` 8.3). First its real size, then the iPhone asked for a screen of that size and the stream played into it | 1. `cs hudcall @0 'c04 0018' 'c04 001801' 'c04 0019' 'c04 0017'` (size of the strip, both forms, and of Top_Frame_11); 2. `echo 304 44 2 1 2 16 1 > /var/opt/hmi/data/rw/carplaymenu/alt_screen` (w a multiple of 4: 305 -> 304; or the answered size), `echo '304 44 16 0 0 2002 1 0 0 0 0x18 0' > /var/opt/hmi/data/rw/carplaymenu/hud_video` (handle 0x18 on 82/00, MOST High), Restart to apply; `cs samples strip-6wb`; 3. the same with tx 0 / seg 438 if tx 1 is refused; 4. back: `alt_screen` / `hud_video` as before, Restart to apply | 1. `fkt c04 op d 0018 <w> <h>` (expected 0131 002c = 305 x 44; 0 x 0 = the handle is not there: the BMW navigation has not set the second name set up, run a BMW route once first). 2. Does the iPhone accept a 304 x 44 display (SETUP stream 111 in `cppinch.log`, not refused)? what does it draw there (map strip, turn card, nothing)? the strip in the cluster (photo), pictures a second (`cppip.log` "picture sent"), and the cluster's own navigation coming back after the stream ends (the player clears 0x18). An ErrorAck on C05 0x18: note its code |
+| V2 | **Several alternate screens at once** (parked, 15 min, after V1 or with the HUD map): does the iPhone set up two type-111 streams when /info lists two alternate displays (iDrive 8 lists two: `KOMBI_DISPLAY` and `STAGE_DISPLAY`, carplay.conf; see `docs/IDRIVE8_CARPLAY_ULTRA.md` of the idrive8-ultra research)? Probe only: our take path takes one stream, so a SETUP asking for two is refused whole and the alternate screen may stop for that session | `echo 304 44 > /var/opt/hmi/data/rw/carplaymenu/alt_screen2` (the second display, e.g. the 6WB strip besides the HUD's 248 x 116; any w >= 64, h >= 16), reconnect the iPhone; `cs ultra` (it prints the SETUP requests) or `grep -a "SETUP\|displays" /dev/shmem/cppinch.log`; then `rm /var/opt/hmi/data/rw/carplaymenu/alt_screen2`, reconnect | `displays: ... second alternate 304x44 (alt_screen2) (3 entries)`. Then the iPhone's SETUP: two streams 111 in one SETUP (with which keys tell them apart: uuid? streamConnectionID?), two SETUPs, or only one (which display it chose). Two streams asked = a player per stream is worth building (one HUD, one cluster strip); one = the iPhone serves one alternate display, pick per car |
 | Y1 | *Optional, ask first (reinstalls):* **the HUD-only install** on the F54 (`./carplay-advanced.sh install --hud --cluster chs --yes`), then CarPlay map in HUD / CarPlay guidance in HUD from the HUD-only menu, Restart to apply | `cs snap map`; `pidin -p Connectivity` arguments / `/dev/shmem/cppinch.log` after the reboot | the wrapper only while a picture row is on, `no_pinch` written; the HUD picture as in D1 / N1; touchpad and knob as stock; row off + Restart: the original Connectivity again. Then back to the full install (B1's command) |
 | Z1 | Wrap up: leave the car on the best settings found (map on, default MOST), copy everything | `cs fetch`, `cs report` | `BACKUP/session-<date>/`; the clusterhud report for the clusterhud session |
 
@@ -55,6 +130,14 @@ Built for this session (car-untested; details in AGENTS.md):
   `alt_screen_url.prev`.
 - The HUD-only install (`--hud`) has the HUD picture rows and their HUD settings too (Y1); Connectivity is wrapped only while
   one is on.
+- 6WB cluster strip (V1): `hud_video`'s 11th and 12th numbers are the C05 handle (decimal or 0x.., default 0x13, the junction view)
+  and the HUDTerminal (0 / 2; default the plugin's). Another handle than 0x13 is shown with its own SetVisibility (no frame 1 / 3
+  switching) and cleared at the stream's end. `alt_screen` takes heights from 16 (was 64), for strips like 304 x 44.
+  `cs hudcall [@0|@2] '<fkt> <hex>' ...` sends HUDTerminal calls by hand (e.g. ImageGetSize) and prints the answers.
+- Second alternate display (V2): test switch `alt_screen2` "w h" adds a second type-111 display (its own uuid) to /info; logged in
+  `displays: ...`. Probe only (the stream is not played).
+- Image samples (S1): `cs samples <label>` saves `cluster.h264`, the player's picture as PNG / BGRA, the switches and `cppip.log` into
+  `samples/<WxH>-<label>-<time>/` of the session folder, for HMIEmu offline.
 - CarPlay Ultra check (U1), theme: test switch `cp_theme` (an id, or LIVI's `id:version:sdk`, only the id used) adds
   `ThemeAssetIdentifier` to the CarPlay transport groups of the iAP2 identification (librghook.so, every build; logged in
   `/var/iap/rghook.log` with the identification's param ids); `cs ultra theme <id>` / `cs ultra theme off`.

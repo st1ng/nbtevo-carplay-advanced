@@ -403,6 +403,33 @@ plus its own `[TouchScreen]` and a 4096 x 4096 `[TouchPadInput]` (the plugin's t
   screen over a full-width CarPlay on 1703 (on 006 the HMI's own `IsCarPlayFullscreen` handles it, as with the coding); the HUD
   picture box still follows the MINI layout's presence (`hud.h`).
 
+### Corner masks (test switch `corner_mask`, car-unverified)
+
+Apple's R16 display feature, found in iDrive 8, IDC23 and IDCEVO (MINIHU `docs/IDRIVE8_CARPLAY_ULTRA.md`).
+- The receiver announces `cornerMasks` true in a display entry.
+- The iPhone then sends `topLeftCornerMask` (a PNG of one corner) in its screen SETUP **request**, and the receiver rounds
+  the video itself. Evidence: IDC23 `libcarplay_plugin.so` `AirPlayReceiverSessionSetup` 0x190740 -> `ScreenStreamSetCornerMask`
+  -> BMW's Java video surface.
+- It does not tell the iPhone about the screen's corners: that is `safeArea` / `viewAreas`.
+- `src/altscreen.h` "corner masks", switch file `corner_mask` `"[radius 0 | 8..200] [where 0|1|2]"`:
+  - always: `cornerMasks` true on the main display, and the iPhone's mask, if any, logged and kept in
+    `/dev/shmem/corner_mask.png` (not applied);
+  - with a radius, also the untested other direction: our own mask in the SETUP answer for stream 110. It is generated
+    (deflate stored blocks: no compressor), or the settings folder's `corner_mask.png`. `where`: 0 = the stream entry,
+    1 = top level, 2 = both.
+- Independent of the `alt_screen` probe. Read once, so Restart to apply. `tests/test_corner_mask.py` covers it.
+
+### Main view area (test switch `main_view`, car-unverified)
+
+For the MINI's rounded corners: the iPhone draws over the whole main display but keeps its controls in a safe area.
+- `src/altscreen.h` "main view area": the main display entry of `displays` gets `viewAreas` (one area of its whole size)
+  with `safeArea` inset by the switch's pixels, and `initialViewArea` 0.
+- Switch file `main_view` `"<left> <right> [top] [bottom] [extendedFeatures 0|1]"`. Each inset must be under a third of
+  its side, otherwise the entry is left as it was. Fifth number 1 also adds `viewAreas` to `/info`'s `extendedFeatures`.
+- Shares the main-entry edit with `corner_mask` (`as_main_displays`), applied before the `alt_screen` probe copies the
+  entry. Read once, so Restart to apply. Log lines `view: ...`.
+- `tests/test_corner_mask.py` class `MainView` covers it.
+
 ## Knob, touchpad and zoom (`src/pinch.c`)
 
 `libcppinch.so` runs in Connectivity whenever a controller or touchpad option is on. It interposes functions that `libconn_carplay.so`
@@ -1475,7 +1502,7 @@ built and checked against the package's layouts only, **untested in a car** (nor
 | `/var/opt/hmi/data/rw/carplaymenu/` | switches; the generated `Spec_State_Merged.pbw` (MINI) or `Spec_State_Merged-common.pbw` (BMW), `carplay.ini`, `carplay-conn.ini`; the wrappers `mm-ipod` and `Connectivity`; `bin/` copies of the originals; `cluster`; `boot_pending`, `boot_strikes`, `safe_mode`; `menu_v2` |
 | switch files | `fullscreen`, `remap_knob`, `remap_touchpad`, `tap_click`, `two_finger`, `touchpad_mm`, `knob_zoom`, `hud_guidance`, `hud_fill`, `hud_blink`, `hud_colour`, `hud_debug`, `hud_car` |
 | kept by the plugin / installer | `hud_handles`, `hud_handles_2` (the navigation's set-up), `hud_texts_seen` (its text fields, 1.5.0), `idrive6` (the HUD-only install on iDrive 6, 1.5.0), `carplay-conn.ours` (the HUD-only menu wrote `carplay-conn.ini`, 1.5.0), `cluster` |
-| test switches | `fullscreen_ini`, `no_pinch`, `knob_nudge`, `knob_repeat`, `no_knob_repeat`, `zoom_reverse`, `touchpad_tilts`, `media_gestures`, `alt_screen`, `touch_log`, `ctl_log`, `hud_box_6wa`, `hud_box`, `hud_comma`, `hud_tx`, `hud_inst`, `hud_text`, `hud_text_enc`, `hud_text_handles`, `hud_box_2`, `hud_street`, `hud_car`, `hud_mono`, `hud_convex`, `hud_outline`, `hud_profile`, `hud_colours`, `keep_start_marker`, `screen_size`, `zoom_at`, `kombi_road_max`, `kombi_road_ruler`, `alt_screen_url`, `pip`, `pip_address`, `pip_controller` (the G30 PiP), `cp_cmds`, `alt_view2`, `zoom_pinch`, `cp_source_version` (the receiver version in `/info`, CarPlay Ultra check, `cs ultra`), `cp_theme` (a theme asset id in the iAP2 identification's CarPlay transports, librghook.so, `cs ultra theme`) (all off by default) |
+| test switches | `fullscreen_ini`, `no_pinch`, `knob_nudge`, `knob_repeat`, `no_knob_repeat`, `zoom_reverse`, `touchpad_tilts`, `media_gestures`, `alt_screen`, `touch_log`, `ctl_log`, `hud_box_6wa`, `hud_box`, `hud_comma`, `hud_tx`, `hud_inst`, `hud_text`, `hud_text_enc`, `hud_text_handles`, `hud_box_2`, `hud_street`, `hud_car`, `hud_mono`, `hud_convex`, `hud_outline`, `hud_profile`, `hud_colours`, `keep_start_marker`, `screen_size`, `zoom_at`, `kombi_road_max`, `kombi_road_ruler`, `alt_screen_url`, `pip`, `pip_address`, `pip_controller` (the G30 PiP), `cp_cmds`, `alt_view2`, `zoom_pinch`, `cp_source_version` (the receiver version in `/info`, CarPlay Ultra check, `cs ultra`), `alt_screen2` (a second alternate display in `/info`, probe), `cp_theme` (a theme asset id in the iAP2 identification's CarPlay transports, librghook.so, `cs ultra theme`), `corner_mask` and `corner_mask.png` (CarPlay corner masks, below Full-screen CarPlay), `main_view` (the main display's view area and safe area, same place) (all off by default) |
 | `/dev/shmem/carplaymenu-knob`, `-pad` | plugin -> libcppinch: directions, both touchpad fingers |
 | `/dev/shmem/carplaymenu-hudcmd` | the HUDTerminal test channel |
 | `/dev/shmem/carplaymenu-kombi.shown`, `-most.shown` | markers: the pid of the mm-ipod with an arrow shown |

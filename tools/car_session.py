@@ -41,6 +41,16 @@ Everything it copies lands in BACKUP/session-<YYYYMMDD>/ (car data: gitignored, 
                                                               identification line (rghook.log), the /info version line, the
                                                               iPhone's SETUP requests and responses, teardowns and any Ultra key
                                                               (vehicleState, uiSync, theme, type 130, enabledFeatures)
+    python3 tools/car_session.py hudcall [@0|@2] '<fkt> <hex>' ...
+                                                              HUDTerminal calls by hand through the test channel (#v2, ack pacing),
+                                                              e.g. hudcall @0 'c04 0018' 'c04 001801' (ImageGetSize of the 6WB
+                                                              cluster's top strip, both forms); prints the answers from the plugin
+                                                              log (needs the plugin's HUD debug log for the "fkt" lines)
+    python3 tools/car_session.py samples [<label>]            image samples for HMIEmu offline: the iPhone's alternate-screen stream
+                                                              (cluster.h264: parameter sets + every picture since the last keyframe),
+                                                              the player's picture as reduced for the HUD (hudvideo.bgra -> .png)
+                                                              and the alt_screen / hud_video / alt_screen2 switches, into
+                                                              samples/<WxH>-<label>-<time>/ (WxH = the alt_screen size)
     python3 tools/car_session.py ultra theme <id> | theme off writes / removes cp_theme: a car maker's theme asset id (LIVI's
                                                               "44C9FA31EC:985:19.0" form or the id alone) in the iAP2 identification
                                                               (librghook.so, Wi-Fi and USB CarPlay transports), from the next
@@ -452,6 +462,68 @@ def cmd_ultra(car, args):
     print('\n'.join(lines)[-8000:] or 'nothing yet: is the alt_screen probe on, did the iPhone connect since?')
 
 
+def png_rgba(w, h, bgra):
+    """a BGRA buffer as PNG bytes (no PIL on purpose: the tools run with a plain Python)"""
+    import struct
+    import zlib
+    rows = b''.join(b'\0' + bytes(x for i in range(y * w * 4, (y + 1) * w * 4, 4)
+                                  for x in (bgra[i + 2], bgra[i + 1], bgra[i], bgra[i + 3])) for y in range(h))
+
+    def chunk(t, d):
+        return struct.pack('>I', len(d)) + t + d + struct.pack('>I', zlib.crc32(t + d) & 0xffffffff)
+    return (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, 6, 0, 0, 0)) +
+            chunk(b'IDAT', zlib.compress(rows, 6)) + chunk(b'IEND', b''))
+
+
+def nums(text, n):
+    out = []
+    for t in text.split()[:n]:
+        try:
+            out.append(int(t, 0))
+        except ValueError:
+            break
+    return out
+
+
+def cmd_hudcall(car, args):
+    term = [a for a in args if a in ('@0', '@2')]
+    calls = [a for a in args if a not in ('@0', '@2')]
+    if not calls or not all(re.fullmatch(r'[0-9a-fA-F]{3} [0-9a-fA-F ]*', c) for c in calls):
+        sys.exit("calls are '<fkt hex> <data hex>', e.g. 'c04 0018'")
+    before = len(car.raw(SHM + '/carplaymenu.log'))
+    car.hu.push('#v2\n#pace ack 300\n%s%s\n#end\n' % (term[0] + '\n' if term else '', '\n'.join(calls)))
+    time.sleep(1.0)
+    log = car.raw(SHM + '/carplaymenu.log')[before:].decode('latin1')
+    lines = [l for l in log.splitlines() if re.search(r'fkt|test channel|ErrorAck|Error|answer', l)]
+    print('\n'.join(lines) or '(no answer lines: HUD debug log on? the plugin log may have been rotated)')
+
+
+def cmd_samples(car, args):
+    sw = {f: car.raw('%s/%s' % (SW, f)).decode('latin1') for f in ('alt_screen', 'hud_video', 'alt_screen2')}
+    a = nums(sw['alt_screen'], 2)
+    size = '%dx%d' % tuple(a) if len(a) == 2 else 'default'
+    label = re.sub(r'[^A-Za-z0-9_.-]', '_', args[0]) if args else 'sample'
+    d = 'samples/%s-%s-%s' % (size, label, time.strftime('%H%M%S'))
+    save(d, 'switches.txt', ''.join('%s: %s\n' % (k, v.strip() or '(absent)') for k, v in sw.items()))
+    h264 = car.raw(SHM + '/cluster.h264')
+    if h264:
+        print('saved', save(d, 'cluster.h264', h264), len(h264), 'bytes (replay: HMIEmu / ffmpeg -i cluster.h264 frame%03d.png)')
+    else:
+        print('no cluster.h264: is the alternate screen taken (alt_screen 5th number 2) and streaming?')
+    bgra = car.raw(SHM + '/hudvideo.bgra')
+    hv = nums(sw['hud_video'], 2) or [248, 116]
+    if bgra and len(hv) == 2 and len(bgra) == hv[0] * hv[1] * 4:
+        print('saved', save(d, 'hudvideo-%dx%d.png' % tuple(hv), png_rgba(hv[0], hv[1], bgra)), '(the picture as the player sized it)')
+        save(d, 'hudvideo-%dx%d.bgra' % tuple(hv), bgra)
+    elif bgra:
+        print('hudvideo.bgra is %d bytes, not %s x 4: saved raw' % (len(bgra), 'x'.join(map(str, hv))))
+        save(d, 'hudvideo.bgra', bgra)
+    pip = car.raw(SHM + '/cppip.log')
+    if pip:
+        save(d, 'cppip.log', pip)
+    print('in', os.path.join(SESSION, d))
+
+
 def cmd_fetch(car, args):
     d = time.strftime('logs-%H%M%S')
     for f in ('carplaymenu.log', 'cppinch.log', 'cppip.log', 'clusterhud.log', 'clusterhud-state', 'clusterhud-pid'):
@@ -544,7 +616,7 @@ def cmd_cpcmd(car, args):
 
 
 CMDS = {'prefs': cmd_prefs, 'snap': cmd_snap, 'tx': cmd_tx, 'term': cmd_term, 'kill9': cmd_kill9, 'log': cmd_log,
-        'mmipod': cmd_mmipod, 'caps': cmd_caps, 'bitmap': cmd_bitmap, 'fps': cmd_fps, 'url': cmd_url, 'offers': cmd_offers, 'ultra': cmd_ultra, 'fetch': cmd_fetch, 'report': cmd_report,
+        'mmipod': cmd_mmipod, 'caps': cmd_caps, 'bitmap': cmd_bitmap, 'fps': cmd_fps, 'url': cmd_url, 'offers': cmd_offers, 'ultra': cmd_ultra, 'samples': cmd_samples, 'hudcall': cmd_hudcall, 'fetch': cmd_fetch, 'report': cmd_report,
         'cpcmd': cmd_cpcmd, 'bootlog': cmd_bootlog}
 
 

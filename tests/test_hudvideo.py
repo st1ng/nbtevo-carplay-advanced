@@ -159,11 +159,17 @@ int main(int argc, char **argv) {
     printf("boxes %u\n", q.nBoxes); for (unsigned i = 0; i < w * h; i++) printf("%04x", px[i]); printf("\n"); return 0; }
   if (mode == "batch") {  // batch <x> <y> <show> <file of data>
     auto b = readAll(argv[5]); static char out[pip::kHvBatchMax + 1];
+    if (argc > 9) {  // batch <x> <y> <show> <file> <seg> <tx> <handle> <term>
+      unsigned n = pip::hvBatch(b.data(), (unsigned)b.size(), atoi(argv[2]), atoi(argv[3]), atoi(argv[4]) != 0, out, sizeof out - 1,
+                                atoi(argv[6]), atoi(argv[7]), atoi(argv[8]), atoi(argv[9]));
+      printf("%u\n%s", n, n ? out : ""); return 0; }
     unsigned n = argc > 7 ? pip::hvBatch(b.data(), (unsigned)b.size(), atoi(argv[2]), atoi(argv[3]), atoi(argv[4]) != 0, out, sizeof out - 1,
                                          atoi(argv[6]), atoi(argv[7]))
                          : pip::hvBatch(b.data(), (unsigned)b.size(), atoi(argv[2]), atoi(argv[3]), atoi(argv[4]) != 0, out, sizeof out - 1);
     printf("%u\n%s", n, n ? out : ""); return 0; }
   if (mode == "parse") { pip::HvConfig c; c.defaults(); c.parse(argv[2]); printf("%u %u %u %d %d %u %u %u\n", c.w, c.h, c.colours, c.x, c.y, c.seg, c.tx, c.sender); return 0; }
+  if (mode == "parse3") { pip::HvConfig c; c.defaults(); c.parse(argv[2]); printf("%u %d %u %u\n", c.handle, c.term, c.w, c.h); return 0; }
+  if (mode == "restore") { static char out[128]; unsigned n = pip::hvRestoreOther(atoi(argv[2]), atoi(argv[3]), out, sizeof out); printf("%u\n%s", n, out); return 0; }
   if (mode == "parse2") { pip::HvConfig c; c.defaults(); c.parse(argv[2]); printf("%u %u %u %u\n", c.colours, c.keep, c.display, c.w); return 0; }
   // loop <access units file>
   auFile = argv[2];
@@ -332,6 +338,29 @@ class HudVideo(unittest.TestCase):
         self.assertEqual([len(l[4:]) // 2 for l in c05], [2012, 2012, 1126])
         self.assertEqual(b''.join(bytes.fromhex(l[24:]) for l in c05), data)
         self.assertEqual(self.run_exe('batch', 0, 0, 0, f, 2003, 1), '0\n')      # more than one block: refused
+
+    def test_batch_other_handle_and_terminal(self):
+        """the 6WB cluster's top strip: Road_Icon_11_1 (0x18) on HUDTerminal 82/00, shown by its own SetVisibility"""
+        data = bytes(range(256)) * 4
+        f = self.d / 'data.bin'
+        f.write_bytes(data)
+        n, text = self.run_exe('batch', 0, 0, 1, f, 2002, 1, 0x18, 0).split('\n', 1)
+        lines = text.rstrip('\n').split('\n')
+        self.assertEqual(lines[:5], ['#v2', '#pace ack 300', '@0', 'tx 1', '220 0018'])
+        c05 = [l for l in lines if l.startswith('c05 ')]
+        self.assertEqual(c05[0][4:24], '0018000000008301' + '0100')
+        self.assertEqual(b''.join(bytes.fromhex(l[24:]) for l in c05), data)
+        self.assertEqual(lines[-2:], ['204 001801', '#end'])                    # no frame 1 / 3 switching
+        n, text = self.run_exe('batch', 0, 0, 0, f, 438, 0, 0x13, 2).split('\n', 1)
+        self.assertEqual(text.split('\n')[:4], ['#v2', '#pace ack 300', '@2', '220 0013'])
+        self.assertEqual(self.run_exe('batch', 0, 0, 0, f, 438, 0, 0, -1), '0\n')   # handle 0: refused
+        self.assertEqual(self.run_exe('restore', 0x18, 0), '35\n#v2\n#pace ack 300\n@0\n220 0018\n#end\n')
+
+    def test_parse_handle_and_terminal(self):
+        self.assertEqual(self.run_exe('parse3', ''), '19 -1 248 116\n')
+        self.assertEqual(self.run_exe('parse3', '304 44 16 0 0 2002 1 0 0 0 0x18 0'), '24 0 304 44\n')
+        self.assertEqual(self.run_exe('parse3', '304 44 16 0 0 2002 1 0 0 0 24 2'), '24 2 304 44\n')
+        self.assertEqual(self.run_exe('parse3', '248 116 8 0 0 438 0 0 0 0 0x100 1'), '19 -1 248 116\n')   # out of range: defaults
 
     def test_parse(self):
         self.assertEqual(self.run_exe('parse', ''), '248 116 8 0 0 438 0 0\n')

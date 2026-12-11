@@ -392,6 +392,16 @@ class AltScreenProbe(unittest.TestCase):
         self.assertIn('altscreen: SETUP session -> 0', log)
         self.assertIn('altscreen: SETUP streams 110 111 (alternate screen) -> -6735', log)
 
+    def test_second_alternate_display_and_a_strip(self):
+        out, raw, log = run('304 44\n', sw={'alt_screen2': '640 480\n'})
+        self.assertIn('displays 3 err 0', out, raw)
+        self.assertIn('display 111 304 44 ', out, raw)                                         # 44 high: allowed (>= 16)
+        self.assertRegex(out, r'display 111 640 480 views 1 safe 640 uuid [0-9a-f-]{35}5\n')  # the second, its own uuid
+        self.assertIn('altscreen: displays: main 1440x540, alternate 304x44 added, second alternate 640x480 (alt_screen2) '
+                      '(3 entries)', log)
+        out, raw, log = run('', sw={'alt_screen2': '640 8\n'})                                # too low: no second one
+        self.assertIn('displays 2 err 0', out, raw)
+
     def test_source_version_for_the_ultra_check(self):
         out, raw, log = run('', sw={'cp_source_version': '950.7.1\n'})
         self.assertIn('altscreen: info: sourceVersion 280.33.8 -> 950.7.1 (cp_source_version: CarPlay Ultra check)', log)
