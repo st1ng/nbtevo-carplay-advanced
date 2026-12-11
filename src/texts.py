@@ -93,7 +93,7 @@ TEXTS = {
     110: 'Lets CarPlay draw a map or turn card for the HUD or the cluster. While it is off, the rows below are greyed out. Applies after a restart.',
     66: 'A live CarPlay map in the HUD.',
     67: 'The CarPlay map in the cluster (G30 and Supra).',
-    68: "The iPhone's route guidance in the HUD, with or without the map.",
+    68: "Route guidance in the HUD. Works only with Apple Maps and Waze.",
     82: 'How much of the HUD the map covers. Applies after a restart.',
     83: 'How big the iPhone draws roads and names. Larger is easier to read but shows less area. Applies after a restart.',
     84: 'The iPhone draws a larger map and the head unit shrinks it: finer lines, but more work for the head unit. Applies after a restart.',

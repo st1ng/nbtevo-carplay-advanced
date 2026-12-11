@@ -67,7 +67,7 @@
  "65": "The iPhone's next turn as an arrow, as BMW navigation shows it.",
  "66": "A live CarPlay map in the HUD.",
  "67": "The CarPlay map in the cluster (G30 and Supra).",
- "68": "The iPhone's route guidance in the HUD, with or without the map.",
+ "68": "Route guidance in the HUD. Works only with Apple Maps and Waze.",
  "69": "Shows a live CarPlay map, or the iPhone's turn card, in the HUD or the cluster.",
  "70": "Which cluster and HUD your car has. Leave it on Automatic unless the arrows are missing or in the wrong place.",
  "71": "Knob tilts, knob zoom and the touchpad in CarPlay.",
