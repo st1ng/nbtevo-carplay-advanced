@@ -40,7 +40,7 @@
          greyed out. Applies after a restart.
   276 Map in HUD: A live CarPlay map in the HUD., (image)
   280 Map in cluster: The CarPlay map in the cluster (G30 and Supra)., (image)
-  284 Guidance in HUD: The iPhone's route guidance in the HUD: the turn card, with or without the map., (image)
+  284 Guidance in HUD: Route guidance in the HUD. Works only with Apple Maps and Waze., (image)
   314 Map size: How much of the HUD the map covers. Applies after a restart.
   316 Map scale: How big the iPhone draws roads and names. Larger is easier to read but shows less area. Applies after a restart.
   318 Map detail: The iPhone draws a larger map and the head unit shrinks it: finer lines, but more work for the head unit. Applies
@@ -59,6 +59,11 @@
   348 MINI: MINI cluster and HUD.
   350 Normal: The map sits in the guidance box, where BMW draws its arrows., (image)
   354 Full HUD: The map uses the whole HUD. Works only on older cluster software., (image)
+  587 With map: The turn bar over the navigator's map, as the iPhone draws it. Apple Maps and Waze. Applies after a restart.
+  588 Apple Maps mode: Only the Apple Maps turn card: arrow, distance, street. Its grey background is left out. Nothing shows without
+         a route. Applies after a restart.
+  589 Waze mode: Only the black Waze turn bar: arrow and distance. The map under it is left out; nothing shows until a turn is near.
+         Applies after a restart.
   358 MOST type: How pictures reach the cluster over the MOST bus. Leave on Automatic unless asked.
   360 All calls on MOST High: Sends the small calls on MOST High too (normally they go as type 0).
   362 HUD debug log: Writes HUD messages to the log, for bug reports.
@@ -338,6 +343,9 @@
       <textIdModel id="451" textId="98"><synonyms/></textIdModel>
       <textIdModel id="499" textId="37"><synonyms/></textIdModel>
       <textIdModel id="453" textId="99"><synonyms/></textIdModel>
+      <textIdModel id="581" textId="146"><synonyms/></textIdModel>
+      <textIdModel id="582" textId="147"><synonyms/></textIdModel>
+      <textIdModel id="583" textId="148"><synonyms/></textIdModel>
       <textIdModel id="500" textId="52"><synonyms/></textIdModel>
       <textIdModel id="455" textId="100"><synonyms/></textIdModel>
       <textIdModel id="501" textId="55"><synonyms/></textIdModel>
@@ -402,6 +410,9 @@
       <raPreviewModel id="353" modelType="StatePreview" previewState="350"/>
       <imageIdModel id="355" imageId="56108"/>
       <raPreviewModel id="357" modelType="StatePreview" previewState="354"/>
+      <raPreviewModel id="584" modelType="StatePreview" previewState="587"/>
+      <raPreviewModel id="585" modelType="StatePreview" previewState="588"/>
+      <raPreviewModel id="586" modelType="StatePreview" previewState="589"/>
       <raPreviewModel id="359" modelType="StatePreview" previewState="358"/>
       <raPreviewModel id="361" modelType="StatePreview" previewState="360"/>
       <raPreviewModel id="363" modelType="StatePreview" previewState="362"/>
@@ -510,9 +521,9 @@
       </hmiState>
       <hmiState id="567" text="Guidance settings" textModel="568">
         <components>
-          <radiobutton action="569" id="572" model="570" text="" textModel="571"/>
-          <radiobutton action="573" id="576" model="574" text="" textModel="575"/>
-          <radiobutton action="577" id="580" model="578" text="" textModel="579"/>
+          <radiobutton action="569" id="572" model="570" previewModel="584" text="" textModel="571"/>
+          <radiobutton action="573" id="576" model="574" previewModel="585" text="" textModel="575"/>
+          <radiobutton action="577" id="580" model="578" previewModel="586" text="" textModel="579"/>
         </components>
       </hmiState>
       <hmiState id="203" text="Map detail" textModel="204">
@@ -715,6 +726,21 @@
         <components>
           <label id="452" model="453" text=""><properties><property id="2" value="false"/><property id="9" value="560"/><property id="10" value="210"/><property id="20" value="0"/><property id="21" value="0"/></properties></label>
           <image id="356" model="355"><properties><property id="9" value="549"/><property id="10" value="190"/><property id="20" value="0"/><property id="21" value="220"/></properties></image>
+        </components>
+      </hmiState>
+      <hmiState id="587" text="With map" textModel="571">
+        <components>
+          <label id="590" model="581" text=""><properties><property id="2" value="false"/><property id="9" value="560"/><property id="10" value="620"/><property id="20" value="0"/><property id="21" value="0"/></properties></label>
+        </components>
+      </hmiState>
+      <hmiState id="588" text="Apple Maps mode" textModel="575">
+        <components>
+          <label id="591" model="582" text=""><properties><property id="2" value="false"/><property id="9" value="560"/><property id="10" value="620"/><property id="20" value="0"/><property id="21" value="0"/></properties></label>
+        </components>
+      </hmiState>
+      <hmiState id="589" text="Waze mode" textModel="579">
+        <components>
+          <label id="592" model="583" text=""><properties><property id="2" value="false"/><property id="9" value="560"/><property id="10" value="620"/><property id="20" value="0"/><property id="21" value="0"/></properties></label>
         </components>
       </hmiState>
       <hmiState id="358" text="MOST type" textModel="500">
