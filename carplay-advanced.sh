@@ -26,7 +26,7 @@ LC_ALL=C
 export LC_ALL
 umask 022
 
-VERSION=1.6.0-beta.3
+VERSION=2.0.0-beta.1
 REMOTE_NODE=/net/hu-omap
 STAGE=/fs/sda1/opt/carplay-advanced-upload            # upload folder on hu-omap (runs from a computer), removed afterwards
 SSH_HOST=root@169.254.199.99                          # the head unit over ENET (sshd on hu-jacinto)
@@ -473,7 +473,7 @@ restart_unit() {
 
 usage() {
     cat <<'EOF'
-CarPlay Advanced Settings installer 1.6.0-beta.3 (NBT Evo iDrive 5 / iDrive 6)
+CarPlay Advanced Settings installer 2.0.0-beta.1 (NBT Evo iDrive 5 / iDrive 6)
 Usage: sh carplay-advanced.sh install|uninstall|status|restart|check|hud-probe|safe-off|wifi-key [options]
   wifi-key --pubkey <file> | --remove
                         SSH over the head unit's own Wi-Fi, for the iPhone installer app: --pubkey adds the app's public key
