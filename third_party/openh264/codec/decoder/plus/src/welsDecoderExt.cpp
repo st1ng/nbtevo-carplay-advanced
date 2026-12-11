@@ -1017,10 +1017,12 @@ void CWelsDecoder::BufferingReadyPicture (PWelsDecoderContext pCtx, unsigned cha
 
 void CWelsDecoder::ReleaseBufferedReadyPictureReorder (PWelsDecoderContext pCtx, unsigned char** ppDst,
     SBufferInfo* pDstInfo, bool isFlush) {
-  PPicBuff pPicBuff = pCtx ? pCtx->pPicBuff : m_pPicBuff;
   if (pCtx == NULL && m_iThreadCount <= 1) {
     pCtx = m_pDecThrCtx[0].pCtx;
   }
+  // nbtevo-carplay-advanced: the pool after the context above: FlushFrame (pCtx NULL) single-threaded left m_pPicBuff NULL, so a
+  // flushed picture was never released and the pool filled up ("PrefetchPic ERROR", iPhone streams with long-term references)
+  PPicBuff pPicBuff = pCtx ? pCtx->pPicBuff : m_pPicBuff;
   if (m_sReoderingStatus.iNumOfPicts > 0) {
     m_sReoderingStatus.iMinPOC = IMinInt32;
     int32_t firstValidIdx = -1;
@@ -1118,6 +1120,8 @@ void CWelsDecoder::ReleaseBufferedReadyPictureNoReorder(PWelsDecoderContext pCtx
     ppDst[1] = pDstInfo->pDst[1];
     ppDst[2] = pDstInfo->pDst[2];
     m_sPictInfoList[m_sReoderingStatus.iPictInfoIndex].iPOC = IMinInt32;
+    if (pCtx == NULL && m_iThreadCount <= 1)
+      pCtx = m_pDecThrCtx[0].pCtx;  // nbtevo-carplay-advanced: as in ReleaseBufferedReadyPictureReorder
     if (pCtx || m_pPicBuff) {
       PPicBuff pPicBuff = pCtx ? pCtx->pPicBuff : m_pPicBuff;
       PPicture pPic = pPicBuff->ppPic[m_sPictInfoList[m_sReoderingStatus.iPictInfoIndex].iPicBuffIdx];
