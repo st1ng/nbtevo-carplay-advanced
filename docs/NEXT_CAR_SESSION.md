@@ -34,6 +34,7 @@ Commands: `python3 tools/car_session.py <cmd>` is written `cs <cmd>` below.
 | F2 | **View area** (5g, parked): `echo '248 116 158 0' > /var/opt/hmi/data/rw/carplaymenu/alt_view2` with Full HUD, Restart to apply | `cs cpcmd 'updateViewArea @alt viewAreaIndex=1'`, then `=0`; `updateViewArea @main viewAreaIndex=0` | the map drawn into the 248 x 116 part only? the main one: an error expected. Optional: `setLimitedUI limitedUI=true` / `false` |
 | G1 | **Reason-248 A/B** (open since 2026-12-09, parked): screen away and back five times with the HUD map off, then five times with it on | BMW menu / CarPlay button; `cs mmipod`; `/dev/shmem/cppinch.log` TEARDOWN lines | drops (reason 248) only with the map on? |
 | H1 | Open items while driving: long street names (item 10), the HUD going blank mid-drive (`cs prefs hud_sel_poll=1`, watch `cs log`), BMW navigation started during CarPlay guidance (factory signs from the HMI, clusterhud 0.4.0) | `cs log 80`, photos | what shows; `factory` lines in the log |
+| U1 | **CarPlay Ultra check** (parked, 15 min; the `alt_screen` probe on, as left): does the iPhone offer Ultra to a receiver that says it is newer, and to a car that names a car maker's theme? Three rounds, each against the one before; reconnect the iPhone each time (unplug, or iPhone Wi-Fi off / on: identification, `/info` and SETUP come only with a new connection) | (a) `cs ultra` (baseline: identification params, `/info` line, the iPhone's SETUP requests); (b) `cs ultra 950.7.1`, reconnect, `cs ultra`; (c) `cs ultra theme 44C9FA31EC:985:19.0` (LIVI's example theme), reconnect, `cs ultra`; at the end `cs ultra theme off`, `cs ultra off`, reconnect | (b) the `info: sourceVersion 280.33.8 -> 950.7.1` line; (c) `IdentificationInformation patched ... theme asset id 44C9FA31EC in 1 CarPlay transport(s)` (0 transports: our identification has no param 24 / 16, note the params list), then `IdentificationAccepted` (an `IdentificationRejected` = the iPhone refuses the field from this accessory: CarPlay does not start that time; `cs ultra theme off` and reconnect). In the iPhone's SETUP requests anything new against the baseline: a `features` list, `vehicleState`, `uiSync`, theme / image-archive keys, data streams of type 130 with a `clientTypeUUID`. Offered = Ultra is negotiable (our receiver cannot answer `enabledFeatures` yet: next step is a build that does). Nothing new, or a TEARDOWN right after `/info` (as with LIVI's keys on 2026-11-30): out of reach, note the reason. CarPlay must work as before after `off` |
 | Y1 | *Optional, ask first (reinstalls):* **the HUD-only install** on the F54 (`./carplay-advanced.sh install --hud --cluster chs --yes`), then CarPlay map in HUD / CarPlay guidance in HUD from the HUD-only menu, Restart to apply | `cs snap map`; `pidin -p Connectivity` arguments / `/dev/shmem/cppinch.log` after the reboot | the wrapper only while a picture row is on, `no_pinch` written; the HUD picture as in D1 / N1; touchpad and knob as stock; row off + Restart: the original Connectivity again. Then back to the full install (B1's command) |
 | Z1 | Wrap up: leave the car on the best settings found (map on, default MOST), copy everything | `cs fetch`, `cs report` | `BACKUP/session-<date>/`; the clusterhud report for the clusterhud session |
 
@@ -54,6 +55,12 @@ Built for this session (car-untested; details in AGENTS.md):
   `alt_screen_url.prev`.
 - The HUD-only install (`--hud`) has the HUD picture rows and their HUD settings too (Y1); Connectivity is wrapped only while
   one is on.
+- CarPlay Ultra check (U1), theme: test switch `cp_theme` (an id, or LIVI's `id:version:sdk`, only the id used) adds
+  `ThemeAssetIdentifier` to the CarPlay transport groups of the iAP2 identification (librghook.so, every build; logged in
+  `/var/iap/rghook.log` with the identification's param ids); `cs ultra theme <id>` / `cs ultra theme off`.
+- CarPlay Ultra check (U1): test switch `cp_source_version` (digits and dots, e.g. `950.7.1`) replaces `sourceVersion` in the `/info`
+  answer (libcppinch.so's alt_screen probe, so only with `alt_screen` on; logged as `info: sourceVersion A -> B`); `cs ultra` writes /
+  removes it and prints the `/info`, SETUP and teardown lines and any Ultra key from `/dev/shmem/cppinch.log`.
 - "Force HUD black" (HUD settings, F1b): after each showUI `mapAppearanceUpdate` + `uiAppearanceUpdate` @alt with
   appearanceMode 1 / appearanceSetting 2 (what `cs cpcmd` would send by hand).
 
@@ -84,8 +91,15 @@ LIVI (f-io/LIVI at 35223bf, 2026-12-10), read for tips:
   client UUIDs, offered by the phone in SETUP `features` and answered in `enabledFeatures`, plus a car maker's theme asset id in iAP2
   identification. Our 2017 receiver (sourceVersion 280.33.8; LIVI says 950.7.1) has the data-stream keys but no `enabledFeatures`,
   `clientTypeUUID`, `uiSync` or `vehicleState` strings, so Ultra is out of reach from hooks. Its navigation data is route sharing
-  (legs, destination), not turn-by-turn, so it would not help Waze either. Not tried: a higher `sourceVersion` in `/info` (the phone may
-  then use protocol parts the old receiver lacks; a session drop at worst).
+  (legs, destination), not turn-by-turn, so it would not help Waze either. Not tried yet: a higher `sourceVersion` in `/info` (the
+  phone may then use protocol parts the old receiver lacks; a session drop at worst): step **U1** (`cs ultra`, test switch
+  `cp_source_version`).
+- The theme is named twice in LIVI (iap2-csm, livi-helper-stack bringup.rs): the asset id as `ThemeAssetIdentifier` (param 6) in
+  the iAP2 identification's WirelessCarPlayTransportComponent (24) / USBHostTransportComponent (16), and id + version + SDK version
+  in CarPlayStartSession (0x4301, params 5-7). Our 2017 stack never sends 0x4301 (it starts wireless CarPlay with
+  AccessoryWiFiConfigurationInformation), so U1 (c) adds only the identification part (librghook.so, switch `cp_theme`, which already
+  rewrites that message for route guidance). Whether the iPhone has the theme's assets is Apple's side (they come with iOS for the
+  makers it supports); U1 shows only whether naming one changes what the phone offers.
 
 The older run sheet below (2026-12-03) stays for its commands; its steps 5a-5g are the ones referred to above.
 

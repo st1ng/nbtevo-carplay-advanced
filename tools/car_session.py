@@ -35,6 +35,16 @@ Everything it copies lands in BACKUP/session-<YYYYMMDD>/ (car data: gitignored, 
     python3 tools/car_session.py url <nr | next | URL>        write alt_screen_url, wait for the probe's showUI line and 10 s of
                                                               stream figures, print them and the photo's file name
     python3 tools/car_session.py offers                       the iPhone's altScreenURLs / suggestUI lines in the probe log
+    python3 tools/car_session.py ultra [<version> | off]      CarPlay Ultra check: writes cp_source_version (e.g. 950.7.1, LIVI's
+                                                              receiver; off removes it; needs the alt_screen probe on), applied at
+                                                              the iPhone's next /info (reconnect it); no argument: the iAP2
+                                                              identification line (rghook.log), the /info version line, the
+                                                              iPhone's SETUP requests and responses, teardowns and any Ultra key
+                                                              (vehicleState, uiSync, theme, type 130, enabledFeatures)
+    python3 tools/car_session.py ultra theme <id> | theme off writes / removes cp_theme: a car maker's theme asset id (LIVI's
+                                                              "44C9FA31EC:985:19.0" form or the id alone) in the iAP2 identification
+                                                              (librghook.so, Wi-Fi and USB CarPlay transports), from the next
+                                                              identification (reconnect the iPhone)
   1.6.0-beta.3:
     python3 tools/car_session.py bootlog [pattern]            sloginfo since boot into BACKUP/ (Wi-Fi credentials, BT addresses blanked);
                                                               prints the CarPlay connection lines (or those matching pattern)
@@ -409,6 +419,39 @@ def cmd_offers(car, args):
     print('\n'.join(l[:220] for l in log.splitlines() if re.search(r'altScreenURLs|suggestUI|altScreen', l))[-6000:])
 
 
+ULTRA_RE = (r'sourceVersion|SETUP request|SETUP response|SETUP streams|teardown|TEARDOWN|vehicleState|uiSync|[Tt]heme|clientType|'
+            r'enabledFeatures|"type": ?130|type 130|features')
+
+
+def cmd_ultra(car, args):
+    if args and args[0] == 'theme':
+        if args[1:2] == ['off']:
+            car.sh('rm -f %s/cp_theme' % SW)
+            print('cp_theme removed: no theme id from the next identification (reconnect the iPhone)')
+            return
+        if len(args) < 2 or not re.fullmatch(r'[A-Za-z0-9._-]{1,40}(:[0-9]{1,9}(:[0-9.]{1,15})?)?', args[1]):
+            sys.exit('a theme is an id (letters, digits, . _ -), optionally :version:sdk, e.g. 44C9FA31EC:985:19.0')
+        car.sh('echo %s > %s/cp_theme' % (args[1], SW))
+        print('cp_theme = %s: reconnect the iPhone, then `cs ultra`' % args[1])
+        return
+    if args and args[0] == 'off':
+        car.sh('rm -f %s/cp_source_version' % SW)
+        print('cp_source_version removed: the stock sourceVersion from the next /info (reconnect the iPhone)')
+        return
+    if args:
+        if not re.fullmatch(r'[0-9.]{1,15}', args[0]):
+            sys.exit('a version is digits and dots, e.g. 950.7.1')
+        car.sh('echo %s > %s/cp_source_version' % (args[0], SW))
+        print('cp_source_version = %s: reconnect the iPhone (screen away from CarPlay and back is not enough: unplug / Wi-Fi off and on),'
+              ' then `cs ultra`' % args[0])
+        return
+    ident = car.raw('/var/iap/rghook.log').decode('latin1')
+    lines = [l[:220] for l in ident.splitlines() if 'IdentificationInformation' in l or 'IdentificationRe' in l][-4:]
+    log = car.raw(SHM + '/cppinch.log').decode('latin1')
+    lines += [l[:220] for l in log.splitlines() if re.search(ULTRA_RE, l)]
+    print('\n'.join(lines)[-8000:] or 'nothing yet: is the alt_screen probe on, did the iPhone connect since?')
+
+
 def cmd_fetch(car, args):
     d = time.strftime('logs-%H%M%S')
     for f in ('carplaymenu.log', 'cppinch.log', 'cppip.log', 'clusterhud.log', 'clusterhud-state', 'clusterhud-pid'):
@@ -501,7 +544,7 @@ def cmd_cpcmd(car, args):
 
 
 CMDS = {'prefs': cmd_prefs, 'snap': cmd_snap, 'tx': cmd_tx, 'term': cmd_term, 'kill9': cmd_kill9, 'log': cmd_log,
-        'mmipod': cmd_mmipod, 'caps': cmd_caps, 'bitmap': cmd_bitmap, 'fps': cmd_fps, 'url': cmd_url, 'offers': cmd_offers, 'fetch': cmd_fetch, 'report': cmd_report,
+        'mmipod': cmd_mmipod, 'caps': cmd_caps, 'bitmap': cmd_bitmap, 'fps': cmd_fps, 'url': cmd_url, 'offers': cmd_offers, 'ultra': cmd_ultra, 'fetch': cmd_fetch, 'report': cmd_report,
         'cpcmd': cmd_cpcmd, 'bootlog': cmd_bootlog}
 
 

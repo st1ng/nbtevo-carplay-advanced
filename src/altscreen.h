@@ -186,16 +186,18 @@ static int as_cf_load(void) {
   return 1;
 }
 
-/* the switch file alt_screen_url: its first word (printable, no spaces) into out (sizeof g_as_url); 1 if there was one */
-static int as_url_file(char *out) {
+/* a switch file's first word (printable, no spaces) into out (cap bytes); 1 if there was one */
+static int as_word_file(const char *name, char *out, unsigned long cap) {
   static const char *const dirs[2] = { "/var/opt/hmi/data/rw/carplaymenu/", "/fs/sda1/opt/hmi/data/ID5/carplaymenu/" };
   for (int i = 0; i < 2; i++) {
     char p[128], b[sizeof g_as_url];
-    snprintf(p, sizeof p, "%salt_screen_url", dirs[i]);
+    if (cap > sizeof b)
+      cap = sizeof b;
+    snprintf(p, sizeof p, "%s%s", dirs[i], name);
     int fd = open(p, 0);
     if (fd < 0)
       continue;
-    long n = read(fd, b, sizeof b - 1);
+    long n = read(fd, b, (long)cap - 1);
     close(fd);
     long a = 0, e;
     while (a < n && (b[a] == ' ' || b[a] == '\t' || b[a] == '\r' || b[a] == '\n'))
@@ -210,6 +212,10 @@ static int as_url_file(char *out) {
     return 0;
   }
   return 0;
+}
+/* the switch file alt_screen_url: its first word into out (sizeof g_as_url); 1 if there was one */
+static int as_url_file(char *out) {
+  return as_word_file("alt_screen_url", out, sizeof g_as_url);
 }
 /* the switch file alt_screen_url into g_as_url; absent or empty: the default stays */
 static void as_read_url(void) {
@@ -678,6 +684,30 @@ void *AirPlayCopyServerInfo(void *a, void *b, void *c, int *err) {
     return info;
   char line[256], t[48];
   int e = 0;
+  /* CarPlay Ultra check (test switch cp_source_version, e.g. "950.7.1", LIVI's): the receiver's version in /info replaced, so the
+   * iPhone may offer what it offers newer receivers (Ultra: vehicleState, uiSync, themes as type-130 data streams in SETUP
+   * "features"). Only digits and dots, up to 15 characters; anything else is ignored. The SETUP requests show the answer. */
+  {
+    char v[16];
+    int ok = as_word_file("cp_source_version", v, sizeof v);
+    for (int i = 0; ok && v[i]; i++)
+      if (!((v[i] >= '0' && v[i] <= '9') || v[i] == '.'))
+        ok = 0;
+    void *copy = ok ? g_cf.dict_copy(0, 0, info) : 0, *sv = copy ? g_cf.str(0, v, AS_UTF8) : 0;
+    if (copy && sv) {
+      snprintf(line, sizeof line, "info: sourceVersion %s -> %s (cp_source_version: CarPlay Ultra check)",
+               as_text(as_get(info, "sourceVersion"), t, sizeof t), v);
+      as_set(copy, "sourceVersion", sv);
+      g_cf.release(info);
+      info = copy;
+      copy = 0;
+      as_log(line);
+    }
+    if (sv)
+      g_cf.release(sv);
+    if (copy)
+      g_cf.release(copy);
+  }
   long long features = as_get_int(info, "features", &e);
   int n = snprintf(line, sizeof line, "info: features 0x%08x%08x sourceVersion %s extendedFeatures", (u32)(features >> 32),
                    (u32)features, as_text(as_get(info, "sourceVersion"), t, sizeof t));

@@ -392,6 +392,15 @@ class AltScreenProbe(unittest.TestCase):
         self.assertIn('altscreen: SETUP session -> 0', log)
         self.assertIn('altscreen: SETUP streams 110 111 (alternate screen) -> -6735', log)
 
+    def test_source_version_for_the_ultra_check(self):
+        out, raw, log = run('', sw={'cp_source_version': '950.7.1\n'})
+        self.assertIn('altscreen: info: sourceVersion 280.33.8 -> 950.7.1 (cp_source_version: CarPlay Ultra check)', log)
+        self.assertIn('sourceVersion 950.7.1 extendedFeatures audioFormats', log)
+        self.assertIn('ext audioFormats\n', out, raw)                                           # the rest as it was
+        out, raw, log = run('', sw={'cp_source_version': '950;rm\n'})                         # not a version: ignored
+        self.assertNotIn('cp_source_version', log)
+        self.assertIn('sourceVersion 280.33.8 extendedFeatures', log)
+
     def test_numbers_set_size_features_and_main_type(self):
         out, raw, log = run('300 200 1 0\n')
         self.assertIn('display 0 1440 540', out, raw)                                           # main left without a type
