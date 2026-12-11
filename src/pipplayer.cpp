@@ -166,6 +166,9 @@ unsigned long long g_chsPoll;
 // For a tester's log: every 30 s what became of the pictures (taken by the service, busy, refused) and their size
 unsigned long g_chsTaken, g_chsBusy, g_chsBad, g_chsW, g_chsH;
 unsigned long long g_chsSumNext;
+// the map area's box when the pictures asked are larger (chs_bitmap_probe after the claim): the player shrinks to it
+unsigned g_chsFitW, g_chsFitH;
+bool g_chsProbed;
 void chsAppend(char *m, unsigned &k, unsigned cap, const char *s) {
   for (; *s && k + 1 < cap; s++)
     m[k++] = *s;
@@ -262,6 +265,23 @@ int chsPicture(const unsigned char *bgra, unsigned w, unsigned h, int x, int y) 
     if (r && r != CHS_E_PENDING)
       return -1;
     g_chsClaimed = true;
+  }
+  if (!g_chsProbed) {  // the area's size, once: a picture larger than its box is fitted (aspect kept, width a multiple of 4)
+    struct chs_bitmap_info bi;
+    memset(&bi, 0, sizeof bi);
+    if (chs_bitmap_probe(g_chs, g_chsDisplay, CHS_AREA_MAP, &bi) >= 0 && bi.supported) {
+      g_chsProbed = true;
+      unsigned bw = g_chsExt && bi.extended.w ? bi.extended.w : bi.nominal.w, bh = g_chsExt && bi.extended.h ? bi.extended.h : bi.nominal.h;
+      if (bw && bh && (w > bw || h > bh)) {
+        unsigned fw = bw, fh = pip::hvDiv(h * bw, w);  // fit by width, else by height
+        if (fh > bh)
+          fh = bh, fw = pip::hvDiv(w * bh, h);
+        g_chsFitW = fw & ~3u, g_chsFitH = fh;
+        chsLog("hud video: the map area is smaller than the picture, fitted to width ", (int)g_chsFitW, "");
+        chsLog("  height ", (int)g_chsFitH, "");
+        return 0;
+      }
+    }
   }
   struct chs_bitmap b;
   memset(&b, 0, sizeof b);
@@ -393,6 +413,13 @@ __attribute__((constructor)) void cpPip() {
       logLine("hud video: no feed from the probe");
     else
       while (g_hud.step()) {
+#ifdef CPPIP_CHS
+        if (g_chsFitW) {
+          if (!g_hud.shrink(g_chsFitW, g_chsFitH))
+            logLine("hud video: could not shrink the picture to the map area");
+          g_chsFitW = g_chsFitH = 0;
+        }
+#endif
       }
     g_hud.stop();
     _exit(0);

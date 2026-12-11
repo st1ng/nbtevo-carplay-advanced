@@ -533,6 +533,15 @@ struct HudVideo {
   u32 auHave, auWant, lenHave;
   u8 lenBuf[4];
 
+  // a smaller picture from now on (clusterhud's map area is smaller than asked: the MINI digital cluster's 356 x 144); the buffers
+  // stay those of the first size. Not with the hardware decoder (its read-back size is fixed at its start).
+  bool shrink(u32 w, u32 h) {
+    if (hwOn || w < 4 || h < 1 || w > cfg.w || h > cfg.h || (w == cfg.w && h == cfg.h))
+      return false;
+    cfg.w = w & ~3u, cfg.h = h;
+    mapW = mapH = 0;  // the scaling maps again
+    return true;
+  }
   bool init(A *a, const HvConfig &c, const HvIo &f) {
     api = a;
     cfg = c;

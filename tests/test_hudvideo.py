@@ -122,9 +122,11 @@ static bool done() { pthread_mutex_lock(&pm); tick(); bool r = doneMark; pthread
 static void clearDone() { pthread_mutex_lock(&pm); doneMark = false; pthread_mutex_unlock(&pm); }
 // the fake clusterhud service (sender 1): a picture is "going out" for 200 ms; chs_bitmap meanwhile says busy
 static unsigned long long chsFreeAt = 0;
-static int chsTaken = 0, chsBusy = 0, chsIdle = 0, chsEnd = 0, chsBadSize = 0;
+static int chsTaken = 0, chsBusy = 0, chsIdle = 0, chsEnd = 0, chsBadSize = 0, chsSmall = 0;
+static unsigned chsW = 248, chsH = 116;
 static int picture(const unsigned char *bgra, unsigned w, unsigned h, int x, int y) {
-  if (w != 248 || h != 116 || x != 0 || y != 0 || bgra[3] != 255) chsBadSize++;
+  if (w != chsW || h != chsH || x != 0 || y != 0 || bgra[3] != 255) chsBadSize++;
+  if (w == 120 && h == 56) chsSmall++;
   unsigned long long n = nowUs();
   if (n < chsFreeAt) { chsBusy++; return 0; }
   chsFreeAt = n + 200000; chsTaken++; return 1; }
@@ -190,12 +192,15 @@ int main(int argc, char **argv) {
   pthread_t ft; pthread_create(&ft, 0, feeder, 0);
   bool ok = V.init(&A, c, io) && V.connectFeed(ntohs(a.sin_port));
   printf("video %d\n", ok); fflush(stdout);
-  while (ok && V.step()) {}
+  bool shrink = argc > 3 && !strcmp(argv[argc - 1], "shrink");
+  while (ok && V.step()) {
+    if (shrink && chsTaken == 1 && chsW == 248) { chsW = 120, chsH = 56; printf("shrink %d\n", (int)V.shrink(120, 56)); }  // the map area is smaller (pipplayer.cpp)
+  }
   unsigned taken = V.taken, dropped = V.dropped, drawn = V.drawn;
   V.stop();
   pthread_join(ft, 0);
   printf("taken %u dropped %u drawn %u batches %zu overlap %d reads %d packets %d\n", taken, dropped, drawn, batches.size(), (int)overlap, A.reads, A.packets);
-  if (chs) printf("chs taken %d busy %d idle %d end %d badsize %d\n", chsTaken, chsBusy, chsIdle, chsEnd, chsBadSize);
+  if (chs) printf("chs taken %d busy %d idle %d end %d badsize %d small %d\n", chsTaken, chsBusy, chsIdle, chsEnd, chsBadSize, chsSmall);
   for (auto &s : batches) { printf("BATCH %zu ", s.size()); for (char ch : s) putchar(ch == '\n' ? '|' : ch); printf("\n"); }
   return 0;
 }
@@ -391,6 +396,14 @@ class HudVideo(unittest.TestCase):
         self.assertGreater(idle, taken)                              # the heartbeat every turn
         self.assertEqual((end, bad), (1, 0), out)
         self.assertIn('to clusterhud', out)
+
+    def test_shrink_to_a_smaller_map_area(self):
+        # 2026-12-11: clusterhud's map area smaller than the picture (MINI digital cluster 356 x 144): the player goes on smaller
+        out = self.run_exe('loop', self.aus, 'chs', 'shrink')
+        self.assertIn('shrink 1', out)
+        chs = [l for l in out.splitlines() if l.startswith('chs ')][0].split()
+        self.assertEqual(int(chs[10]), 0, out)   # every picture the size asked at its time
+        self.assertGreaterEqual(int(chs[12]), 1, out)  # pictures at the smaller size after
 
     def test_loop_one_batch_at_a_time_dropping_between(self):
         out = self.run_exe('loop', self.aus)
