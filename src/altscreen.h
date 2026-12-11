@@ -63,6 +63,7 @@
 #define AS_TYPE_MAIN 110
 #define AS_TYPE_ALT  111
 #define AS_UUID      "4c50a7e2-91d3-4f0b-8e6a-2b7d5c19f304" /* made up for this probe */
+#define AS_UUID2     "4c50a7e2-91d3-4f0b-8e6a-2b7d5c19f305" /* the second alternate display (alt_screen2), made up too */
 #define AS_MAP_URL   "maps:/car/instrumentcluster/map"      /* LIVI's CLUSTER_MAP_URL */
 
 typedef void *(*as_prop_fn)(void *, u32, void *, void *, int *);
@@ -186,16 +187,18 @@ static int as_cf_load(void) {
   return 1;
 }
 
-/* the switch file alt_screen_url: its first word (printable, no spaces) into out (sizeof g_as_url); 1 if there was one */
-static int as_url_file(char *out) {
+/* a switch file's first word (printable, no spaces) into out (cap bytes); 1 if there was one */
+static int as_word_file(const char *name, char *out, unsigned long cap) {
   static const char *const dirs[2] = { "/var/opt/hmi/data/rw/carplaymenu/", "/fs/sda1/opt/hmi/data/ID5/carplaymenu/" };
   for (int i = 0; i < 2; i++) {
     char p[128], b[sizeof g_as_url];
-    snprintf(p, sizeof p, "%salt_screen_url", dirs[i]);
+    if (cap > sizeof b)
+      cap = sizeof b;
+    snprintf(p, sizeof p, "%s%s", dirs[i], name);
     int fd = open(p, 0);
     if (fd < 0)
       continue;
-    long n = read(fd, b, sizeof b - 1);
+    long n = read(fd, b, (long)cap - 1);
     close(fd);
     long a = 0, e;
     while (a < n && (b[a] == ' ' || b[a] == '\t' || b[a] == '\r' || b[a] == '\n'))
@@ -210,6 +213,10 @@ static int as_url_file(char *out) {
     return 0;
   }
   return 0;
+}
+/* the switch file alt_screen_url: its first word into out (sizeof g_as_url); 1 if there was one */
+static int as_url_file(char *out) {
+  return as_word_file("alt_screen_url", out, sizeof g_as_url);
 }
 /* the switch file alt_screen_url into g_as_url; absent or empty: the default stays */
 static void as_read_url(void) {
@@ -226,7 +233,7 @@ static int as_on(void) {
   if (flag_set("alt_screen")) {
     int v[10];
     int k = switch_numsn("alt_screen", v, 10);
-    if (k >= 2 && v[0] >= 64 && v[0] <= 3840 && v[1] >= 64 && v[1] <= 2160) {
+    if (k >= 2 && v[0] >= 64 && v[0] <= 3840 && v[1] >= 16 && v[1] <= 2160) { /* 16: strips like the 6WB cluster's 305 x 44 */
       g_as_w = v[0];
       g_as_h = v[1];
     }
@@ -444,19 +451,24 @@ static void *as_rect(int w, int h, int x, int y) {
   return r;
 }
 
+/* the main alternate display; as_alt_display_of: any size and uuid (alt_screen2's second one) */
+static void *as_alt_display_of(const char *uuid, int w, int h);
 static void *as_alt_display(void) {
+  return as_alt_display_of(AS_UUID, g_as_w, g_as_h);
+}
+static void *as_alt_display_of(const char *uuid, int w, int h) {
   void *d = g_cf.dict_new(0, 0, g_cf.key_cb, g_cf.val_cb);
   if (!d)
     return 0;
-  void *u = g_cf.str(0, AS_UUID, AS_UTF8);
+  void *u = g_cf.str(0, uuid, AS_UTF8);
   as_set(d, "uuid", u);
   if (u)
     g_cf.release(u);
   as_set_int(d, "type", AS_TYPE_ALT);
-  as_set_int(d, "widthPixels", g_as_w);
-  as_set_int(d, "heightPixels", g_as_h);
-  as_set_int(d, "widthPhysical", udiv((u32)g_as_w * 254u, (u32)g_as_dpi * 10u)); /* g_as_dpi dots an inch, in mm */
-  as_set_int(d, "heightPhysical", udiv((u32)g_as_h * 254u, (u32)g_as_dpi * 10u));
+  as_set_int(d, "widthPixels", w);
+  as_set_int(d, "heightPixels", h);
+  as_set_int(d, "widthPhysical", udiv((u32)w * 254u, (u32)g_as_dpi * 10u)); /* g_as_dpi dots an inch, in mm */
+  as_set_int(d, "heightPhysical", udiv((u32)h * 254u, (u32)g_as_dpi * 10u));
   as_set_int(d, "maxFPS", g_as_fps ? g_as_fps : g_as_ext == 2 ? 60 : 30);
   as_set_int(d, "features", g_as_ext == 2 ? 10 : 0); /* LIVI: high-fidelity touch 0x08 | knobs 0x02 */
   if (g_as_ext == 2) {
@@ -480,7 +492,7 @@ static void *as_alt_display(void) {
     if (url)
       g_cf.release(url);
   }
-  void *view = as_rect(g_as_w, g_as_h, 0, 0), *safe = as_rect(g_as_w, g_as_h, 0, 0);
+  void *view = as_rect(w, h, 0, 0), *safe = as_rect(w, h, 0, 0);
   void *views = g_cf.array_new(0, 0, g_cf.array_cb);
   if (view && safe && views) {
     as_set(view, "safeArea", safe);
@@ -528,6 +540,13 @@ static void *as_displays(void *r) {
   void *arr = g_cf.array_new(0, 0, g_cf.array_cb);
   void *main1 = g_cf.dict_copy(0, 0, main0);
   void *alt = as_alt_display();
+  /* Test switch alt_screen2 "w h": a second alternate display (does the iPhone set up two streams 111, e.g. the HUD and the 6WB
+     cluster's top strip at once? iDrive 8 lists two: KOMBI_DISPLAY and STAGE_DISPLAY). Probe only: a SETUP with two streams 111 is
+     refused whole by the take path (it takes one), so the alternate screen may stop; the SETUP request in the log is the answer. */
+  int v2[2], alt2w = 0, alt2h = 0;
+  if (switch_numsn("alt_screen2", v2, 2) == 2 && v2[0] >= 64 && v2[0] <= 3840 && v2[1] >= 16 && v2[1] <= 2160)
+    alt2w = v2[0], alt2h = v2[1];
+  void *alt2 = alt2w ? as_alt_display_of(AS_UUID2, alt2w, alt2h) : 0;
   if (!arr || !main1 || !alt) {
     if (arr)
       g_cf.release(arr);
@@ -535,6 +554,8 @@ static void *as_displays(void *r) {
       g_cf.release(main1);
     if (alt)
       g_cf.release(alt);
+    if (alt2)
+      g_cf.release(alt2);
     return r;
   }
   int err = 0;
@@ -545,17 +566,396 @@ static void *as_displays(void *r) {
   for (long i = 1; i < g_cf.count(r); i++) /* (the stock list has one) */
     g_cf.append(arr, g_cf.at(r, i));
   g_cf.append(arr, alt);
+  if (alt2)
+    g_cf.append(arr, alt2);
   g_cf.release(main1);
   g_cf.release(alt);
+  if (alt2)
+    g_cf.release(alt2);
   g_cf.release(r); /* main0 belonged to r: not used after this */
   if (as_due()) {
-    char b[128];
-    snprintf(b, sizeof b, "displays: main %dx%d, alternate %dx%d added (%d entries)", (int)w, (int)h, g_as_w, g_as_h,
+    char b[160], b2[48];
+    b2[0] = 0;  // not = "": that zeroes all 48 bytes through __aeabi_memclr8, which the unit's libc lacks
+    if (alt2)
+      snprintf(b2, sizeof b2, ", second alternate %dx%d (alt_screen2)", alt2w, alt2h);
+    snprintf(b, sizeof b, "displays: main %dx%d, alternate %dx%d added%s (%d entries)", (int)w, (int)h, g_as_w, g_as_h, b2,
              (int)g_cf.count(arr));
     as_log(b);
   }
   as_log_obj("displays as sent:", arr);
   return arr;
+}
+
+/* ---- corner masks (test switch corner_mask) -----------------------------------------------------------------------------------------
+ * Apple's receiver R16 (iDrive 8 450.14, IDC23 / IDCEVO 480.7.1) has a display feature cornerMasks. The receiver announces it with
+ * cornerMasks true in the display entry. The iPhone then puts topLeftCornerMask, a PNG of one corner (40 x 40 8-bit grayscale in BMW's
+ * samples: 0 = cut away, 255 = shown), in its SETUP request for the screen stream. The receiver applies that mask to the video's
+ * corners itself. Evidence: IDC23 libcarplay_plugin.so AirPlayReceiverSessionSetup 0x190740 (CFLDictionaryContainsKey /
+ * CFDictionaryCopyData of topLeftCornerMask on the stream's request entry, kept at stream + 0x50) -> AirPlayReceiverSessionScreen_
+ * SetCornerMask 0x1986cc -> BMW's ScreenStreamSetCornerMask -> onCornerMask -> the Java video surface (CornerMaskCallback, which
+ * caches it). It does not tell the iPhone about the screen's own corners: that is safeArea / viewAreas.
+ * iDrive 8 only reads /etc/cinemo/CornerMask.png (40 x 40, as IDC23's dummy_corner_mask.png) in its carplay daemon: whether it is ever
+ * sent the other way, to the iPhone, is not shown, so the switch can test both directions.
+ * Switch file corner_mask "[radius 0 | 8..200] [where 0|1|2]": the feature announced on the main display, and what the iPhone sends
+ * kept in /dev/shmem/corner_mask.png (nothing applies it: Connectivity draws the video unmasked). With a radius, also the other
+ * direction: our own topLeftCornerMask (a radius x radius anti-aliased quarter circle, PNG; or the settings folder's corner_mask.png,
+ * at most 64 KB) in the SETUP answer for stream 110: where 0 its stream-110 entry of "streams", 1 the answer's top level, 2 both.
+ * Works with or without the alt_screen probe; read once (Restart to apply). Log lines "corner: ...". */
+static int g_cm_state = -1, g_cm_r, g_cm_where;
+static u8 *g_cm_png;
+static u32 g_cm_len;
+static const u8 *(*g_cm_bytes)(const void *);
+static void *(*g_cm_data_new)(void *, long);
+static void (*g_cm_data_append)(void *, const u8 *, long);
+static u32 cm_crc(u32 c, const u8 *p, u32 n) {
+  static u32 t[256];
+  if (!t[1])
+    for (u32 i = 0; i < 256; i++) {
+      u32 v = i;
+      for (int k = 0; k < 8; k++)
+        v = v & 1 ? 0xedb88320u ^ (v >> 1) : v >> 1;
+      t[i] = v;
+    }
+  c = ~c;
+  for (u32 i = 0; i < n; i++)
+    c = t[(c ^ p[i]) & 255] ^ (c >> 8);
+  return ~c;
+}
+static void cm_be(u8 *o, u32 v) {
+  o[0] = (u8)(v >> 24), o[1] = (u8)(v >> 16), o[2] = (u8)(v >> 8), o[3] = (u8)v;
+}
+static u32 cm_chunk(u8 *o, const char *type, const u8 *d, u32 n) {
+  cm_be(o, n);
+  memcpy(o + 4, type, 4);
+  if (n)
+    memcpy(o + 8, d, n);
+  cm_be(o + 8 + n, cm_crc(0, o + 4, n + 4));
+  return n + 12;
+}
+/* the top-left quarter of a circle of radius r as a grayscale PNG (deflate "stored" blocks: no compressor needed); malloc'd */
+static u8 *cm_make_png(int r, u32 *len) {
+  u32 row = (u32)r + 1, raw_n = row * (u32)r;
+  u8 *raw = (u8 *)malloc(raw_n);
+  u32 blocks = (raw_n + 65534) / 65535, z_n = 2 + raw_n + blocks * 5 + 4;
+  u8 *z = (u8 *)malloc(z_n), *png = (u8 *)malloc(8 + 25 + 12 + z_n + 12);
+  if (!raw || !z || !png) {
+    free(raw), free(z), free(png);
+    return 0;
+  }
+  long long rr = (long long)r * r * 64; /* r^2 in 1/8-pixel units squared */
+  for (int y = 0; y < r; y++) {
+    raw[y * row] = 0; /* filter: none */
+    for (int x = 0; x < r; x++) {
+      int in = 0; /* 4 x 4 samples; the circle's centre is the corner's inner end (r, r) */
+      for (int sy = 0; sy < 4; sy++)
+        for (int sx = 0; sx < 4; sx++) {
+          long long dx = (long long)r * 8 - (x * 8 + 1 + sx * 2), dy = (long long)r * 8 - (y * 8 + 1 + sy * 2);
+          in += dx * dx + dy * dy <= rr;
+        }
+      raw[y * row + 1 + x] = (u8)(in * 255 / 16);
+    }
+  }
+  u32 a = 1, b = 0, w = 0;
+  for (u32 i = 0; i < raw_n; i++)
+    a = (a + raw[i]) % 65521, b = (b + a) % 65521;
+  z[w++] = 0x78, z[w++] = 0x01;
+  for (u32 i = 0; i < raw_n;) {
+    u32 n = raw_n - i > 65535 ? 65535 : raw_n - i;
+    z[w++] = i + n == raw_n;
+    z[w++] = (u8)n, z[w++] = (u8)(n >> 8), z[w++] = (u8)~n, z[w++] = (u8)(~n >> 8);
+    memcpy(z + w, raw + i, n);
+    w += n, i += n;
+  }
+  cm_be(z + w, (b << 16) | a);
+  w += 4;
+  static const u8 sig[8] = { 0x89, 'P', 'N', 'G', 13, 10, 26, 10 };
+  u8 ihdr[13];
+  cm_be(ihdr, (u32)r), cm_be(ihdr + 4, (u32)r);
+  ihdr[8] = 8, ihdr[9] = 0, ihdr[10] = 0, ihdr[11] = 0, ihdr[12] = 0; /* 8-bit grayscale */
+  u32 n = 0;
+  memcpy(png, sig, 8);
+  n = 8;
+  n += cm_chunk(png + n, "IHDR", ihdr, 13);
+  n += cm_chunk(png + n, "IDAT", z, w);
+  n += cm_chunk(png + n, "IEND", 0, 0);
+  free(raw), free(z);
+  *len = n;
+  return png;
+}
+/* corner_mask.png from the settings folder, if there is one (<= 64 KB, starts with the PNG signature) */
+static u8 *cm_file_png(u32 *len) {
+  static const char *const dirs[2] = { "/var/opt/hmi/data/rw/carplaymenu/", "/fs/sda1/opt/hmi/data/ID5/carplaymenu/" };
+  for (int i = 0; i < 2; i++) {
+    char p[128];
+    snprintf(p, sizeof p, "%scorner_mask.png", dirs[i]);
+    int fd = open(p, 0);
+    if (fd < 0)
+      continue;
+    u8 *b = (u8 *)malloc(65536 + 1);
+    long n = b ? read(fd, b, 65536 + 1) : -1;
+    close(fd);
+    if (n > 8 && n <= 65536 && b[0] == 0x89 && b[1] == 'P' && b[2] == 'N' && b[3] == 'G') {
+      *len = (u32)n;
+      return b;
+    }
+    free(b);
+    log_text("corner: corner_mask.png ignored (not a PNG, or over 64 KB): the generated mask is used");
+  }
+  return 0;
+}
+static int as_corner_wanted(void) {
+  if (g_cm_state < 0) {
+    g_cm_state = 0;
+    int v[2] = { 0, 0 }, k = switch_numsn("corner_mask", v, 2);
+    if (flag_set("corner_mask") && (g_cf.str || as_cf_load()) && g_cf.yes && g_cf.data_type && g_cf.data_len) {
+      void *h = dlopen("libconn_carplay.so", 2);
+      g_cm_bytes = h ? (const u8 *(*)(const void *))dlsym(h, "CFDataGetBytePtr") : 0;
+      g_cm_data_new = h ? (void *(*)(void *, long))dlsym(h, "CFDataCreateMutable") : 0;
+      g_cm_data_append = h ? (void (*)(void *, const u8 *, long))dlsym(h, "CFDataAppendBytes") : 0;
+      g_cm_state = g_cm_bytes ? 1 : 0;
+      char b[200];
+      if (g_cm_state && k >= 1 && v[0] >= 8 && v[0] <= 200) {
+        g_cm_r = v[0];
+        g_cm_where = k >= 2 && v[1] <= 2 ? v[1] : 0;
+        int file = 0;
+        if ((g_cm_png = cm_file_png(&g_cm_len)))
+          file = 1;
+        else
+          g_cm_png = cm_make_png(g_cm_r, &g_cm_len);
+        if (!g_cm_png || !g_cm_data_new || !g_cm_data_append)
+          g_cm_r = 0;
+        else {
+          snprintf(b, sizeof b, "corner: also sending ours: %s %u bytes in the SETUP answer's %s", file ? "corner_mask.png" : "generated",
+                   g_cm_len, g_cm_where == 0 ? "stream 110 entry" : g_cm_where == 1 ? "top level" : "stream 110 entry and top level");
+          log_text(b);
+        }
+      } else
+        g_cm_r = 0;
+      log_text(g_cm_state ? "corner: on: cornerMasks true on the main display; the iPhone's topLeftCornerMask goes to /dev/shmem/corner_mask.png"
+                          : "corner: off (CFDataGetBytePtr / CFDataGetLength or kCFLBooleanTrue not found)");
+    }
+  }
+  return g_cm_state == 1;
+}
+/* ---- main view area (test switch main_view) ------------------------------------------------------------------------------------
+ * A display entry may carry viewAreas: rectangles of the display the iPhone may draw into, each with a safeArea, the part where it
+ * keeps its controls (dock, buttons, status bar, text); the receiver picks one with initialViewArea and may switch at run time
+ * (updateViewArea {uuid, viewAreaIndex}). For a screen with rounded corners (the MINI's): one view area of the whole display and a
+ * safe area inset from the corners, so the map is drawn under them and the controls stay clear.
+ * Switch file main_view "<left> <right> [top] [bottom] [extendedFeatures 0|1]": the safe area's insets in pixels of the main display
+ * (its widthPixels / heightPixels as Connectivity says them: 1184 x 480 with the MINI's Full-screen, or what screen_size says); each
+ * inset less than a third of the side. Fifth number 1: "viewAreas" also added to /info's extendedFeatures (the alt_screen probe's
+ * third number 1 added it with altScreen, and the iPhone tore the session down after /info, car 2026-11-30; the alternate display's
+ * view areas have worked without it since). Works with or without the probe; read once (Restart to apply). Log lines "view: ...". */
+static int g_mv_state = -1, g_mv[5];
+static int as_view_wanted(void) {
+  if (g_mv_state < 0) {
+    g_mv_state = 0;
+    int k = switch_numsn("main_view", g_mv, 5);
+    if (k >= 2 && (g_cf.str || as_cf_load())) {
+      g_mv_state = 1;
+      char b[160];
+      snprintf(b, sizeof b, "view: on: main display safe area inset left %d right %d top %d bottom %d%s", g_mv[0], g_mv[1], g_mv[2], g_mv[3],
+               g_mv[4] == 1 ? ", viewAreas in extendedFeatures" : "");
+      log_text(b);
+    }
+  }
+  return g_mv_state == 1;
+}
+/* the main entry m (a mutable copy): one view area of its whole size, the safe area inset; 0 if the insets do not fit */
+static int as_view_set(void *m) {
+  int e = 0;
+  long long w = as_get_int(m, "widthPixels", &e), h = as_get_int(m, "heightPixels", &e);
+  char b[160];
+  if (e || w < 64 || h < 64 || g_mv[0] * 3 >= w || g_mv[1] * 3 >= w || g_mv[2] * 3 >= h || g_mv[3] * 3 >= h) {
+    snprintf(b, sizeof b, "view: main display %lldx%lld: insets %d %d %d %d do not fit (each under a third of the side): left as it was", w,
+             h, g_mv[0], g_mv[1], g_mv[2], g_mv[3]);
+    log_text(b);
+    return 0;
+  }
+  void *view = as_rect((int)w, (int)h, 0, 0), *safe = as_rect((int)w - g_mv[0] - g_mv[1], (int)h - g_mv[2] - g_mv[3], g_mv[0], g_mv[2]);
+  void *views = g_cf.array_new(0, 0, g_cf.array_cb);
+  int ok = view && safe && views;
+  if (ok) {
+    as_set(view, "safeArea", safe);
+    g_cf.append(views, view);
+    as_set(m, "viewAreas", views);
+    as_set_int(m, "initialViewArea", 0);
+    static int logged;
+    if (!logged++) {
+      snprintf(b, sizeof b, "view: main display %lldx%lld: view area %lldx%lld at 0,0, safe area %lldx%lld at %d,%d", w, h, w, h,
+               w - g_mv[0] - g_mv[1], h - g_mv[2] - g_mv[3], g_mv[0], g_mv[2]);
+      log_text(b);
+    }
+  }
+  void *rel[] = { view, safe, views };
+  for (u32 i = 0; i < 3; i++)
+    if (rel[i])
+      g_cf.release(rel[i]);
+  return ok;
+}
+/* /info: "viewAreas" added to extendedFeatures (main_view's fifth number 1); info is released when replaced */
+static void *as_view_info(void *info) {
+  if (!as_view_wanted() || g_mv[4] != 1 || !as_is(info, g_cf.dict_type()))
+    return info;
+  const void *ext = as_get(info, "extendedFeatures");
+  char t[48];
+  if (as_is(ext, g_cf.array_type()))
+    for (long i = 0; i < g_cf.count(ext); i++)
+      if (as_eq(as_text(g_cf.at(ext, i), t, sizeof t), "viewAreas"))
+        return info;
+  void *copy = g_cf.dict_copy(0, 0, info), *arr = g_cf.array_new(0, 0, g_cf.array_cb), *s1 = g_cf.str(0, "viewAreas", AS_UTF8);
+  if (copy && arr && s1) {
+    if (as_is(ext, g_cf.array_type()))
+      for (long i = 0; i < g_cf.count(ext); i++)
+        g_cf.append(arr, g_cf.at(ext, i));
+    g_cf.append(arr, s1);
+    as_set(copy, "extendedFeatures", arr);
+    g_cf.release(info);
+    info = copy;
+    copy = 0;
+    log_text("view: info: viewAreas added to extendedFeatures");
+  }
+  void *rel[] = { copy, arr, s1 };
+  for (u32 i = 0; i < 3; i++)
+    if (rel[i])
+      g_cf.release(rel[i]);
+  return info;
+}
+
+/* "displays": a new array whose main entry (the first) has cornerMasks true (corner_mask) and / or the main view area (main_view);
+   r is released. Nothing to change, or anything fails: r as it was. */
+static void *as_main_displays(void *r, int corner, int view) {
+  if (!as_is(r, g_cf.array_type()) || g_cf.count(r) < 1 || !as_is(g_cf.at(r, 0), g_cf.dict_type()))
+    return r;
+  void *arr = g_cf.array_new(0, 0, g_cf.array_cb), *m = g_cf.dict_copy(0, 0, g_cf.at(r, 0));
+  if (!arr || !m) {
+    if (arr)
+      g_cf.release(arr);
+    if (m)
+      g_cf.release(m);
+    return r;
+  }
+  int changed = 0;
+  if (corner) {
+    as_set(m, "cornerMasks", g_cf.yes);
+    changed = 1;
+    static int logged;
+    if (!logged++)
+      log_text("corner: displays: cornerMasks true on the main display");
+  }
+  if (view)
+    changed |= as_view_set(m);
+  if (!changed) {
+    g_cf.release(arr);
+    g_cf.release(m);
+    return r;
+  }
+  g_cf.append(arr, m);
+  for (long i = 1; i < g_cf.count(r); i++)
+    g_cf.append(arr, g_cf.at(r, i));
+  g_cf.release(m);
+  g_cf.release(r);
+  return arr;
+}
+/* a SETUP request: every stream entry's topLeftCornerMask (and one at the top level) is logged; the last is written to the file */
+static void as_corner_request(const void *request) {
+  if (!as_is(request, g_cf.dict_type()))
+    return;
+  const void *rs = as_get(request, "streams"), *found[9];
+  long types[9];
+  int n = 0, e = 0;
+  if (as_is(rs, g_cf.array_type()))
+    for (long i = 0; i < g_cf.count(rs) && n < 8; i++) {
+      const void *s = g_cf.at(rs, i), *m = as_is(s, g_cf.dict_type()) ? as_get(s, "topLeftCornerMask") : 0;
+      if (m)
+        types[n] = as_get_int(s, "type", &e), found[n++] = m;
+    }
+  const void *top = as_get(request, "topLeftCornerMask");
+  if (top)
+    types[n] = -1, found[n++] = top;
+  for (int i = 0; i < n; i++) {
+    char b[160];
+    if (!as_is(found[i], g_cf.data_type())) {
+      snprintf(b, sizeof b, "corner: SETUP request: topLeftCornerMask in %s%ld, not data (type id %u)", types[i] < 0 ? "the top level" : "stream ",
+               types[i] < 0 ? 0L : types[i], g_cf.type_of(found[i]));
+      log_text(b);
+      continue;
+    }
+    long len = g_cf.data_len(found[i]);
+    const u8 *p = g_cm_bytes(found[i]);
+    int fd = p && len > 0 ? open("/dev/shmem/corner_mask.png", 0x301, 0644) : -1; /* QNX O_WRONLY | O_CREAT | O_TRUNC */
+    long w = fd >= 0 ? write(fd, p, (unsigned long)len) : -1;
+    if (fd >= 0)
+      close(fd);
+    snprintf(b, sizeof b, "corner: SETUP request: topLeftCornerMask in %s%ld, %ld bytes%s%s", types[i] < 0 ? "the top level" : "stream ",
+             types[i] < 0 ? 0L : types[i], len, len >= 4 && p && p[1] == 'P' && p[2] == 'N' && p[3] == 'G' ? " (PNG)" : "",
+             w == len ? ", written to /dev/shmem/corner_mask.png" : ", not written");
+    log_text(b);
+  }
+}
+
+static void *cm_data(void) {
+  void *d = g_cm_data_new(0, 0);
+  if (d)
+    g_cm_data_append(d, g_cm_png, (long)g_cm_len);
+  return d;
+}
+/* a successful SETUP whose request has stream 110: topLeftCornerMask into its answer (where: g_cm_where); *response replaced */
+static void as_corner_setup(const void *request, void **response) {
+  const void *rs = as_is(request, g_cf.dict_type()) ? as_get(request, "streams") : 0;
+  int main = 0, e = 0;
+  if (as_is(rs, g_cf.array_type()))
+    for (long i = 0; i < g_cf.count(rs); i++)
+      main |= as_is(g_cf.at(rs, i), g_cf.dict_type()) && as_get_int(g_cf.at(rs, i), "type", &e) == AS_TYPE_MAIN;
+  if (!main || !response || !as_is(*response, g_cf.dict_type()))
+    return;
+  void *copy = g_cf.dict_copy(0, 0, *response);
+  if (!copy)
+    return;
+  int put = 0;
+  if (g_cm_where != 1) {
+    const void *ss = as_get(*response, "streams");
+    void *arr = as_is(ss, g_cf.array_type()) ? g_cf.array_new(0, 0, g_cf.array_cb) : 0;
+    if (arr) {
+      for (long i = 0; i < g_cf.count(ss); i++) {
+        const void *s = g_cf.at(ss, i);
+        void *d = 0;
+        if (as_is(s, g_cf.dict_type()) && as_get_int(s, "type", &e) == AS_TYPE_MAIN && (d = g_cf.dict_copy(0, 0, s))) {
+          void *m = cm_data();
+          if (m) {
+            as_set(d, "topLeftCornerMask", m);
+            g_cf.release(m);
+            put |= 1;
+          }
+          g_cf.append(arr, d);
+          g_cf.release(d);
+        } else
+          g_cf.append(arr, s);
+      }
+      as_set(copy, "streams", arr);
+      g_cf.release(arr);
+    }
+  }
+  if (g_cm_where != 0) {
+    void *m = cm_data();
+    if (m) {
+      as_set(copy, "topLeftCornerMask", m);
+      g_cf.release(m);
+      put |= 2;
+    }
+  }
+  if (!put) {
+    g_cf.release(copy);
+    log_text("corner: SETUP 110 answered, but no place for topLeftCornerMask (no stream 110 entry in the answer)");
+    return;
+  }
+  g_cf.release(*response);
+  *response = copy;
+  char b[120];
+  snprintf(b, sizeof b, "corner: SETUP 110: topLeftCornerMask (%u bytes) in the %s", g_cm_len,
+           put == 1 ? "stream 110 entry" : put == 2 ? "top level" : "stream 110 entry and top level");
+  log_text(b);
 }
 
 void *AirPlayReceiverSessionPlatformCopyProperty(void *session, u32 flags, void *key, void *qualifier, int *err) {
@@ -574,6 +974,15 @@ void *AirPlayReceiverSessionPlatformCopyProperty(void *session, u32 flags, void 
     as_text(key, z, sizeof z);
     if (as_eq(z, "displays"))
       as_zoom_uuid(r);
+  }
+  if (r && (!err || !*err)) {
+    int corner = as_corner_wanted(), view = as_view_wanted();
+    if (corner || view) {
+      char c[48];
+      as_text(key, c, sizeof c);
+      if (as_eq(c, "displays"))
+        r = as_main_displays(r, corner, view);
+    }
   }
   if (!as_on())
     return r;
@@ -673,11 +1082,35 @@ void *AirPlayCopyServerInfo(void *a, void *b, void *c, int *err) {
       *err = -6735;
     return 0;
   }
-  void *info = orig(a, b, c, err);
+  void *info = as_view_info(orig(a, b, c, err));
   if (!as_on() || !as_is(info, g_cf.dict_type()))
     return info;
   char line[256], t[48];
   int e = 0;
+  /* CarPlay Ultra check (test switch cp_source_version, e.g. "950.7.1", LIVI's): the receiver's version in /info replaced, so the
+   * iPhone may offer what it offers newer receivers (Ultra: vehicleState, uiSync, themes as type-130 data streams in SETUP
+   * "features"). Only digits and dots, up to 15 characters; anything else is ignored. The SETUP requests show the answer. */
+  {
+    char v[16];
+    int ok = as_word_file("cp_source_version", v, sizeof v);
+    for (int i = 0; ok && v[i]; i++)
+      if (!((v[i] >= '0' && v[i] <= '9') || v[i] == '.'))
+        ok = 0;
+    void *copy = ok ? g_cf.dict_copy(0, 0, info) : 0, *sv = copy ? g_cf.str(0, v, AS_UTF8) : 0;
+    if (copy && sv) {
+      snprintf(line, sizeof line, "info: sourceVersion %s -> %s (cp_source_version: CarPlay Ultra check)",
+               as_text(as_get(info, "sourceVersion"), t, sizeof t), v);
+      as_set(copy, "sourceVersion", sv);
+      g_cf.release(info);
+      info = copy;
+      copy = 0;
+      as_log(line);
+    }
+    if (sv)
+      g_cf.release(sv);
+    if (copy)
+      g_cf.release(copy);
+  }
   long long features = as_get_int(info, "features", &e);
   int n = snprintf(line, sizeof line, "info: features 0x%08x%08x sourceVersion %s extendedFeatures", (u32)(features >> 32),
                    (u32)features, as_text(as_get(info, "sourceVersion"), t, sizeof t));
@@ -1704,7 +2137,12 @@ int AirPlayReceiverSessionSetup(void *session, void *request, void **response) {
   if (!orig)
     return -6735;
   if (!as_on()) {
+    if (as_corner_wanted())
+      as_corner_request(request);
+    void *before0 = response ? *response : 0;
     int r0 = orig(session, request, response);
+    if (!r0 && response && *response != before0 && g_cm_r)
+      as_corner_setup(request, response);
     if (!r0)
       as_zoom_start(session);
     return r0;
@@ -1725,6 +2163,8 @@ int AirPlayReceiverSessionSetup(void *session, void *request, void **response) {
   } else
     n += snprintf(line + n, sizeof line - n, " session");
   as_log_obj("SETUP request:", request);
+  if (as_corner_wanted())
+    as_corner_request(request);
   if (g_as_refuse && as_is(streams, g_cf.array_type())) /* a SETUP that asks for the alternate screen: refused, nothing set up */
     for (long i = 0; i < g_cf.count(streams); i++) {
       const void *s = g_cf.at(streams, i);
@@ -1779,6 +2219,8 @@ int AirPlayReceiverSessionSetup(void *session, void *request, void **response) {
         if (rel[i])
           g_cf.release(rel[i]);
     }
+    if (g_cm_r && as_corner_wanted())
+      as_corner_setup(request, response);
     as_log_obj("SETUP response:", *response);
   }
   if (!r)

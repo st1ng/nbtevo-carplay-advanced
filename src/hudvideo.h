@@ -16,7 +16,8 @@
 //     (written beside the command file and renamed into place); every picture decoded meanwhile is dropped;
 //   - the first batch (and every 30th) also shows frame 3 and the junction view (hides frame 1, as hud_c05.py --visible); at the
 //     end of the stream a last batch hides them and shows frame 1 again.
-// Switch file hud_video: "[w] [h] [colours] [x] [y] [seg] [tx] [sender]" (all optional; default 248 116 8 0 0 438 0 0; w a multiple of
+// Switch file hud_video: "[w] [h] [colours] [x] [y] [seg] [tx] [sender] [keep] [display] [handle] [terminal]" (handle and terminal:
+// see hvBatch; "304 44 16 0 0 2002 1 0 0 0 0x18 0" = the 6WB cluster's top strip) (all optional; default 248 116 8 0 0 438 0 0; w a multiple of
 // 4; x, y signed; seg: C05 picture bytes a call, 1..2002 (more than 438 needs the plugin's 2048-byte test channel calls); tx: the calls'
 // DSI transmission type 0, 1 (one MOST High message a call: 2002 bytes = one block) or 4). sender 1: the picture goes to the clusterhud
 // service instead (HvIo.picture: chs_bitmap of the w x h BGRA picture at x, y into the HUD's map area, the extended box when x < 0;
@@ -341,30 +342,48 @@ struct HvText {
     }
   }
 };
-// "#v2", ack pacing, clear 0x13, the C05 calls, [show frame 3], "#end"; returns the length (0: does not fit)
-inline u32 hvBatch(const u8 *data, u32 n, int x, int y, bool show, char *out, u32 cap, u32 seg = kHvSeg, u32 tx = 0) {
+// "#v2", ack pacing, [terminal], clear the handle, the C05 calls, [show], "#end"; returns the length (0: does not fit).
+// handle 0x13 (the default): the junction view, shown with frame 3 (hides frame 1). Any other handle (e.g. the 6WB cluster's
+// Road_Icon_11 0x18 at the top of the cluster's navigation area, 305 x 44 there, terminal 0): only its own SetVisibility.
+// term: -1 the plugin's terminal (hud_inst), 0 / 2 HUDTerminal 82/00 / 82/02 ("@0" / "@2").
+inline u32 hvBatch(const u8 *data, u32 n, int x, int y, bool show, char *out, u32 cap, u32 seg = kHvSeg, u32 tx = 0,
+                   u32 handle = 0x13, int term = -1) {
   if (!seg || seg > kHvSegMax)
     return 0;
   u32 segs = hvDiv(n + seg - 1, seg);
   if (!n || segs > 255)
     return 0;
   HvText t = { out, 0, cap, true };
+  if (!handle || handle > 0xFF)
+    return 0;
+  u8 hb = (u8)handle;
   t.str("#v2\n#pace ack 300\n");
+  if (term == 0)
+    t.str("@0\n");
+  else if (term == 2)
+    t.str("@2\n");
   if (tx == 1)
     t.str("tx 1\n");
   else if (tx == 4)
     t.str("tx 4\n");
-  t.str("220 0013\n");
+  t.str("220 00");
+  t.hex(&hb, 1);
+  t.ch('\n');
   for (u32 k = 0; k < segs; k++) {
     u32 at = k * seg, len = n - at < seg ? n - at : seg;
-    u8 head[10] = { 0x00, 0x13, (u8)((u32)x >> 8), (u8)x, (u8)((u32)y >> 8), (u8)y, 0x83, (u8)(k + 1), (u8)segs, 0 };
+    u8 head[10] = { 0x00, hb, (u8)((u32)x >> 8), (u8)x, (u8)((u32)y >> 8), (u8)y, 0x83, (u8)(k + 1), (u8)segs, 0 };
     t.str("c05 ");
     t.hex(head, 10);
     t.hex(data + at, len);
     t.ch('\n');
   }
-  if (show)
+  if (show && hb == 0x13)
     t.str("204 000100\n204 001001\n204 001301\n20e 00140013\n");
+  else if (show) {
+    t.str("204 00");
+    t.hex(&hb, 1);
+    t.str("01\n");
+  }
   t.str("#end\n");
   if (!t.ok)
     return 0;
@@ -372,6 +391,23 @@ inline u32 hvBatch(const u8 *data, u32 n, int x, int y, bool show, char *out, u3
   return t.n;
 }
 static const char kHvRestore[] = "#v2\n#pace ack 300\n204 001300\n204 001000\n204 000101\n#end\n";
+// the end of the stream on another handle: its picture cleared (the cluster's own guidance uses the slot again)
+inline u32 hvRestoreOther(u32 handle, int term, char *out, u32 cap) {
+  HvText t = { out, 0, cap, true };
+  u8 hb = (u8)handle;
+  t.str("#v2\n#pace ack 300\n");
+  if (term == 0)
+    t.str("@0\n");
+  else if (term == 2)
+    t.str("@2\n");
+  t.str("220 00");
+  t.hex(&hb, 1);
+  t.str("\n#end\n");
+  if (!t.ok)
+    return 0;
+  out[t.n] = 0;
+  return t.n;
+}
 
 // the file side, supplied by pipplayer.cpp (fakes in tests/test_hudvideo.py)
 struct HvIo {
@@ -393,17 +429,19 @@ struct HvIo {
 
 struct HvConfig {
   u32 w, h, colours, seg, tx, sender, keep, display;  // display: 0 the HUD, 1 the cluster (picture-in-picture, sender 1)
-  int x, y;
+  u32 handle;      // the C05 handle (11th number; 0x18 = the 6WB cluster's top strip); default 0x13, the junction view
+  int x, y, term;  // term: the HUDTerminal (12th number, 0 or 2); -1 the plugin's (hud_inst)
   bool
       hw;  // the test switch hud_video_hw (not in hud_video's numbers): decode with the hardware (pipdecoder.h) instead of OpenH264
   void defaults() {
-    w = 248, h = 116, colours = 8, x = 0, y = 0, seg = kHvSeg, tx = 0, sender = 0, keep = 0, display = 0, hw = false;
+    w = 248, h = 116, colours = 8, x = 0, y = 0, seg = kHvSeg, tx = 0, sender = 0, keep = 0, display = 0, handle = 0x13, term = -1;
+    hw = false;
   }
-  // "[w] [h] [colours] [x] [y] [seg] [tx] [sender] [keep %] [display]"
+  // "[w] [h] [colours] [x] [y] [seg] [tx] [sender] [keep %] [display] [handle] [terminal]" (numbers decimal or 0x..)
   void parse(const char *s) {
-    long v[10];
+    long v[12];
     int k = 0;
-    while (*s && k < 10) {
+    while (*s && k < 12) {
       while (*s == ' ' || *s == '\t' || *s == '\n' || *s == '\r')
         s++;
       if (!*s)
@@ -414,8 +452,20 @@ struct HvConfig {
       if (*s < '0' || *s > '9')
         break;
       long a = 0;
-      while (*s >= '0' && *s <= '9')
-        a = a * 10 + (*s++ - '0');
+      if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) {
+        s += 2;
+        for (;; s++) {
+          int d = *s >= '0' && *s <= '9'   ? *s - '0'
+                  : *s >= 'a' && *s <= 'f' ? *s - 'a' + 10
+                  : *s >= 'A' && *s <= 'F' ? *s - 'A' + 10
+                                           : -1;
+          if (d < 0)
+            break;
+          a = a * 16 + d;
+        }
+      } else
+        while (*s >= '0' && *s <= '9')
+          a = a * 10 + (*s++ - '0');
       v[k++] = neg ? -a : a;
     }
     if (k >= 2 && v[0] >= 4 && v[0] <= kHvMaxW && v[0] % 4 == 0 && v[1] >= 1 && v[1] <= kHvMaxH)
@@ -436,6 +486,10 @@ struct HvConfig {
       keep = (u32)v[8];
     if (k >= 10 && (v[9] == 0 || v[9] == 1))
       display = (u32)v[9];
+    if (k >= 11 && v[10] >= 1 && v[10] <= 0xFF)
+      handle = (u32)v[10];
+    if (k >= 12 && (v[11] == 0 || v[11] == 2))
+      term = (int)v[11];
   }
 };
 
@@ -659,7 +713,7 @@ struct HudVideo {
     for (;;) {
       q->runKeep(pic, cfg.w, cfg.h, colours, px, cfg.keep);
       n = hvRle16(cfg.w, cfg.h, px, data, kHvDataMax);
-      len = n ? hvBatch(data, n, cfg.x, cfg.y, show, batch, kHvBatchMax, cfg.seg, cfg.tx) : 0;
+      len = n ? hvBatch(data, n, cfg.x, cfg.y, show, batch, kHvBatchMax, cfg.seg, cfg.tx, cfg.handle, cfg.term) : 0;
       if (len || colours <= 2)
         break;
       colours = colours > 4 ? colours - 2 : 2;  // too big for one batch: fewer colours
@@ -762,6 +816,9 @@ struct HudVideo {
         decOpen = true;
         if (g_log)
           g_log("hud video: software decoder ready (OpenH264)");
+        if (cfg.sender == 0)
+          logNum("hud video: C05 handle ", cfg.handle, ", terminal ", cfg.term < 0 ? 99u : (u32)cfg.term,
+                 " (99: the plugin's, hud_inst)");
       }
       H264Pic p;
       int k = h264swDecode(sw, au, n, &p);
@@ -868,7 +925,14 @@ struct HudVideo {
         api->sleep_ms(50);
       if (!io.pending()) {
         io.clearDone();
-        io.put(kHvRestore, sizeof kHvRestore - 1);
+        if (cfg.handle == 0x13)
+          io.put(kHvRestore, sizeof kHvRestore - 1);
+        else {
+          char r[96];
+          u32 rn = hvRestoreOther(cfg.handle, cfg.term, r, sizeof r);
+          if (rn)
+            io.put(r, rn);
+        }
       }
     }
     logNum("hud video: ended, ", drawn, " pictures drawn, ", dropped, " dropped while the plugin was busy");

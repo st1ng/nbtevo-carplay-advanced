@@ -223,6 +223,32 @@ static int cfg_switch(const char *name) {
   }
   return 0;
 }
+/* A switch file's first word (printable, no spaces) into out (cap bytes); 1 if there was one. Same folders as cfg_switch. */
+static int cfg_word(const char *name, char *out, u32 cap) {
+  init();
+  const char *cfg = getenv("RGHOOK_CFG");
+  for (int i = 0; i < 3; i++) {
+    const char *d = i == 0 ? cfg : i == 1 ? "/var/opt/hmi/data/rw/carplaymenu" : "/fs/sda1/opt/hmi/data/ID5/carplaymenu";
+    if (!d || !*d)
+      continue;
+    char p[192], b[96];
+    snprintf(p, sizeof p, "%s/%s", d, name);
+    int fd = r_open(p, 0);
+    if (fd < 0)
+      continue;
+    long n = r_read(fd, b, sizeof b - 1);
+    r_close(fd);
+    long a = 0, e;
+    while (a < n && (b[a] == ' ' || b[a] == '\t' || b[a] == '\r' || b[a] == '\n'))
+      a++;
+    for (e = a; e < n && b[e] > ' ' && b[e] < 127 && e - a < (long)cap - 1;)
+      e++;
+    memcpy(out, b + a, (unsigned long)(e > a ? e - a : 0));
+    out[e > a ? e - a : 0] = 0;
+    return e > a;
+  }
+  return 0;
+}
 /* Switch debug_log: the per-message lines (every route guidance message, the lanes, the control message ids) only with it. Read once. */
 int rg_debug_log(void) {
   static volatile int on = -1;
@@ -280,16 +306,55 @@ static u32 rg_component(u8 *o) {
   k += tlv16(in + k, 8, 6); /* lane guidance description length, storage */
   return tlv(o, 30, in, k);
 }
+/* CarPlay Ultra check (test switch cp_theme): a car maker's theme asset identifier, as LIVI sends it (iap2-csm identification.rs:
+   ThemeAssetIdentifier, param 6 of WirelessCarPlayTransportComponent (24) and USBHostTransportComponent (16)). The switch may hold
+   LIVI's "id:version:sdk" form; only the id goes here (version and SDK belong to CarPlayStartSession 0x4301, which this 2017 stack
+   never sends: it starts wireless CarPlay with AccessoryWiFiConfigurationInformation). Read at each identification. */
+static char ident_theme[64];
+static char ident_ids[160]; /* the top-level parameter ids of the last identification, for the log */
+static u32 ident_themed;    /* CarPlay transport groups that got the theme id (0: the identification has neither 24 nor 16) */
+static u32 theme_group(const u8 *g, u32 ln, u8 *out) {
+  u32 o = 4, j = 4;
+  while (j + 4 <= ln) {
+    u32 l2 = be16(g + j);
+    if (l2 < 4 || j + l2 > ln)
+      break;
+    if (be16(g + j + 2) != 6) { /* an old theme id goes; ours is added at the end */
+      memcpy(out + o, g + j, l2);
+      o += l2;
+    }
+    j += l2;
+  }
+  o += tlv(out + o, 6, ident_theme, (u32)strlen(ident_theme) + 1); /* UTF-8, NUL-terminated like the names */
+  wbe16(out, o);
+  wbe16(out + 2, be16(g + 2));
+  return o;
+}
 /* msg = control message (40 40 len id params); returns new length (written to out) */
 static u32 patch_ident(const u8 *msg, u32 n, u8 *out) {
-  u32 o = 6, i = 6, have = 0;
+  u32 o = 6, i = 6, have = 0, k = 0;
   memcpy(out, msg, 6);
+  ident_theme[0] = 0;
+  if (cfg_word("cp_theme", ident_theme, sizeof ident_theme))
+    for (u32 c = 0; ident_theme[c]; c++)
+      if (ident_theme[c] == ':')
+        ident_theme[c] = 0; /* "id:version:sdk": the id */
+  ident_ids[0] = 0;
+  ident_themed = 0;
   while (i + 4 <= n) {
     u32 ln = be16(msg + i), id = be16(msg + i + 2);
     if (ln < 4 || i + ln > n)
       break;
+    if (k < sizeof ident_ids - 8)
+      k += (u32)snprintf(ident_ids + k, sizeof ident_ids - k, " %u", id);
     if (id == 30)
       have = 1;
+    if (ident_theme[0] && (id == 24 || id == 16)) {
+      o += theme_group(msg + i, ln, out + o);
+      ident_themed++;
+      i += ln;
+      continue;
+    }
     if (id == 6 || id == 7) {
       static const u16 snd[] = { 0x5200, 0x5203 }, rcv[] = { 0x5201, 0x5202, 0x5204 };
       const u16 *a = id == 6 ? snd : rcv;
@@ -1045,8 +1110,11 @@ long write(int fd, const void *pv, size_t n) {
           u32 nm = patch_ident(pk + 9, ml, mb);
           memcpy(pk + 9, mb, nm);
           nl = 9 + nm + 1;
-          char b[96];
-          snprintf(b, sizeof b, "IdentificationInformation patched %u -> %u bytes\n", ml, nm);
+          char b[320], th[96];
+          th[0] = 0; /* not = "": that zeroes all 96 bytes through __aeabi_memclr8, which the unit's libc lacks */
+          if (ident_theme[0])
+            snprintf(th, sizeof th, ", theme asset id %s in %u CarPlay transport(s)", ident_theme, ident_themed);
+          snprintf(b, sizeof b, "IdentificationInformation patched %u -> %u bytes, params%s%s\n", ml, nm, ident_ids, th);
           log_text(b);
         }
         if (ln > 9 + 6 && (int)pk[7] == ctl_sess && pk[9] == 0x40 && pk[10] == 0x40)
