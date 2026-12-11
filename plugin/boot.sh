@@ -45,11 +45,13 @@ guard() {
 if [ -f $PL/hud_only ]; then
   # the HUD-only menu (turn-by-turn-only install) patches nothing and may never be started (a car not coded for apps): no guard
   rm -f $D/boot_pending $D/boot_strikes
-elif [ "$(pidin -p HmiMain3D 2>/dev/null | grep -c HmiMain3D)" != 0 ]; then
+elif pidin -p HmiMain3D > ${LOG%/*}/carplaymenu-pidin 2>/dev/null; grep -q HmiMain3D ${LOG%/*}/carplaymenu-pidin 2>/dev/null; then
+  # (a file, not $(... | grep): without the pipe manager a pipe stops this script before any link; IDEmu's boot ran it before `pipe`)
   log "HMI running: not a boot, bootloop guard left as it is"
 else
   guard
 fi
+rm -f ${LOG%/*}/carplaymenu-pidin
 if [ -f $D/safe_mode ]; then log "safe mode: no links"; exit 0; fi
 
 # relink <file in $D> <system path> <switch>: the system path resolves to our file while the switch is on, to the original otherwise
@@ -81,7 +83,8 @@ relink carplay-conn.ini /var/opt/conn/carplay/carplay.ini carplay-conn.ini
 # controller or touchpad option is on, and deletes it otherwise). Whether Connectivity was already running is logged: then it only gets
 # the library from the next boot.
 if [ -f $D/Connectivity ] && [ -f $D/bin/Connectivity ]; then
-  [ "$(pidin -p Connectivity 2>/dev/null | grep -c Connectivity)" != 0 ] && log "Connectivity was already running"
+  pidin -p Connectivity > ${LOG%/*}/carplaymenu-pidin 2>/dev/null; grep -q Connectivity ${LOG%/*}/carplaymenu-pidin 2>/dev/null &&
+    log "Connectivity was already running"
   relink Connectivity /opt/conn/bin/Connectivity Connectivity
 fi
 exit 0

@@ -25,6 +25,7 @@ LAYOUTS = Path(os.environ['CPA_LAYOUTS']) if os.environ.get('CPA_LAYOUTS') else 
 HARNESS = r'''
 #include <cstdio>
 #include <cstring>
+#include <cstdlib>
 #include "pbwpatch.h"
 #include "iniwide.h"
 static unsigned char b[1 << 21], o[(1 << 21) + 4096];
@@ -43,6 +44,10 @@ int main(int argc, char **argv) {  // mode in out
   else if (!strcmp(k, "ini")) m = ini::patch(b, n, o, true, false);
   else if (!strcmp(k, "inibmw")) m = ini::patch(b, n, o, true, false, true);
   else if (!strcmp(k, "conn")) m = ini::patchConn(b, n, o, true, false, 0, false, 0, &w);
+  else if (!strcmp(k, "connbmw")) m = ini::patchConn(b, n, o, true, false, 0, false, 0, &w, 1);
+  else if (!strncmp(k, "connbmw", 7)) m = ini::patchConn(b, n, o, true, false, 0, false, 0, &w, 1, (unsigned)atoi(k + 7));
+  else if (!strcmp(k, "connmini")) m = ini::patchConn(b, n, o, true, false, 0, false, 0, &w, 0);
+  else if (!strcmp(k, "brand")) { printf("%d\n", ini::screenBrand(b, n)); return 0; }
   if (!m) return 3;
   f = fopen(argv[3], "wb");
   fwrite(o, 1, m, f);
@@ -210,7 +215,7 @@ class Layout(unittest.TestCase):
         r = subprocess.run([str(self.exe), mode, str(src), str(out)], capture_output=True)
         self.assertIn(r.returncode, (0, 3), r.stderr)
         self.last_stdout = r.stdout.decode().strip()
-        if mode in ('bmw006', 'bmwnamed'):
+        if mode in ('bmw006', 'bmwnamed', 'brand'):
             return r.returncode == 0
         return out.read_bytes() if r.returncode == 0 else None
 
@@ -301,6 +306,39 @@ class Layout(unittest.TestCase):
             self.assertIn('\nWidth=%d\nHeight=480\nPhysicalWidth=%d\n' % want, out)
             self.assertIn('dstw=%d&' % dst, out)
             self.assertEqual(self.last_stdout, 'Width=%d' % want[0])
+
+    def test_conn_by_layout(self):
+        """The HMI's layout decides the size: a BMW (common layout, whole screen at x 0) by the screen's height, whichever section
+        Connectivity picked; the MINI layout always 1184 / 1180."""
+        def conn(w, h):
+            return ('[General]\nName=x\n[Screen]\nUUID=1\nWidth=%d\nHeight=%d\nPhysicalWidth=100\n'
+                    'VideoURL=screen:/any?dstx=0&dstw=%d&dsth=%d\n[KnobInput]\nPrimaryInput=YES\n' % (w, h, w, h)).encode()
+        for w, h, want in ((900, 540, (1440, 242)), (800, 480, (1280, 208)), (750, 480, (1280, 208)),
+                           (711, 480, (1280, 208)), (1024, 540, (1440, 242))):
+            out = self.run_h('connbmw', conn(w, h)).decode()
+            self.assertIn('\nWidth=%d\nHeight=%d\nPhysicalWidth=%d\n' % (want[0], h, want[1]), out)
+            self.assertIn('dstx=0&dstw=%d&' % want[0], out)
+            self.assertEqual(self.last_stdout, 'Width=%d' % want[0])
+        # the display's own width (CID_DISPLAY_RES) wins over the section: an 8.8" coded 900_540 stays 1280, a 6.5" stays 800
+        for disp, w, h, want in ((1280, 900, 540, (1280, 208)), (1440, 800, 480, (1440, 242)), (800, 800, 480, (800, 131)),
+                                 (1920, 800, 480, (1280, 208))):
+            out = self.run_h('connbmw%d' % disp, conn(w, h)).decode()
+            self.assertIn('\nWidth=%d\n' % want[0], out)
+            self.assertIn('\nPhysicalWidth=%d\n' % want[1], out)
+            self.assertIn('dstx=0&dstw=%d&' % want[0], out)
+        for w, h in ((900, 540), (800, 480), (750, 480)):
+            out = self.run_h('connmini', conn(w, h)).decode()
+            self.assertIn('\nWidth=1184\nHeight=%d\nPhysicalWidth=194\n' % h, out)
+            self.assertIn('dstw=1180&', out)
+
+    def test_screen_brand(self):
+        def brand(w):
+            self.run_h('brand', ('[General]\nWidth=5\n[Screen]\r\nUUID=1\r\nWidth=%d\r\nHeight=480\r\n' % w).encode())
+            return int(self.last_stdout)
+        for w, want in ((900, 1), (800, 1), (1440, 1), (1280, 1), (750, 0), (711, 0), (1184, 0), (1024, -1)):
+            self.assertEqual(brand(w), want, w)
+        self.run_h('brand', b'[General]\nWidth=800\n')
+        self.assertEqual(int(self.last_stdout), -1)                         # no [Screen]
 
     # ---- real files (CPA_LAYOUTS) -----------------------------------------------------------------------------------------------------
     def find(self, build, tail):

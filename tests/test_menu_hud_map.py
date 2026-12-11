@@ -104,20 +104,30 @@ class MenuHudMap(unittest.TestCase):
             r = self.run_in(d, 0, 0, 2, 0)  # back to the HUD: display 0 again
             self.assertEqual(r['hud_video.off'], '248 116 64 0 0 438 0 1 40')
 
-    def test_hud_rows_in_both_menus(self):
+    def test_map_page(self):
         def app(f):
             t = (ROOT / 'plugin' / f).read_text()
             return ET.fromstring(t[t.index('<pluginApps'):]).find('pluginApp')
-        full = [c.get('action') for c in app('CarPlayMenu.xml').find("hmiStates/hmiState[@id='81']/components")]
-        hud = [c.get('action') for c in app('CarPlayMenu-hud.xml').find("hmiStates/hmiState[@id='81']/components")]
-        self.assertEqual(full[:5], ['158', '170', '186', '202', '218'])  # map size, colours, scale, detail, covers the arrow
-        self.assertEqual(full[-1], '222')                                 # tester options last
-        self.assertEqual(hud, full)                                       # 1.6.0: the HUD-only menu has the same page
-        tester = [c.get('action') for c in app('CarPlayMenu-hud.xml').find("hmiStates/hmiState[@id='223']/components")]
-        self.assertEqual(tester, ['225', '241', '245'])                   # without the zoom tester row (no knob there)
-        main = [c.get('action') for c in app('CarPlayMenu-hud.xml').find("hmiStates/hmiState[@id='20']/components")]
-        self.assertEqual(main[:4], ['8', '154', '254', '262'])
+        full = [(c.tag, c.get('action')) for c in app('CarPlayMenu.xml').find("hmiStates/hmiState[@id='81']/components")]
+        acts = [a for _, a in full if a]
+        # 2026-12-11: the opt-in, the three places (radios), then map size, scale, detail, colours, keep near turns, black background
+        self.assertEqual(acts[:10], ['524', '154', '254', '262', '158', '186', '202', '170', '218', '266'])
+        self.assertEqual(acts[-1], '222')                                 # tester options last
+        self.assertEqual(full[0][0], 'checkbox')                          # "Use map or turn card" first
+        self.assertEqual([t for t, _ in full].count('label'), 2)          # "Show" and "Map settings"
+        main = [c.get('action') for c in app('CarPlayMenu.xml').find("hmiStates/hmiState[@id='20']/components")]
+        self.assertEqual([a for a in main if a][1:3], ['510', '80'])      # after Full-screen: Turn arrows >, the map page
 
+    def test_gated_rows_are_the_map_rows(self):
+        # cpm.cpp greys kMapGated while "Use map or turn card" is off: every row of page 81 between the opt-in and "Tester options"
+        cpp = (ROOT / 'src' / 'cpm.cpp').read_text()
+        gated = [int(x) for x in re.search(r'kMapGated\[\] = \{([^}]*)\}', cpp).group(1).split(',')]
+        t = (ROOT / 'plugin' / 'CarPlayMenu.xml').read_text()
+        page = ET.fromstring(t[t.index('<pluginApps'):]).find("pluginApp/hmiStates/hmiState[@id='81']/components")
+        rows = [int(c.get('id')) for c in page if c.tag in ('checkbox', 'radiobutton', 'button') and c.get('action') not in ('524', '222')]
+        self.assertEqual(sorted(gated), sorted(rows))
+        self.assertIn('kActMapUse = 524', cpp)
+        self.assertIn('kMdlMapUse = 525', cpp)
 
 CARD_MAIN = r"""
 #include <fcntl.h>
@@ -189,14 +199,14 @@ class MenuCard(unittest.TestCase):
             self.assertFalse(Path(d, 'alt_screen_url').exists())
 
     def test_main_page_row(self):
-        t = (ROOT / 'plugin' / 'CarPlayMenu.xml').read_text()
-        app = ET.fromstring(t[t.index('<pluginApps'):]).find('pluginApp')
-        rows = [c.get('action') for c in app.find("hmiStates/hmiState[@id='20']/components")]
-        self.assertEqual(rows[rows.index('154'):rows.index('154') + 3], ['154', '254', '262'])
-        t = (ROOT / 'plugin' / 'CarPlayMenu-hud.xml').read_text()
-        app = ET.fromstring(t[t.index('<pluginApps'):]).find('pluginApp')
-        self.assertIn('262', [c.get('action') for c in app.find("hmiStates/hmiState[@id='20']/components")])  # the HUD-only menu too
-
+        # 2026-12-11: the three places are radios on "HUD and cluster map (beta) >" under the opt-in, in both menus
+        for f in ('CarPlayMenu.xml',):  # one menu for both installs since 1.6.0
+            t = (ROOT / 'plugin' / f).read_text()
+            app = ET.fromstring(t[t.index('<pluginApps'):]).find('pluginApp')
+            self.assertIn('80', [c.get('action') for c in app.find("hmiStates/hmiState[@id='20']/components")], f)
+            rows = [(c.tag, c.get('action')) for c in app.find("hmiStates/hmiState[@id='81']/components")]
+            self.assertEqual([r for r in rows if r[1] in ('154', '254', '262')],
+                             [('radiobutton', '154'), ('radiobutton', '254'), ('radiobutton', '262')], f)
 
 if __name__ == '__main__':
     unittest.main()

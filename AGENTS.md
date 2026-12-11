@@ -76,9 +76,10 @@ was found in the car, and the rules for changing it. README.md is the short user
 | `src/pinch.c` | `libcppinch.so`, preloaded into Connectivity: knob directions, two-finger touchpad HID, rotation as zoom. |
 | `src/probe.cpp` | `libcpprobe.so`: the installer's KOMBI probe, and the clear of an arrow a finished mm-ipod left. |
 | `src/reboot.c` | `libcpreboot.so`: reboots hu-omap (sync + `sysmgr_reboot`). |
-| `src/texts.py`, `src/menu_icon.png`, `tools/menu_icon.py` | Menu texts -> `CarPlayMenu_ALL_Texts.zip`; the entry row's icon (63 x 54 white on transparent, drawn by `tools/menu_icon.py`, Pillow) -> `CarPlayMenu_ALL_Images.zip` as `56001.png` (`IMAGES`; `imageIdModel` 153 in the XML, `ImageDBFile` in the manifest). |
+| `src/texts.py`, `src/menu_icon.png`, `tools/menu_icon.py` | Menu texts -> `CarPlayMenu_ALL_Texts.zip`; the entry row's icon (63 x 54 white on transparent, no frame, drawn by `tools/menu_icon.py`, Pillow) -> `CarPlayMenu_ALL_Images.zip` as `56001.png` (`IMAGES`; `imageIdModel` 153 in the XML, `ImageDBFile` in the manifest). |
 | `src/tilt_006.json`, `src/tilt_1703.json`, `src/tilt_1607.json`, `src/tilt_1903.json`, `src/tilt_1807.json` | The knob tilt patch words per HMI build (address, original word, new word, with the reasoning). |
-| `plugin/` | The installable plugin, prebuilt: manifest, menu XML, texts and images zips, `boot.sh`, `restart.sh`, ten libraries (with the HUD video player `libcppip.so`). |
+| `plugin/` | The installable plugin, prebuilt: manifest, menu XML, texts and images zips, `boot.sh`, `restart.sh`, eleven libraries (with the HUD video player `libcppip.so` and the clusterhud service); one set for both installs (1.6.0). |
+| `tools/menu_json.py`, `tools/menu_page.html` | The menu as JSON and back (`to-json`, `from-json [--texts]`) and a web page that previews and edits it (`html` -> `out/menu.html`); `description` = the text on the right of the screen (a preview page + `raPreviewModel`). See `.claude/skills/hmi-menu/SKILL.md`; `tests/test_menu_json.py`. |
 | `nbtapps/`, `tools/nbtapps_pkg.py` | The NBTApps package of the `--hud` install (`com.github.st1ng.carplay-advanced`): hooks that run the installer on the head unit (`postInstall` = `install --mode hud --kind id5`, `preRemove` = `uninstall`), the catalogue listing; the tool builds it with `nbtpkg.py` from a checkout of tom-pryor/nbtapps (`--nbtapps`, not vendored: PolyForm Strict). Its file list is read from the installer's `FILES_HUD`; `tests/test_nbtapps_pkg.py`. |
 | `carplay-advanced.sh` | Installer: runs on a computer (installs over SSH) or on the head unit (`--payload`). |
 | `tests/` | Mac-side tests (see [Tests](#tests)). |
@@ -184,36 +185,53 @@ boot.sh (from /bin/start_screen.sh): path-manager links for the layout, carplay.
 | Menu row (state) | Action / model | Switch file | Applies |
 |---|---|---|---|
 | Full-screen CarPlay (20) | 5 / 12 | `fullscreen` | after Restart to apply |
-| CarPlay directions in HUD | 8 / 19 | `hud_guidance` | drawing at once; the iPhone's guidance from mm-ipod's next start |
-| CarPlay map in HUD (beta) | 154 / 155 | `hud_video` (off: renamed `hud_video.off`, numbers kept) | after Restart to apply: on brings `hud_video.off` back or writes the nominal box `248 116 64 0 0 438 0 1 40` (sender 1, clusterhud); with no `alt_screen` it also writes `alt_screen` `248 116 2 1 2 16 1 300 10` and `alt_screen_url` (map only, car centred) and marks them `hud_video.ours`, removed again when the option goes off Both menus since 1.6.0 (the HUD-only one: Restart to apply reboots).; off by default (reason-248 drops seen with the video on, car 2026-12-09) |
-| CarPlay map in cluster (beta) | 254 / 255 | `hud_video` with its 10th number 1 (800 x 480 at 0, alt_screen 800 x 480 times Map detail): the G30 / Supra cluster's picture-in-picture through clusterhud's someip-pip back end (0.3.0+, QNX Screen on display 2; needs the `chs` cluster sender). Shares the player and files with "CarPlay map in HUD": ticking one moves the map there, the other goes off | after Restart to apply. Car-unverified |
-| CarPlay guidance in HUD (beta) | 262 / 263 | "Native guidance": the same player and files as "CarPlay map in HUD", but `alt_screen_url` = `maps:/car/instrumentcluster/instructioncard` (CarPlay's own turn card, itemType 2: arrow, distance, street, drawn by the iPhone; no map), sent to the HUD as C05 pictures. The URL there before is kept as `alt_screen_url.prev` and comes back with the map rows or off. Few pictures (the card changes at a new distance or maneuver). Meant also for Waze, which sends no route guidance data (luka-dev/mib2q-carplay-rgi: Waze 5.23/5.24 do not opt in to navigation metadata, but iOS draws its turn card in the cluster scene; harman-f saw /instructioncard black on Waze). The card needs room: with no layout asked for, DashBoard shows nothing when 0.3 x height < 115 x 0.153 mm / pixel size (Map detail 2x or Map scale 100 may be needed) | after Restart to apply. Car-unverified |
-| HUD settings > (81; "HUD effects" up to 1.6.0-beta.2) Map size > (159) Normal / Full HUD | 161, 165 / 162, 166 | fields of `hud_video` (w h x: 248 116 0 / 408 119 -158) and `alt_screen` (w h: 248 116 / 408 120, times Map detail); with the map off the `.off` copies | after Restart to apply Both menus since 1.6.0 (the HUD-only one: Restart to apply reboots). |
+| Turn arrows > (507, action 510; since 2026-12-11) Turn arrows in cluster and HUD ("CarPlay directions in HUD" up to 2026-12-10; on the root up to 2026-12-11; off greys the three style rows: `arrowGate`) | 8 / 19 | `hud_guidance` | drawing at once; the iPhone's guidance from mm-ipod's next start |
+| HUD and cluster map (beta) > (81; "HUD settings" up to 2026-12-11) Use map or turn card | 524 / 525 | on: `hud_video` (the place below); off: `hud_video` off, the place kept in `hud_map_mode` (0 map in HUD, 1 map in cluster, 2 turn card). While off, cpm.cpp greys every row of page 81 between it and Tester options (`kMapGated`, `mapGate`: `PluginApp::setProperty(component, 1 ENABLED, Parcel(bool))`, seen working in IDEmu 2026-12-11) | as the place rows |
+| ... > Show: Map in HUD (beta; a radio button since 2026-12-11, on the root up to then) | 154 / 155 | `hud_video` (off: renamed `hud_video.off`, numbers kept) | after Restart to apply: on brings `hud_video.off` back or writes the nominal box `248 116 64 0 0 438 0 1 40` (sender 1, clusterhud); with no `alt_screen` it also writes `alt_screen` `248 116 2 1 2 16 1 300 10` and `alt_screen_url` (map only, car centred) and marks them `hud_video.ours`, removed again when the option goes off Both menus since 1.6.0 (the HUD-only one: Restart to apply reboots).; off by default (reason-248 drops seen with the video on, car 2026-12-09) |
+| ... > Show: Map in cluster (beta) | 254 / 255 | `hud_video` with its 10th number 1 (800 x 480 at 0, alt_screen 800 x 480 times Map detail): the G30 / Supra cluster's picture-in-picture through clusterhud's someip-pip back end (0.3.0+, QNX Screen on display 2; needs the `chs` cluster sender). Shares the player and files with "CarPlay map in HUD": ticking one moves the map there, the other goes off | after Restart to apply. Car-unverified |
+| ... > Show: Turn card in HUD (beta) ("CarPlay guidance in HUD" up to 2026-12-10) | 262 / 263 | "Native guidance": the same player and files as "CarPlay map in HUD", but `alt_screen_url` = `maps:/car/instrumentcluster/instructioncard` (CarPlay's own turn card, itemType 2: arrow, distance, street, drawn by the iPhone; no map), sent to the HUD as C05 pictures. The URL there before is kept as `alt_screen_url.prev` and comes back with the map rows or off. Few pictures (the card changes at a new distance or maneuver). Meant also for Waze, which sends no route guidance data (luka-dev/mib2q-carplay-rgi: Waze 5.23/5.24 do not opt in to navigation metadata, but iOS draws its turn card in the cluster scene; harman-f saw /instructioncard black on Waze). The card needs room: with no layout asked for, DashBoard shows nothing when 0.3 x height < 115 x 0.153 mm / pixel size (Map detail 2x or Map scale 100 may be needed) | after Restart to apply. Car-unverified |
+| ... > Map size > (159; page 81 was "HUD effects" up to 1.6.0-beta.2) Normal / Full HUD | 161, 165 / 162, 166 | fields of `hud_video` (w h x: 248 116 0 / 408 119 -158) and `alt_screen` (w h: 248 116 / 408 120, times Map detail); with the map off the `.off` copies | after Restart to apply Both menus since 1.6.0 (the HUD-only one: Restart to apply reboots). |
 | ... > Map colours > (171) 64 / 128 / All colours | 173, 177, 181 / 174, 178, 182 | `hud_video` colours 64 / 128 / 0 and clusterhud `prefs/bmp_colours` 64 / 128 / 1 | after restart |
-| ... > Map scale > (187) Wide (100 dpi) / Medium (200) / Large (300) | 189, 193, 197 / 190, 194, 198 | `alt_screen` dpi (8th) = the dpi times Map detail (the iPhone caps the density at about 300, car 2026-12-09) | after restart |
-| ... > Map detail > (203) 1x (default) / 1.25x / 1.5x / 1.75x / 2x | 205, 270, 209, 274, 213 / 206, 271, 210, 275, 214 | `alt_screen` w h and dpi times 1 / 1.25 / 1.5 / 1.75 / 2: the iPhone draws a bigger screen, the player averages it down to the drawn size (`hudvideo.h` `toBgra`, box mean; `tests/test_hudvideo.py` stripes test). Car 2026-12-11 (F54, 1.5x): more map and a smaller position arrow, not finer lines | after restart |
-| ... > Map covers the arrow | 218 / 219 | clusterhud `prefs/near_off_carplay` (arbiter rule 6: CarPlay's near turn does not raise the arrow over the map) | after restart (service start) |
-| ... > Force HUD black | 266 / 267 | `hud_black`: after each showUI the alternate display gets `mapAppearanceUpdate` and `uiAppearanceUpdate` {uuid of the alternate display, appearanceMode 1 (night), appearanceSetting 2 (always)} (LIVI stack/events.rs values; `altscreen.h` as_black; the alternate display's entry in `displays` says the same from the start: ui / map AppearanceMode 1, AppearanceSetting 2, LIVI info.rs; the same as `cs cpcmd` by hand), so the HUD map / card has a black ground (black = no light). With `alt_screen_url_live` a change is sent at once (off: mode 0, setting 0 = automatic) Both menus since 1.6.0 (the HUD-only one: Restart to apply reboots). | after Restart to apply. Car-untested |
+| ... > Map scale > (187) Small: more map (100 dpi) / Medium (200) / Large: easier to read (300) | 189, 193, 197 / 190, 194, 198 | `alt_screen` dpi (8th) = the dpi times Map detail (the iPhone caps the density at about 300, car 2026-12-09) | after restart |
+| ... > Map detail > (203) Normal (1x) / 1.25x / Sharper (1.5x) / 1.75x / Sharpest (2x) | 205, 557, 209, 561, 213 / 206, 558, 210, 562, 214 | `alt_screen` w h and dpi times 1 / 1.25 / 1.5 / 1.75 / 2: the iPhone draws a bigger screen, the player averages it down to the drawn size (`hudvideo.h` `toBgra`, box mean; `tests/test_hudvideo.py` stripes test). Whether the iPhone draws finer or only more map: a car test | after restart |
+| ... > Keep map near turns ("Map covers the arrow" up to 2026-12-10) | 218 / 219 | clusterhud `prefs/near_off_carplay` (arbiter rule 6: CarPlay's near turn does not raise the arrow over the map) | after restart (service start) |
+| ... > Black map background ("Force HUD black" up to 2026-12-10) | 266 / 267 | `hud_black`: after each showUI the alternate display gets `mapAppearanceUpdate` and `uiAppearanceUpdate` {uuid of the alternate display, appearanceMode 1 (night), appearanceSetting 2 (always)} (LIVI stack/events.rs values; `altscreen.h` as_black; the alternate display's entry in `displays` says the same from the start: ui / map AppearanceMode 1, AppearanceSetting 2, LIVI info.rs; the same as `cs cpcmd` by hand), so the HUD map / card has a black ground (black = no light). With `alt_screen_url_live` a change is sent at once (off: mode 0, setting 0 = automatic) Both menus since 1.6.0 (the HUD-only one: Restart to apply reboots). | after Restart to apply. Car-untested |
 | ... > Tester options > (223) MOST type > (226) Automatic / Type 0 / Type 1 | 228, 232, 236 / 229, 233, 237 | clusterhud `prefs/most_tx`: none / 0 / 1 | after restart |
 | ... > Tester options > All calls on MOST High | 241 / 242 | clusterhud `prefs/most_mix` = 0 (default: small calls on type 0, bitmaps on MOST High) | after restart |
 | ... > Tester options > clusterhud detailed log | 245 / 246 | clusterhud `prefs/log` = 2 | after restart |
 | ... > Tester options > Rotation zoom by pinch (old) | 258 / 259 | `zoom_pinch` | within a second (pinch.c): "Enable rotation as zoom" goes back to the hidden two-finger pinch of up to 1.6.0-beta.2 instead of CarPlay's `changeMapZoomLevel` |
-| ... > Fill toward the turn | 84 / 85 | `hud_fill` | after restart (read when the HUD starts) |
+| ... > Arrow style: Fill toward the turn (in HUD settings up to 2026-12-11) | 84 / 85 | `hud_fill` | after restart (read when the HUD starts) |
 | ... > Blink near the turn | 88 / 89 | `hud_blink` | after restart |
-| ... > HUD debug log | 108 / 109 | `hud_debug` | within 5 s (`hud.h` checks the file; the HUD-only menu's lines go to `/var/iap/rghook.log`): a summary line (layout, host, calls), then the next 600 HUDTerminal messages |
-| ... > Effect colour > (93) Orange / Grey / Black | 96-98 / 99-101 | `hud_colour` = 5 / 3 / 9 (no file: 5, Orange; 4, the White of up to 1.5.1, counts as 9) | after restart |
+| ... > Tester options > HUD debug log (in HUD settings up to 2026-12-10) | 108 / 109 | `hud_debug` | within 5 s (`hud.h` checks the file; the HUD-only menu's lines go to `/var/iap/rghook.log`): a summary line (layout, host, calls), then the next 600 HUDTerminal messages |
+| ... > Effect colour: Automatic / Grey / Black (radio buttons under a header on Turn arrows since 2026-12-11; up to then the page 93 with Orange / Grey / Black) | 96-98 / 99-101 | `hud_colour` = 5 / 3 / 9 (no file: 5; 4, the White of up to 1.5.1, counts as 9). Through clusterhud: Automatic = tone EFFECT, Grey = tone CONTEXT (the unit's own colours, day and night), Black palette 9 | after restart |
 | Car and HUD type > (121) Automatic / BMW 6WA / BMW 6WB / BMW 6WB + HUD / BMW 6WB, HUD only / MINI | 124-127, 147, 128 / 129-132, 148, 133 | `hud_car` = `auto` / `6wa` / `6wb` / `6wb_hud` / `hud_only` / `mini` | after restart (HUD-only: the next CarPlay session) |
-| Restart CarPlay (20, right under Car and HUD type) | 144 / 145 | - | at once: back to the home screen (event 152, issue #51), mm-ipod stopped (cprestart.h), Connectivity's next session reads the switches |
-| iDrive control > (41) Enable knob tilts | 6 / 17 | `remap_knob` | after restart |
-| ... > Touchpad > (44) Enable touchpad | 7 / 18 | `remap_touchpad` | after restart (HUD-only menu, iDrive 6 only: `carplaymenu/carplay-conn.ini` with `[TouchPadInput]`, 1.5.0) |
-| ... > Touchpad > Tap touchpad as click | 46 / 47 | `tap_click` | at once (hook installed) |
+| Restart CarPlay (20, last group, above Restart to apply) | 144 / 145 | - | at once: back to the home screen (event 152, issue #51), mm-ipod stopped (cprestart.h), Connectivity's next session reads the switches |
+| iDrive controller > (41; "iDrive control" up to 2026-12-10) Knob tilts in CarPlay | 6 / 17 | `remap_knob` | after restart |
+| ... > Touchpad > (44) Use touchpad (HUD-only menu: Touchpad > on its root) | 7 / 18 | `remap_touchpad` | after restart (HUD-only menu, iDrive 6 only: `carplaymenu/carplay-conn.ini` with `[TouchPadInput]`, 1.5.0) |
+| ... > Touchpad > Tap to click | 46 / 47 | `tap_click` | at once (hook installed) |
 | ... > Touchpad > Touchpad sensitivity > (50) Low / Medium / High | 52-54 / 55-57 | `touchpad_mm` = 100 / 175 / 250 (no file: 250, High) | after restart |
 | ... > Reverse zoom direction | 250 / 251 | `zoom_reverse` (pinch.c) | after restart |
-| ... > Touchpad > Two fingers tap to back | 30 / 32 | `two_finger` | at once (hook installed) |
-| iDrive control > Enable rotation as zoom | 61 / 62 | `knob_zoom` | after restart: CarPlay's `changeMapZoomLevel` for the main screen (1.6.0; `zoom_pinch` = the old pinch) |
+| ... > Touchpad > Two-finger tap = back | 30 / 32 | `two_finger` | at once (hook installed) |
+| iDrive controller > Turn knob to zoom map | 61 / 62 | `knob_zoom` | after restart: CarPlay's `changeMapZoomLevel` for the main screen (1.6.0; `zoom_pinch` = the old pinch) |
 | Restart to apply | 9 | - | runs `restart.sh` |
 
   How to add or change rows: the `hmi-menu` skill (`check_menu.py` checks that the XML, `texts.py` and `cpm.cpp` agree).
+  Since 2026-12-11 the order is: Full-screen CarPlay | Turn arrows >, HUD and cluster map (beta) > | Car and HUD type, iDrive
+  controller | Restart CarPlay, Restart to apply (separators between). Each feature page opens with its on/off row and greys the rest
+  while it is off (`rowsEnable`): Turn arrows = Turn arrows in cluster and HUD, the header "Arrow style" with Fill and Blink, the
+  header "Effect colour" with Automatic / Grey / Black; the map page = Use map or turn card, the header "Show" with the three places as radio buttons, the header "Map settings"
+  with the map rows, then Tester options (not greyed).
+  Every option has a description (the grey text on the right while it has the focus), the directions rows, Map size and the two
+  effects a picture, the root's buttons an icon (`tools/menu_images.py`).
+- **Rows hidden per car** (1.6.0, `rowsForCar` at onInit; `tests/test_menu_rows_for_car.py`): one menu for both installs. RHMI
+  property 3 (VISIBLE) with `Parcel(false)` hides a row (IDEmu 2026-12-11, 1703: at once, the list closes up, a hidden row cannot
+  take the focus and the focus moves to the next one; kept until the plugin changes it). Separators are rows too and the HMI does
+  not merge them, so the one under Full-screen CarPlay goes with it. Hidden without HMI patching (`hud_only`, or no known build):
+  the knob tilts, rotation zoom, reverse zoom, tap, two-finger and the old pinch tester row. Full-screen CarPlay: with HMI patching
+  where the build has the layout; without, where `CARPLAY_FULLSCREEN` is coded and the plugin knows the layout and would change it
+  (`fullscreenLayout(false)`, a dry run), or while its switch is on; "Touchpad >" shows with HMI patching, or in HUD-only mode with `idrive6`; "iDrive controller >" when its
+  page keeps a row. Until 1.6.0 the HUD-only install had its own build and XML (`CPM_HUD_ONLY`, `CarPlayMenu-hud.xml`, cut by
+  build.sh from `src/menu_hud.json`), where "Touchpad >" sat in the root; now it is "iDrive controller > Touchpad >".
 
 - Most switches apply at start (`applyAtStart`, when the HMI loads the plugin): HMI patches, hooks, wrappers and links. A menu change
   writes the file, makes or removes links, and logs `(applies after restart)` when it does not apply at once.
@@ -292,6 +310,16 @@ boot.sh (from /bin/start_screen.sh): path-manager links for the layout, carplay.
 - **1803-510-1749I Build 66** (`006_016_002`, `NBTevo_N18032I`; issue #22, FreZZZeR, BMW F30 335d): the installer's scan of the car's
   own HmiMain3D (`084d0d32...`, scan `2d921287...`); the full install with those addresses ran in the car (full screen, tilts,
   touchpad, onInit OK). Every value is the scan's (`tilt_1803i.json`, `kFsCode1803i`): 006_017_006's code with "pressed" in r8.
+- **Full screen from the coding** (1.6.0, `fsCoded`, `fsLayout` 4): without a known build (HUD-only on any generation, or an unknown
+  iDrive 5 build) the plugin asks the HMI whether `CARPLAY_FULLSCREEN` (variant 0x9C71) is coded: `hmiplugin::getVariantServerFast()`
+  (libhmidb.so, by dlsym) gives the plugin-cache record, its word at +8 the variant server, used only when its vtable slot 3 is
+  `CHmiVariantServer::isVariantSet` (libhmicoding.so's export, read from 1703's libraries), then `isVariantSet(0x9c71)`; anything
+  else = not known, nothing called. Coded, the HMI sets its own flag, so no code is patched: the layout is recognised by its
+  content (MINI: `pbw::patch`, then `patchFixed`; BMW: already keyed on IsCarPlayFullscreen = nothing to write, else
+  `patchCommon1703`, then `patchCommon1607`) and carplay.ini widened as on a known build (in HUD-only mode with the iDrive 6 touchpad,
+  `hudPadApply`). IDEmu 2026-12-11 (IDEmu answers variants itself, `variants` in env.json): 1703 HUD-only, 0x9C71 set: "coded", the
+  wide MINI layout and the 1184 carplay.ini written, the row toggles; not set: "not coded"; iDrive 6 (007, BMW) set: "coded", the
+  common layout already full width, the row hidden. Never in a car.
 - **Knob tilts** (`carplay_tilt`; `src/tilt_*.json`, generated into `out/tilt.inc`): `CCarPlayActivity::handleControllerInput` sends
   the controller to CarPlay as `CAuxIn_CarPlayControllerInput` (proxy, rotation, press, back, up, down, left, right, voice). Stock, the
   four direction fields are hard-coded 0: tilt up/down are dropped, tilt left goes out as Back, and tilt right moves the HMI's side
@@ -376,7 +404,12 @@ plus its own `[TouchScreen]` and a 4096 x 4096 `[TouchPadInput]` (the plugin's t
   `/opt/hmi/ID5/data/ro/common/widget/generated/Spec_State_Merged.pbw` (223 KB on 006, 429 KB on 1703); MINI's `mini/id5` state
   overrides it. The plugin decides by the car's brand (`brandMini`): `HMI_BRAND` from its environment (the launcher's StarterPlugin
   exports the coded brand, `ENV: HMI_BRAND=02` in the MINI's sloginfo; 02 = MINI, 00 BMW, 01 BMW i, 03 Rolls-Royce by the coding's
-  `va_HMI_BRAND_*` order), else MINI if the MINI layout exists (a smaller-screen BMW may carry the MINI package too). The choice is logged.
+  `va_HMI_BRAND_*` order); without it Connectivity's own pick (its `[Screen]` in the working `carplay.ini`, chosen by its brand coding:
+  750/711 MINI, 800/900 BMW; `ini::screenBrand`); only then MINI if the MINI layout exists (a smaller-screen BMW may carry the MINI
+  package too: that guess alone gave a BMW the MINI's 1184 x 480). The choice is logged.
+- **The iPhone's size follows the layout** (`ini::wideOf`): BMW (common layout, the whole screen at x 0) the screen's own size by the
+  section's height, 540 -> 1440 x 540, 480 -> 1280 x 480, `dstx=0`, whichever section Connectivity picked; MINI 1184 (drawn 1180 into
+  the slot at x 49).
 - **The common layout** is designed for 1440 x 540 (constregistry: `screenW` 1440, `smallScreenW` 900, `contentPreviewW` 540; the 10.25"
   screen 1:1, the 8.8" 1280 x 480 at 8/9). CarPlay's `Table` slot is at x 0, `smallScreenW` wide (stock carplay.ini `900_540` /
   `800_480`), with the side panel (`ContentPreview`) at x `smallScreenW`, shown while the tablet is wider than `smallScreenW` (with
@@ -1183,9 +1216,10 @@ display layer does; it is now fitted to the HUD's width, `fitRoad` below).
     fill), only where `chs_area_info.poly_flags` has `CHS_POLY_OUTLINE` (6WB GUIDANCE, cluster and HUD: the unit draws outlines grey
     9C9C9C whatever the colour, which is what the switch is for; mini-digital); on any other area it is ignored with one log line per
     display. The outlines count against the area's polygon and point limits (lanes go first when over).
-  - **Effect colour, per family** (`rgc_draw`): Orange (5, the default) always goes as colour 0 = tone EFFECT, which clusterhud maps per
+  - **Effect colour, per family** (`rgc_draw`): Grey (3) goes as tone CONTEXT (2026-12-11: the unit's own dim colour, `rgd_look.fx_context`;
+    3 on units without a colour table, as before). Automatic (5, "Orange" up to 2026-12-11, the default) always goes as colour 0 = tone EFFECT, which clusterhud maps per
     unit and per day / night (`tone_day` / `tone_night` of the area info; the 6WB cluster 11 day and night, the 6WB HUD 11 by day and 6 at
-    night = what 1.5.x sent; checked through the null back end log, `each=E11` / `E6`). Any other index (Grey 3, Black 9, or the day colour
+    night = what 1.5.x sent; checked through the null back end log, `each=E11` / `E6`). Any other index (Black 9, or the day colour
     `hud_colour_day`) goes as palette colour `1 + index` when the area reports that index (`colours > index`): the 6WB cluster and HUD
     (12 colours); an index the palette lacks is dropped to the unit's own effect colour with one log line. Where the palette is empty
     (`colours` 0: 6WA, L6BO, generic MOST) nothing is known about the unit's colours: the index goes as it is for 0..11 (as 1.5.x), above
@@ -1366,14 +1400,15 @@ data goes. `struct chs_guidance` goes on every update anyway (the service ranks 
   - `hud` (HUD-only): no HMI patch, no reboot; the default on iDrive 6. There the HMI does fullscreen, tilts and the touchpad itself
     (variant 0x9c71), and a menu plugin is instantiated only with A4A / A4A_REMOTE_APPS / REMOTE_HMI / TOUCH_COMMAND coded
     (`CSpecialAppsHelper`). HUD-only builds the mm-ipod wrapper itself (a copy of the original mm-ipod + the librghook preload, with the
-    `hud_guidance` switch), and installs the **HUD-only menu**: `cpm.cpp` built with `CPM_HUD_ONLY` (`libCarPlayMenu-hud.so`) and
-    `CarPlayMenu-hud.xml` (build.sh cuts it from `CarPlayMenu.xml`: states 20 with the HUD row and HUD effects, 81, 93), staged as
-    `libCarPlayMenu.so` / `CarPlayMenu.xml`, plus the marker `hud_only`. That menu patches nothing and hooks nothing; its toggles
+    `hud_guidance` switch), and installs the same plugin files as `full` (one file set, `FILES`, since 1.6.0) plus the marker
+    `hud_only` in the plugin folder, read once when the plugin starts (`kHudOnly`): then it patches nothing and hooks nothing (no
+    `detectBuild` either), hides the rows it cannot use (`rowsForCar`, above), and its toggles
     write the switch files (and link or unlink the mm-ipod wrapper for "CarPlay directions in HUD"), read by mm-ipod at the next
     CarPlay connection. `boot.sh` skips the bootloop guard when `hud_only` is there (an uncoded car never starts the menu, which would
-    otherwise count every boot as failed and end in safe mode, taking the HUD down with it). `check_menu.py --hud` checks that XML.
-    The entry point (state 20 after focus 8195 in Media/Radio) rendered on iDrive 6 in IDEmu (g30-bmw, A4A coded) with the full menu;
-    the HUD-only menu itself is not tried on iDrive 6 yet.
+    otherwise count every boot as failed and end in safe mode, taking the HUD down with it). A full install over it drops the marker
+    (the plugin folder is staged anew). IDEmu 2026-12-11: the plugin with `hud_only` on 1703 (mini-f54-1703) and on iDrive 6
+    (id6-issue51, 007_047_001, A4A coded) starts, applies nothing and shows Turn arrows, the map page, Car and HUD type and the two
+    restarts; the `idrive6` case ("iDrive controller > Touchpad >") is checked by the test only.
 - **On the head unit**: it refuses off hu-omap, without root (`pidin` effective UID), with an unsupported build, with two hook lines,
   or with a linked `start_screen.sh`. The plan is printed first; `--dry-run` stops there. Then a transaction:
   1. Backups to `/var/opt/carplay-advanced-backups/<time>-<action>`, with the system originals kept once in `originals/`; every copy
@@ -1500,7 +1535,7 @@ built and checked against the package's layouts only, **untested in a car** (nor
 |---|---|
 | `/var/opt/hmi/data/rw/Plugins/CarPlayMenu/` | the plugin (= `/fs/sda1/opt/hmi/data/ID5/Plugins/CarPlayMenu` at boot) |
 | `/var/opt/hmi/data/rw/carplaymenu/` | switches; the generated `Spec_State_Merged.pbw` (MINI) or `Spec_State_Merged-common.pbw` (BMW), `carplay.ini`, `carplay-conn.ini`; the wrappers `mm-ipod` and `Connectivity`; `bin/` copies of the originals; `cluster`; `boot_pending`, `boot_strikes`, `safe_mode`; `menu_v2` |
-| switch files | `fullscreen`, `remap_knob`, `remap_touchpad`, `tap_click`, `two_finger`, `touchpad_mm`, `knob_zoom`, `hud_guidance`, `hud_fill`, `hud_blink`, `hud_colour`, `hud_debug`, `hud_car` |
+| switch files | `fullscreen`, `remap_knob`, `remap_touchpad`, `tap_click`, `two_finger`, `touchpad_mm`, `knob_zoom`, `hud_guidance`, `hud_fill`, `hud_blink`, `hud_colour`, `hud_debug`, `hud_car`, `hud_map_mode` (the map's place while "Use map or turn card" is off: 0 HUD, 1 cluster, 2 turn card) |
 | kept by the plugin / installer | `hud_handles`, `hud_handles_2` (the navigation's set-up), `hud_texts_seen` (its text fields, 1.5.0), `idrive6` (the HUD-only install on iDrive 6, 1.5.0), `carplay-conn.ours` (the HUD-only menu wrote `carplay-conn.ini`, 1.5.0), `cluster` |
 | test switches | `fullscreen_ini`, `no_pinch`, `knob_nudge`, `knob_repeat`, `no_knob_repeat`, `zoom_reverse`, `touchpad_tilts`, `media_gestures`, `alt_screen`, `touch_log`, `ctl_log`, `hud_box_6wa`, `hud_box`, `hud_comma`, `hud_tx`, `hud_inst`, `hud_text`, `hud_text_enc`, `hud_text_handles`, `hud_box_2`, `hud_street`, `hud_car`, `hud_mono`, `hud_convex`, `hud_outline`, `hud_profile`, `hud_colours`, `keep_start_marker`, `screen_size`, `zoom_at`, `kombi_road_max`, `kombi_road_ruler`, `alt_screen_url`, `pip`, `pip_address`, `pip_controller` (the G30 PiP), `hud_video_hw` (the HUD video's hardware decoder), `cp_cmds`, `alt_view2`, `zoom_pinch`, `cp_source_version` (the receiver version in `/info`, CarPlay Ultra check, `cs ultra`), `alt_screen2` (a second alternate display in `/info`, probe), `cp_theme` (a theme asset id in the iAP2 identification's CarPlay transports, librghook.so, `cs ultra theme`), `corner_mask` and `corner_mask.png` (CarPlay corner masks, below Full-screen CarPlay), `main_view` (the main display's view area and safe area, same place) (all off by default) |
 | `/dev/shmem/carplaymenu-knob`, `-pad` | plugin -> libcppinch: directions, both touchpad fingers |

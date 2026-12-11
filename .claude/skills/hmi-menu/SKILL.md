@@ -47,6 +47,72 @@ python3 .claude/skills/hmi-menu/check_menu.py     # prints the tree, the ids in 
   `<focusEvent id="152" targetModel="151"/>` with `<raIntModel id="151" modelType="NativeStateID" value="3"/>` sends the HMI to
   native state 3 (the home screen); "Restart CarPlay" fires it (issue #51). Events and their models count in the id space.
 
+## Editing as JSON, and the web page (`tools/menu_json.py`)
+
+```bash
+python3 tools/menu_json.py to-json -o menu.json          # XML + texts.py (+ notes from cpm.cpp) -> JSON
+python3 tools/menu_json.py html [menu.json]              # out/menu.html: preview like the head unit, page tree, editor, "Download JSON"
+python3 tools/menu_json.py from-json menu.json --texts   # -> plugin/CarPlayMenu.xml, TEXTS of src/texts.py
+python3 tools/menu_images.py                             # redraws the row icons and preview pictures (src/menu_images/, Pillow)
+```
+
+Rows and pages without ids (added in the page or by hand) get the first free ids; a row without `textId` gets the next free text
+(an existing text with the same label is shared). `"description"` on a checkbox, radio button or button is the text on the right
+of the screen while the row has the focus (tilting right opens it as a full page): from-json writes it as a preview page (one
+label: not selectable, 560 x 620 at 0,0, `DESCRIPTION_PROPS`) and a
+`raPreviewModel`, to-json folds it back. `"picture": <imageId>` next to a description puts that picture under the text
+(`PICTURE_TEXT_PROPS`: 560 x 210, three lines of about 30 characters in the preview, whole words, so under about 65 characters
+in English; `PICTURE_PROPS`: a 549 x 272 picture in a 549 x 190 box at 0,220).
+`"icon": <imageId>` on a button is its row icon (`iconModel` the imageIdModel). Every imageId must be in `IMAGES` (`texts.py`),
+`check_menu.py` says when not.
+There is one menu for both installs (since 1.6.0; the HUD-only install had its own XML, cut by build.sh): the rows a car cannot
+use are hidden at runtime, not left out of the XML (see "Rows the car cannot use" below).
+Other components and attributes are kept as they are (`otherModels`, `otherActions`,
+`"raw"` rows). The XML comes back in a canonical order (actions and models in menu order, the tree comment redrawn). It does not
+write `cpm.cpp`: run `check_menu.py` after it for the handlers a new row still needs. `tests/test_menu_json.py`.
+
+## More than checkboxes (HmiMain3D strings, BMW's plugin XMLs, NBT-AAD; seen in IDEmu MINI 1703 on 2026-12-10, not yet on the car)
+
+| Feature | XML | Notes |
+|---|---|---|
+| Text or picture on the right for the focused row | `previewModel="P"` on a `checkbox`/`radiobutton`/`button`/`entryButton`; `<raPreviewModel id="P" modelType="StatePreview" previewState="S"/>`; state S holds a `label` (text), an `image` (properties 9/10/20/21), or both | Works on checkboxes, radio buttons, buttons and the entry row: the preview shows the page's title (grey caps) and content, with a `>` arrow; tilting right opens the page itself. A label without size and position (9/10/20/21) is one cut line; with 560 x 620 at 0,0 it wraps (8 lines fit). The preview draws the page at about 0.615 from its left edge (a 549 wide picture is 338 px there); an image keeps its aspect inside its box. The full page draws it 1:1 from y 58, so on the MINI's 480 lines a 549 x 484 picture runs off the bottom: text on top in a 210 high box (three lines; 100 showed only the first line in the preview, 160 two, and words wrap whole so a 63 character text can take three) + the picture in a 190 high box at y 220 fits both (IDEmu 2026-12-11). Pictures need `ImageDBFile` in the manifest: without it they and the row icons are silently missing. The entry row without a previewModel previews the plugin's first page by itself. `ContentPreview` showed nothing (probably needs data from the plugin). A `\n` in a text ends the line there |
+| Row icon | `imageModel="M"` on `button` / `entryButton` (`<imageIdModel id="M" imageId="..."/>`, the png in `IMAGES`) | 63 x 54 RGBA, white glyph on transparent, about 40 px of glyph (factory icons and NBT-AAD's). BMW's XMLs never put one on a checkbox. Seen on the entry row and a button, next to the factory icons |
+| Separator line | `<separator id=".."/>` | no action, no model; drawn as the list's own divider |
+| Text row | `<label id=".." model="M">` with `textIdModel` (fixed) or `raDataModel modelType="Richtext"` (set by the plugin) | property 2 = false: not selectable, drawn in blue |
+| Properties | `<properties><property id="N" value=".."/></properties>` in a component or state | 1 ENABLED (false = greyed out, seen), 2 SELECTABLE, 3 VISIBLE, 9 WIDTH, 10 HEIGHT, 20 POSITION_X, 21 POSITION_Y, 24 table type (state, 3), 55 UUID (entry: lets a favourite key store it) |
+| Two-column page | `<layoutGroups><layoutGroup name="List" width="700"/></layoutGroups>` in the state, then a label/image placed at x 720 | seen: list on the left, the label wraps in its 520 x 360 box at 720,96 |
+| Focus callback | `selectAction="A"` (an raAction) on a button | runs when the row gets the focus: update a label's model there |
+| Also parsed | `list` + `raListModel`, `gauge` + `raGaugeModel`, `input`, `popupHmiState` + `popupEvent`, `toolbarHmiState`, `statusbarEvent`, `notificationEvent` | popups may need a certificate ("RHMI popup not allowed") |
+
+## Layout rules (the 2026-12-10 / 12-11 clean-up)
+
+- Root: the main switch (Full-screen CarPlay), then the directions group (Turn arrows >, HUD and cluster map (beta) >), then the
+  set-up group (Car and HUD type, iDrive controller), then the two restarts; separators between the groups. A feature's own
+  on/off row goes at the top of its page, not on the root; its settings under it, greyed while it is off (`rowsEnable` in
+  cpm.cpp: `arrowGate`, `mapGate`). Icons only on buttons (one drawing style, `tools/menu_images.py`).
+- A feature with several exclusive places is one opt-in checkbox plus radio buttons under a header, not several checkboxes
+  (the map page: "Use map or turn card" + Show: Map in HUD / Map in cluster / Turn card in HUD). While the opt-in is off the
+  rows it governs are greyed: `PluginApp::setProperty(component, 1, Parcel(bool))` (`mapGate` in cpm.cpp; property 1 = ENABLED).
+  Greyed rows still take the focus and show their description, so say in the opt-in's description that they are greyed.
+- Labels say what the row is, without "CarPlay" (the whole menu is CarPlay) and without "Enable" on checkboxes.
+- Every option has a description: what it does for the driver, then "Applies after a restart." when it does (rows that work in a HUD-only
+  install apply there at the next CarPlay connection, so the text does not name "Restart to apply"). Plain ASCII, short: at most about 175 characters,
+  65 with a picture.
+- Rows the car cannot use (one menu for both installs, 1.6.0): `rowsForCar` in cpm.cpp hides them once at start with
+  `rowsShow` (`setProperty(component, 3, Parcel(bool))`, property 3 = VISIBLE; IDEmu 2026-12-11: the list closes up and the focus
+  skips them). The tables: `kRowsFs` (full screen: a known build with the layout), `kRowsPatch` (the knob and touch rows the HMI
+  patches need), `kRowsPad` (Touchpad: patched build, or iDrive 6 in a HUD-only install), `kRowsCtl` (iDrive controller > when
+  its page is empty). Separators are not merged by the HMI: hide the one that would end up first, last or doubled with its rows.
+  A new row that needs the HMI patches goes into `kRowsPatch`; `check_menu.py` checks every id in these tables (and in the
+  `k...Gated` ones) is a component. Check a change in IDEmu both ways: with and without `hud_only` in the plugin folder.
+- Header labels (property 2 = false, blue) group a long page (the map page: "Show", "Map settings").
+- Translations (2026-12-11): `src/menu_texts/<lang>.json` for de, es, fr, it, nl, pt, ru, zh_hans, zh_hant (`texts.py` `FILE_OF`
+  maps the HMI's languages to them; en-UK / en-US are `TEXTS`). A new or changed English text needs its id in every file, then the
+  English copied into `src/menu_texts/source.json`: `tests/test_menu_texts.py` lists the ids to redo, and checks the lengths
+  (labels 30, picture texts 65, descriptions 175; Chinese 15 / 30 / 85) and that CarPlay, iPhone, HUD, MOST, 6WA / 6WB stay.
+  English stays plain ASCII; the translations are UTF-8.
+- Pictures are diagrams in the head unit's colours: white lights up, grey outlines, CarPlay blue route, orange effect colour.
+
 ## How the plugin side works (`src/cpm.cpp`)
 
 - `struct Option { file, action, model, label, on }` and `enum { OPT_FS, ..., OPT_N }` + `Option g_options[OPT_N]`: one row per
@@ -62,7 +128,7 @@ python3 .claude/skills/hmi-menu/check_menu.py     # prints the tree, the ids in 
   links, `carplay.ini` copies. It is skipped in safe mode.
 - Radio groups: `struct Level { action, model, value, label }` + `const Level kSens[3]`; `setSens(k)` writes the value file
   (`touchpad_mm`) and calls `updateModel` on all of the group's models (the HMI does not untick the others for a plugin).
-  "HUD effects > Effect colour" is the same with `struct Colour { action, model, index, label, pad }` + `kColours[3]` and
+  "Turn arrows: Effect colour" (radio buttons on the page since 2026-12-11) is the same with `struct Colour { action, model, index, label, pad }` + `kColours[3]` and
   `setColour(k)` (`hud_colour`).
 - Options that need something at boot (a path-manager link before the HMI or Connectivity starts) also need `plugin/boot.sh` to
   read their switch file.

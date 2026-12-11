@@ -16,7 +16,7 @@
 //     HUD effects
 //       84 / 85  Fill toward the turn       hud_fill (hud.h): the maneuver fills with the effect colour over the last 300 m
 //       88 / 89  Blink near the turn        hud_blink: it blinks route colour <-> effect colour in the last fifth
-//       Effect colour                       96-98 / 99-101: Orange / Grey / Black = hud_colour 5 / 3 / 9 (docs/HUD_COLOURS.md)
+//       Effect colour (radios on Turn arrows) 96-98 / 99-101: Automatic / Grey / Black = hud_colour 5 / 3 / 9 (docs/HUD_COLOURS.md)
 //       108 / 109 HUD debug log
 //     120 > Car and HUD type (main menu, 1.4.2) 124-128 / 129-133: Automatic / BMW 6WA cluster / BMW 6WB cluster / BMW 6WB cluster + HUD /
 //                                           MINI = hud_car auto / 6wa / 6wb / 6wb_hud / mini (1.4.0; hud.h readCar: the layout, the
@@ -61,6 +61,7 @@ int pathmgr_unlink(const char *path);
 int chmod(const char *, unsigned);
 int spawnl(int, const char *, const char *, ...);
 char *getenv(const char *);
+long readlink(const char *, char *, unsigned long);
 long lseek(int, long, int);
 int rename(const char *, const char *);
 }
@@ -121,10 +122,19 @@ public:
   void addHandler(unsigned actionId, const ActionDelegate &handler);  // _ZN3bmw9PluginApp10addHandlerEjRK...
   void updateModel(unsigned modelId, bool value);                     // _ZN3bmw9PluginApp11updateModelEjb
   void triggerEvent(unsigned eventId);                                // _ZN3bmw9PluginApp12triggerEventEj
+  void setProperty(unsigned componentId, unsigned propertyId, const Parcel &value);  // _ZN3bmw9PluginApp11setPropertyEjjRKNS_6ParcelE
   bool onInit();                                                      // _ZN3bmw9PluginApp6onInitEv (base)
   unsigned char m_storage[0x200];
 };
+// A value for setProperty (libCoreFramework). 20 bytes on HMI 1703 (data, size, capacity, an allocator word, position: Parcel(bool)
+// and Parcel() clear the four words and take the allocator, ~Parcel frees the data); kept larger here. Only the D2 destructor is
+// exported (the same code as D1 for a class without virtual bases), so both are named directly.
+struct ParcelBox {
+  unsigned words[16];
+};
 }  // namespace bmw
+extern "C++" void bmwParcelBool(bmw::ParcelBox *p, bool v) __asm__("_ZN3bmw6ParcelC1Eb");
+extern "C++" void bmwParcelFree(bmw::ParcelBox *p) __asm__("_ZN3bmw6ParcelD2Ev");
 
 namespace {
 
@@ -278,7 +288,9 @@ struct Colour {
   const char *label;
   int pad;
 };
-const Colour kColours[3] = { { 96, 99, 5, "Orange", 0 }, { 97, 100, 3, "Grey", 0 }, { 98, 101, 9, "Black", 0 } };
+// 2026-12-11: radio buttons on "Turn arrows" (no page of their own); 5 is "Automatic" (the unit's own effect colour through clusterhud,
+// was "Orange"), Grey goes as clusterhud's context tone (rgchs.c). The values and the file stay, so cars keep their choice.
+const Colour kColours[3] = { { 96, 99, 5, "Automatic", 0 }, { 97, 100, 3, "Grey", 0 }, { 98, 101, 9, "Black", 0 } };
 const char *const kHudColour = "/var/opt/hmi/data/rw/carplaymenu/hud_colour";
 int colourLevel() {
   u32 c = flagNum(kHudColour, 5, 0, 31);
@@ -1249,6 +1261,7 @@ const char *const kIniFs = "/var/opt/hmi/data/rw/carplaymenu/carplay.ini";
 bool fsAvailable();
 bool g_fsOk;  // fullscreenOn() put the wide layout in place (or the HMI's own full-width slot is there)
 bool brandMini();
+u32 displayWidth();
 bool knobDirs() {
   return g_options[OPT_KNOB].on || touchAny();
 }  // the knob directions are used (tilts or touchpad gestures)
@@ -1339,7 +1352,7 @@ bool connIniApply(bool wide, bool nudge, bool pad, bool ts) {
       snprintf(sl, sizeof sl, " screen_size %u x %u, %u x %u mm", v[0], v[1], v[2], v[3]);
   }
   if (b && o && n < cap)
-    m = ini::patchConn(b, n, o, wide, nudge, pad ? ps : 0, ts, scr, &ww);
+    m = ini::patchConn(b, n, o, wide, nudge, pad ? ps : 0, ts, scr, &ww, brandMini() ? 0 : 1, displayWidth());
   if (m) {
     int w = open(kConnFs, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (w < 0 || write(w, o, m) != (long)m)
@@ -1372,14 +1385,19 @@ bool connIniApply(bool wide, bool nudge, bool pad, bool ts) {
 // The copies of carplay.ini for what is switched on: 1184 wide (fullscreen, on builds with ini 1 or the test switch fullscreen_ini),
 // NudgeSupport (knob directions) and, in the working copy, the touchpad ("Enable touchpad") and the hidden touchscreen that "Enable
 // rotation as zoom" pinches on. Nothing: the originals again.
+bool iniTemplate(bool wide, bool nudge);
 bool iniApply() {
   ini::miniFull() = flagGet("/var/opt/hmi/data/rw/carplaymenu/mini_full_width");  // test switch: 1280 x 480 on the MINI
   // only with the wide layout in place: a full-width picture in the stock slot would be cut off (e.g. a scanned build whose layout
   // pbwpatch.h does not know)
   bool wide = g_options[OPT_FS].on && fsAvailable() && g_fsOk &&
-              (g_build->ini || flagGet("/var/opt/hmi/data/rw/carplaymenu/fullscreen_ini"));
+              (!g_build || g_build->ini || flagGet("/var/opt/hmi/data/rw/carplaymenu/fullscreen_ini"));
   bool nudge = knobDirs();
   connIniApply(wide, nudge, touchAny(), g_options[OPT_ZOOM].on);
+  return iniTemplate(wide, nudge);
+}
+// the template's copy (Connectivity rewrites its working copy from it when coded values change)
+bool iniTemplate(bool wide, bool nudge) {
   pathmgr_unlink(kIni);  // reads the original
   if (!wide && !nudge) {
     unlink(kIniFs);
@@ -1434,14 +1452,76 @@ bool iniApply() {
 // seen in a car). The folder alone does not say it: which brand packages a unit carries follows its part number (the smaller-screen
 // parts carry the MINI one whatever the car). Without the variable, a unit with the MINI layout counts as a MINI (the behaviour
 // before BMW support).
+// Without the variable, Connectivity's own pick says it: it chooses its CarPlay [Screen] by its brand coding (MINI 750_480 / 711_480,
+// BMW 800_480 / 900_540; ini::screenBrand). The MINI layout's presence alone was wrong on BMW units that carry the MINI package (a
+// BMW got the MINI's 1184 x 480 in the slot of the whole screen); it is only the last guess.
+int connBrand() {
+  int fd = open(kConn, 0);  // the plugin's copy when linked: 1184 / 1280 / 1440 say the same
+  if (fd < 0)
+    return -1;
+  static u8 t[8192];
+  long n = read(fd, t, sizeof t);
+  close(fd);
+  return n > 0 ? ini::screenBrand(t, (u32)n) : -1;
+}
+// The head unit's display width, as the QNX screen was set up with it: start_screen.sh maps CID_DISPLAY_RES (the coding, exported by
+// the launcher to every process it starts as HMI_BRAND: "ENV: CID_DISPLAY_RES=02" in the MINI's sloginfo) 01 800 x 480, 02 1280 x 480,
+// 03 1440 x 540, 04 1600 x 600, 05 1920 x 720, and links /lib/graphics/omap5430/graphics.conf to graphics-<W>_<H>.conf, the second
+// source. 0 = not known.
+u32 g_dispW, g_dispH;
+bool g_dispDone;
+u32 displayWidth() {
+  if (g_dispDone)
+    return g_dispW;
+  g_dispDone = true;
+  static const u32 kRes[5][2] = { { 800, 480 }, { 1280, 480 }, { 1440, 540 }, { 1600, 600 }, { 1920, 720 } };
+  const char *v = getenv("CID_DISPLAY_RES");
+  const char *how = "CID_DISPLAY_RES";
+  if (v && v[0] == '0' && v[1] >= '1' && v[1] <= '5' && !v[2]) {
+    g_dispW = kRes[v[1] - '1'][0];
+    g_dispH = kRes[v[1] - '1'][1];
+  } else {
+    char t[128];
+    long n = readlink("/lib/graphics/omap5430/graphics.conf", t, sizeof t - 1);
+    how = "graphics.conf";
+    for (long i = 0; n > 0 && i + 9 < n; i++)  // ".../graphics-1280_480.conf"
+      if (t[i] == 'g' && t[i + 1] == 'r' && t[i + 2] == 'a' && t[i + 3] == 'p' && t[i + 4] == 'h' && t[i + 5] == 'i' &&
+          t[i + 6] == 'c' && t[i + 7] == 's' && t[i + 8] == '-') {
+        u32 w = 0, h = 0;
+        long k = i + 9;
+        while (k < n && t[k] >= '0' && t[k] <= '9')
+          w = w * 10 + (u32)(t[k++] - '0');
+        if (k < n && t[k] == '_')
+          for (k++; k < n && t[k] >= '0' && t[k] <= '9';)
+            h = h * 10 + (u32)(t[k++] - '0');
+        if (w >= 320 && w <= 4096 && h >= 240 && h <= 2160) {
+          g_dispW = w;
+          g_dispH = h;
+        }
+        break;
+      }
+  }
+  char b[120];
+  if (g_dispW)
+    snprintf(b, sizeof b, "CarPlayMenu: display %u x %u (%s)", g_dispW, g_dispH, how);
+  else
+    snprintf(b, sizeof b, "CarPlayMenu: display size not known (no CID_DISPLAY_RES, no graphics.conf link)");
+  logLine(b);
+  return g_dispW;
+}
 u8 g_brand;  // 0 = not looked up yet, 1 = MINI, 2 = other
 bool brandMini() {
   if (!g_brand) {
     const char *v = getenv("HMI_BRAND");
-    char b[120];
+    char b[160];
+    int c = -1;
     if (v && v[0] == '0' && v[1] >= '0' && v[1] <= '5' && !v[2]) {
       g_brand = v[1] == '2' ? 1 : 2;
       snprintf(b, sizeof b, "CarPlayMenu: brand HMI_BRAND=%s: %s layout", v, g_brand == 1 ? "MINI" : "common (BMW)");
+    } else if ((c = connBrand()) >= 0) {
+      g_brand = c ? 2 : 1;
+      snprintf(b, sizeof b, "CarPlayMenu: brand: HMI_BRAND %s, Connectivity's CarPlay screen is %s: %s layout",
+               v ? "has an unknown value" : "not set", c ? "BMW's" : "MINI's", c ? "common (BMW)" : "MINI");
     } else {
       int fd = open(kSsmPaths[0], 0);
       if (fd < 0)
@@ -1456,9 +1536,54 @@ bool brandMini() {
   }
   return g_brand == 1;
 }
-// The layout patch of this build for this car's brand (0 = none)
+// Is CARPLAY_FULLSCREEN coded (variant 0x9C71, what CCarPlayActivity reads into its flag)? Asked of the HMI's own variant server:
+// hmiplugin::getVariantServerFast() (libhmidb.so, which HmiMain3D loads) gives its plugin-cache record, whose word at +8 is the
+// IHmiVariantServer (read from 1703's libhmidb: get<IHmiVariantServer> returns the record, the users load +8); that object counts only
+// when its vtable slot 3 is CHmiVariantServer::isVariantSet (libhmicoding.so's export), which is then called. Anything else: not known
+// (-1), nothing called. Once per HMI start.
+int g_fsCoded = -2;  // -2 not asked yet, -1 not known, 0 not coded, 1 coded
+int fsCoded() {
+  if (g_fsCoded != -2)
+    return g_fsCoded;
+  g_fsCoded = -1;
+  typedef void *(*GetFn)();
+  typedef bool (*IsSetFn)(void *, unsigned);
+  void *db = dlopen("libhmidb.so", 2), *co = dlopen("libhmicoding.so", 2);
+  GetFn get = db ? (GetFn)dlsym(db, "_ZN9hmiplugin20getVariantServerFastEv") : 0;
+  IsSetFn isSet = co ? (IsSetFn)dlsym(co, "_ZN17CHmiVariantServer12isVariantSetEj") : 0;
+  void *rec = get && isSet ? get() : 0;
+  // the pointers are checked to look like ones before they are read (word-aligned, above the first 64 KB)
+  void *srv = rec && !((u32)rec & 3) && (u32)rec >= 0x10000 ? *(void **)((u8 *)rec + 8) : 0;
+  if (srv && (((u32)srv & 3) || (u32)srv < 0x10000))
+    srv = 0;
+  void *const *vt = srv ? *(void *const *const *)srv : 0;
+  if (vt && (((u32)vt & 3) || (u32)vt < 0x10000)) {
+    vt = 0;
+    srv = 0;
+  }
+  const char *why = !db || !co               ? "libhmidb / libhmicoding not loaded"
+                    : !get || !isSet         ? "functions not found"
+                    : !srv                   ? "no variant server"
+                    : vt[3] != (void *)isSet ? "not the expected variant server"
+                                             : 0;
+  if (!why)
+    g_fsCoded = isSet(srv, 0x9c71) ? 1 : 0;
+  char b[160];
+  snprintf(b, sizeof b, "CarPlayMenu: CARPLAY_FULLSCREEN coding (variant 0x9C71): %s%s",
+           g_fsCoded == 1   ? "coded"
+           : g_fsCoded == 0 ? "not coded"
+                            : "not known: ",
+           why ? why : "");
+  logLine(b);
+  return g_fsCoded;
+}
+// The layout patch of this build for this car's brand (0 = none). Without a known build (HUD-only, or an HMI build not in the table),
+// with CARPLAY_FULLSCREEN coded: 4, the layout recognised by its content. The coding sets the HMI's flag itself, so no HMI code is
+// patched: only the layout and carplay.ini.
 u32 fsLayout() {
-  return !g_build ? 0 : brandMini() ? g_build->pbw : g_build->pbwBmw;
+  if (!g_build)
+    return fsCoded() == 1 ? 4 : 0;
+  return brandMini() ? g_build->pbw : g_build->pbwBmw;
 }
 bool fsAvailable() {
   return fsLayout() != 0;
@@ -1466,31 +1591,42 @@ bool fsAvailable() {
 // MINI: writes kSsmFs from the original MINI layout and links both MINI paths (kSsmPaths) to it. BMW: the same with the common layout
 // (kSsmCommonFs, kSsmCommonPaths), or on 006_017_006 only checks that the common layout already has the full-width slot. The original
 // is read without the links, removed first; the other brand's links and copy go.
-bool fullscreenLayout();
+// apply false: only whether it would work (the menu row; nothing unlinked, written or linked, nothing logged but the verdict).
+bool fullscreenLayout(bool apply = true);
 bool fullscreenOn() {
   g_fsOk = fullscreenLayout();
   return g_fsOk;
 }
-bool fullscreenLayout() {
+// Kind 4 (no known build, CARPLAY_FULLSCREEN coded): the patchers in turn, each checks the structure and refuses anything else.
+u32 patchByContent(bool mini, const u8 *b, u32 n, u8 *o) {
+  u32 m = mini ? pbw::patch(b, n, o) : pbw::patchCommon1703(b, n, o);
+  return m ? m : mini ? pbw::patchFixed(b, n, o) : pbw::patchCommon1607(b, n, o);
+}
+bool fullscreenLayout(bool apply) {
   if (!fsAvailable()) {
-    logLine("CarPlayMenu: fullscreen: not available on this HMI build, nothing changed");
+    if (apply)
+      logLine(g_build ? "CarPlayMenu: fullscreen: not available on this HMI build, nothing changed"
+                      : "CarPlayMenu: fullscreen: HMI build not known and CARPLAY_FULLSCREEN not coded, nothing changed");
     return false;
   }
   bool mini = brandMini();
   const char *const *paths = mini ? kSsmPaths : kSsmCommonPaths;
   const char *fs = mini ? kSsmFs : kSsmCommonFs;
   u32 kind = fsLayout();
-  for (int i = 0; i < 2; i++) {
-    pathmgr_unlink(kSsmPaths[i]);
-    pathmgr_unlink(kSsmCommonPaths[i]);
+  if (apply) {
+    for (int i = 0; i < 2; i++) {
+      pathmgr_unlink(kSsmPaths[i]);
+      pathmgr_unlink(kSsmCommonPaths[i]);
+    }
+    unlink(mini ? kSsmCommonFs : kSsmFs);
   }
-  unlink(mini ? kSsmCommonFs : kSsmFs);
   {  // made again every time from the original: a plugin update changes it (1703: + the panel)
     int fd = -1;
     for (int i = 0; i < 2 && fd < 0; i++)
       fd = open(paths[i], 0);
     if (fd < 0) {
-      logLine(mini ? "CarPlayMenu: fullscreen: MINI layout not found" : "CarPlayMenu: fullscreen: common layout not found");
+      if (apply)
+        logLine(mini ? "CarPlayMenu: fullscreen: MINI layout not found" : "CarPlayMenu: fullscreen: common layout not found");
       return false;
     }
     const u32 cap = mini ? 256 * 1024 : 1024 * 1024;  // the common layout: 223 KB (006), 429 KB (1703), 453 KB (1903)
@@ -1500,19 +1636,29 @@ bool fullscreenLayout() {
     while (b && o && n < cap && (r = read(fd, b + n, cap - n)) > 0)
       n += (u32)r;
     close(fd);
-    if (!mini && kind == 1) {  // 006 / 1903: the HMI's own full-width slot, nothing to write
-      bool ok = b && o && n < cap && (pbw::hasFullscreen006(b, n) || pbw::hasFullscreenNamed(b, n));
+    if (!mini && (kind == 1 || kind == 4) && b && o && n < cap &&
+        (kind == 1 || pbw::hasFullscreen006(b, n) || pbw::hasFullscreenNamed(b, n))) {
+      // 006 / 1903, or coded: the HMI's own full-width slot, nothing to write
+      bool ok = pbw::hasFullscreen006(b, n) || pbw::hasFullscreenNamed(b, n);
       free(b);
       free(o);
+      if (!apply)
+        return ok && kind == 1;  // coded: the HMI does it, the row would change nothing
       unlink(fs);
       logLine(ok ? "CarPlayMenu: fullscreen: common layout has the full-width slot (IsCarPlayFullscreen), no layout change"
                  : "CarPlayMenu: fullscreen: not the common iDrive 5 layout of this HMI build, nothing changed");
       return ok;
     }
-    u32 m = (b && o && n < cap) ? (!mini       ? (kind == 3 ? pbw::patchCommon1607(b, n, o) : pbw::patchCommon1703(b, n, o))
-                                   : kind == 2 ? pbw::patchFixed(b, n, o, flagGet("/var/opt/hmi/data/rw/carplaymenu/mini_full_width"))
-                                               : pbw::patch(b, n, o))
-                                : 0;
+    u32 m = !(b && o && n < cap) ? 0
+            : kind == 4          ? patchByContent(mini, b, n, o)
+            : !mini              ? (kind == 3 ? pbw::patchCommon1607(b, n, o) : pbw::patchCommon1703(b, n, o))
+            : kind == 2          ? pbw::patchFixed(b, n, o, flagGet("/var/opt/hmi/data/rw/carplaymenu/mini_full_width"))
+                                 : pbw::patch(b, n, o);
+    if (!apply) {
+      free(b);
+      free(o);
+      return m != 0;
+    }
     if (m) {
       int w = open(fs, O_WRONLY | O_CREAT | O_TRUNC, 0644);
       if (w < 0 || write(w, o, m) != (long)m)
@@ -1526,8 +1672,10 @@ bool fullscreenLayout() {
     free(o);
     if (!m) {
       unlink(fs);
-      logLine(keyed  ? "CarPlayMenu: fullscreen: the common layout is keyed on IsCarPlayFullscreen, but no CARPLAY_FULLSCREEN flag "
-                       "code is known for this HMI build, nothing changed"
+      logLine(kind == 4 ? "CarPlayMenu: fullscreen: CARPLAY_FULLSCREEN coded, but no layout this plugin knows, nothing changed"
+              : keyed
+                  ? "CarPlayMenu: fullscreen: the common layout is keyed on IsCarPlayFullscreen, but no CARPLAY_FULLSCREEN flag "
+                    "code is known for this HMI build, nothing changed"
               : mini ? "CarPlayMenu: fullscreen: not the MINI iDrive 5 layout of this HMI build, nothing changed"
                      : "CarPlayMenu: fullscreen: not the common iDrive 5 layout of this HMI build, nothing changed");
       return false;
@@ -1782,20 +1930,14 @@ void startStableTimer() {
 }
 
 // Applied when the plugin loads (HMI start), from what was stored: hence "Restart to apply".
-#ifdef CPM_HUD_ONLY
-// The HUD-only menu (libCarPlayMenu-hud.so, installed as libCarPlayMenu.so by the turn-by-turn-only install, --hud): the same plugin
-// with only "CarPlay directions in HUD", "HUD effects" and "Effect colour" in its menu (plugin/CarPlayMenu-hud.xml). It patches no HMI
-// code and installs no hook, so any build will do. The directions are drawn from mm-ipod (librghook-most / -kombi, which read the same
-// switch files when a CarPlay session starts), so every row applies at the next CarPlay connection. On iDrive 6 it shows only with the
-// car coded for apps (A4A); without that the HMI never starts it and nothing else changes (boot.sh skips its bootloop guard: hud_only).
-const bool kHudOnly = true;
-#else
-const bool kHudOnly = false;
-#endif
-inline bool inHudMenu(int i) {
-  return i == OPT_HUD || i == OPT_FILL || i == OPT_BLINK || i == OPT_HUDDBG || i == OPT_PAD || i == OPT_HUDVIDEO || i == OPT_CLMAP ||
-         i == OPT_CARD || i == OPT_BLACK;  // 1.6.0: the HUD picture rows too (libcppinch.so + libcppip.so in the --hud file set)
-}
+// HUD-only mode (one plugin since 1.6.0; until then a second build, libCarPlayMenu-hud.so with CPM_HUD_ONLY, and a cut-down XML):
+// the installer's turn-by-turn install (--hud, the default on iDrive 6 and for HMI builds it does not know) writes the marker hud_only
+// into the plugin folder. Then the plugin patches no HMI code and installs no hook, so any build will do; the directions are drawn
+// from mm-ipod (librghook, which reads the same switch files when a CarPlay session starts), so its rows apply at the next CarPlay
+// connection. On iDrive 6 the menu shows only with the car coded for apps (A4A); without that the HMI never starts it and nothing
+// else changes (boot.sh skips its bootloop guard with hud_only). The rows this mode cannot use are hidden at start (rowsShown).
+const char *const kHudOnlyMark = "/var/opt/hmi/data/rw/Plugins/CarPlayMenu/hud_only";
+bool kHudOnly;  // read once in CarPlayMenu_create (named as the constant it replaced)
 // The HUD-only menu's "Enable touchpad" and "Touchpad sensitivity" (1.5.0, issue #29: BMW F06, iDrive 6 HMI ID5_2403-525-2403A
 // Build 1, a --hud install): iDrive 6's HMI passes the touchpad to CarPlay itself, but Connectivity's carplay.ini there had no
 // [TouchPadInput] and its coding could not add one, so the touchpad did nothing in CarPlay. Its owner put a copy with the section
@@ -1806,18 +1948,21 @@ inline bool inHudMenu(int i) {
 const char *const kIdrive6 = "/var/opt/hmi/data/rw/carplaymenu/idrive6";
 const char *const kConnOurs = "/var/opt/hmi/data/rw/carplaymenu/carplay-conn.ours";
 void hudPadApply() {
-  bool pad = g_options[OPT_PAD].on;
-  if (!flagGet(kIdrive6)) {
-    if (pad)
-      logLine("CarPlayMenu: touchpad: the HUD-only menu sets it up on iDrive 6 only (iDrive 5 needs the full install's hook)");
-    return;
+  bool pad = g_options[OPT_PAD].on && flagGet(kIdrive6);
+  if (g_options[OPT_PAD].on && !pad)
+    logLine("CarPlayMenu: touchpad: the HUD-only menu sets it up on iDrive 6 only (iDrive 5 needs the full install's hook)");
+  // full screen with CARPLAY_FULLSCREEN coded (fsLayout 4): the wide layout in place, so the iPhone renders as wide
+  bool wide = g_options[OPT_FS].on && fsAvailable() && g_fsOk;
+  if (!pad && !wide && !flagGet(kConnOurs)) {
+    unlink(kIniFs);  // the template's copy is only ever written for full screen here
+    return;          // Connectivity's: not ours, left as it is
   }
-  if (!pad && !flagGet(kConnOurs))
-    return;  // not ours: left as it is
-  if (connIniApply(false, false, pad, false) && pad)
-    flagSet(kConnOurs, true);
-  else if (!pad)
-    flagSet(kConnOurs, false);
+  bool ok = connIniApply(wide, false, pad, false);
+  flagSet(kConnOurs, ok && (pad || wide));
+  if (wide)
+    iniTemplate(true, false);
+  else
+    unlink(kIniFs);
 }
 
 // Connectivity with libcppinch.so for the HUD picture (the alt-screen probe and the player). Full install: whenever something needs it
@@ -1844,7 +1989,11 @@ void applyAtStart() {
              g_options[OPT_HUD].on, g_options[OPT_FILL].on, g_options[OPT_BLINK].on, flagNum(kHudColour, 5, 0, 31),
              g_options[OPT_PAD].on, padMm(), flagGet(kIdrive6) ? " iDrive 6" : "");
     logLine(b);
-    hudPadApply();  // Connectivity's carplay.ini copy for the next boot (iDrive 6)
+    if (g_options[OPT_FS].on && fsAvailable())
+      fullscreenOn();  // CARPLAY_FULLSCREEN coded: the layout only (the link goes away at a reboot: made again)
+    else if (g_options[OPT_FS].on)
+      fullscreenLayout();  // logs why not
+    hudPadApply();  // Connectivity's carplay.ini copy for the next boot (iDrive 6 touchpad, full screen)
     if (g_altScreen)
       hudConn();  // the HUD picture: Connectivity's wrapper made again (a new binary copy after a software update)
     return;  // the rest: mm-ipod reads the switches when CarPlay connects
@@ -1868,7 +2017,7 @@ void applyAtStart() {
   }  // the iPhone sends guidance (librghook) + drawing on the HUDTerminal (hud.h)
   if (g_options[OPT_FS].on && fsAvailable()) {
     fullscreenOn();  // the link goes away at a reboot: made again for the next HMI start
-    if (g_build->fsN)
+    if (g_build && g_build->fsN)
       patchWords("carplay_fullscreen (no CARPLAY_FULLSCREEN coding needed)", g_build->fs, g_build->fsN);
   } else if (g_options[OPT_FS].on)
     logLine("CarPlayMenu: fullscreen: not available on this HMI build");
@@ -2020,8 +2169,8 @@ const Pick kMapCol[3] = { { 173, 174, "64", "64 colours" }, { 177, 178, "128", "
 const Pick kMapDpi[3] = { { 189, 190, "100", "Wide (100 dpi)" }, { 193, 194, "200", "Medium (200 dpi)" },
                           { 197, 198, "300", "Large (300 dpi)" } };
 // Map detail in hundredths; on the car (2026-12-11) a higher one gave more map and a smaller position arrow, not finer lines
-const Pick kMapDet[5] = { { 205, 206, "100", "1x" }, { 270, 271, "125", "1.25x" }, { 209, 210, "150", "1.5x" },
-                          { 274, 275, "175", "1.75x" }, { 213, 214, "200", "2x" } };
+const Pick kMapDet[5] = { { 205, 206, "100", "1x" }, { 557, 558, "125", "1.25x" }, { 209, 210, "150", "1.5x" },
+                          { 561, 562, "175", "1.75x" }, { 213, 214, "200", "2x" } };
 const Pick kMostTx[3] = { { 228, 229, "auto", "Automatic" }, { 232, 233, "0", "Type 0" }, { 236, 237, "1", "Type 1" } };
 // clusterhud prefs as checkboxes: the file with its value when ticked, none when not (read when the service starts)
 const Pick kPrefBox[3] = { { 218, 219, "near_off_carplay", "Map covers the arrow" },
@@ -2161,6 +2310,79 @@ void pickTick(const Pick *g, int n, int k) {
   for (int j = 0; j < n; j++)
     g_app->updateModel(g[j].model, j == k);
 }
+// "Use map or turn card" (2026-12-11): the opt-in for CarPlay's second screen (alt_screen). On = hud_video there (what the three rows
+// used to switch on one by one); the rows "Show: Map in HUD / Map in cluster / Turn card in HUD" are radio buttons now that pick
+// where (hud_map_mode keeps the pick while the map is off), and they and the map settings are greyed out while it is off
+// (setProperty ENABLED, property 1). No new switch for the opt-in itself: hud_video is it, so cars that update keep their state.
+const unsigned kActMapUse = 524;
+const unsigned kMdlMapUse = 525;
+const unsigned kMapGated[] = { 157, 257, 265, 169, 201, 217, 185, 221, 269 };  // components: the three places, size, scale, detail,
+                                                                                 // colours, keep map near turns, black background
+int mapMode() {
+  char p[128];
+  int v[1];
+  snprintf(p, sizeof p, "%s/hud_map_mode", kCfgDir);
+  return numsRead(p, v, 1) == 1 && v[0] >= 0 && v[0] <= 2 ? v[0] : 0;
+}
+void mapModeSet(int k) {
+  char p[128], b[4] = { (char)('0' + k), '\n', 0, 0 };
+  snprintf(p, sizeof p, "%s/hud_map_mode", kCfgDir);
+  mkdir(kCfgDir, 0777);
+  fileWrite(p, b);
+}
+// Greys rows out (on false) or back (property 1, ENABLED). A greyed row keeps the focus and its description but cannot be pressed.
+void rowsEnable(const unsigned *ids, u32 n, bool on) {
+  for (u32 j = 0; j < n; j++) {
+    bmw::ParcelBox v;
+    bmwParcelBool(&v, on);
+    g_app->setProperty(ids[j], 1, *reinterpret_cast<const bmw::Parcel *>(&v));
+    bmwParcelFree(&v);
+  }
+}
+// Hides rows (on false) or shows them (property 3, VISIBLE; IDEmu 2026-12-11: applied at once, the list closes up, a hidden row
+// cannot take the focus and the focus moves to the next row; the HMI keeps the state until the plugin changes it). Separators are
+// rows too and are not merged by the HMI: the callers hide the ones that would end up first, last or doubled.
+void rowsShow(const unsigned *ids, u32 n, bool on) {
+  for (u32 j = 0; j < n; j++) {
+    bmw::ParcelBox v;
+    bmwParcelBool(&v, on);
+    g_app->setProperty(ids[j], 3, *reinterpret_cast<const bmw::Parcel *>(&v));
+    bmwParcelFree(&v);
+  }
+}
+// The rows this car cannot use, hidden once at start (one menu for both installs since 1.6.0; the HUD-only install had its own XML).
+// Patching = the full install on a known (or scanned) HMI build: full screen (when the build has the layout), the knob tilts, the
+// rotation zoom, the touchpad's tap and two-finger hooks. HUD-only mode (hud_only) patches nothing; there the touchpad row is iDrive
+// 6's (idrive6: carplay.ini's [TouchPadInput], hudPadApply), and "iDrive controller" goes when nothing is left on its page.
+const unsigned kRowsFs[] = { 21, 508 };                      // Full-screen CarPlay and the separator under it
+const unsigned kRowsPatch[] = { 22, 72, 253, 73, 26, 261 };  // knob tilts, rotation zoom, reverse zoom, tap, two-finger, old pinch
+const unsigned kRowsPad[] = { 71 };                          // "Touchpad >" on the iDrive controller page
+const unsigned kRowsCtl[] = { 70 };                          // "iDrive controller >"
+void rowsForCar() {
+  bool patch = !kHudOnly && g_build;
+  bool pad = kHudOnly ? flagGet(kIdrive6) : patch;
+  // full screen: with HMI patching where the build has the layout; without (HUD-only, unknown build) where CARPLAY_FULLSCREEN is
+  // coded and this plugin knows the layout and would change it (or while the switch is on, so it can be turned off)
+  bool fs = patch ? fsAvailable() : g_options[OPT_FS].on || fullscreenLayout(false);
+  rowsShow(kRowsFs, sizeof kRowsFs / sizeof kRowsFs[0], fs);
+  rowsShow(kRowsPatch, sizeof kRowsPatch / sizeof kRowsPatch[0], patch);
+  rowsShow(kRowsPad, 1, pad);
+  rowsShow(kRowsCtl, 1, patch || pad);
+  char b[160];
+  snprintf(b, sizeof b, "CarPlayMenu: menu rows for this car: %s; full screen %s, iDrive controller %s, touchpad %s",
+           kHudOnly  ? "HUD-only install"
+           : g_build ? "HMI build known"
+                     : "HMI build unknown (menu only)",
+           fs ? "shown" : "hidden", patch ? "shown" : "hidden", pad ? "shown" : "hidden");
+  logLine(b);
+}
+void mapGate(bool on) {
+  rowsEnable(kMapGated, sizeof kMapGated / sizeof kMapGated[0], on);
+}
+// 2026-12-11: the page "Turn arrows" opens with "Turn arrows in cluster and HUD" (OPT_HUD); Fill toward the turn, Blink near the turn
+// and the effect colours below it are greyed out while it is off
+const unsigned kArrowGated[] = { 87, 91, 105, 106, 107 };  // components: fill, blink, the three effect colours
+void arrowGate(bool on) { rowsEnable(kArrowGated, sizeof kArrowGated / sizeof kArrowGated[0], on); }
 void mapTicks() {
   int size, col, dpi, det;
   mapLevels(size, col, dpi, det);
@@ -2171,9 +2393,12 @@ void mapTicks() {
   g_options[OPT_HUDVIDEO].on = on && !card && size != 2;
   g_options[OPT_CLMAP].on = on && !card && size == 2;
   g_options[OPT_CARD].on = card;
-  g_app->updateModel(g_options[OPT_HUDVIDEO].model, g_options[OPT_HUDVIDEO].on);
-  g_app->updateModel(g_options[OPT_CLMAP].model, g_options[OPT_CLMAP].on);
-  g_app->updateModel(g_options[OPT_CARD].model, g_options[OPT_CARD].on);
+  int mode = on ? (card ? 2 : size == 2 ? 1 : 0) : mapMode();  // the radio buttons show where, also while the map is off
+  g_app->updateModel(g_options[OPT_HUDVIDEO].model, mode == 0);
+  g_app->updateModel(g_options[OPT_CLMAP].model, mode == 1);
+  g_app->updateModel(g_options[OPT_CARD].model, mode == 2);
+  g_app->updateModel(kMdlMapUse, on);
+  mapGate(on);
   pickTick(kMapSize, 2, size);
   pickTick(kMapCol, 3, col);
   pickTick(kMapDpi, 3, dpi);
@@ -2244,28 +2469,55 @@ void pickRegister(bmw::PluginApp *self, const Pick *g, int n, bool (*const *stub
 // options at every touch). After "Restart to apply": full screen (layout read at the HMI start), controller tilts (patch at the plugin's
 // start), the touchpad, the sensitivity and the zoom (carplay.ini and libcppinch.so, read when Connectivity starts) and the iPhone's
 // guidance (mm-ipod with librghook.so).
+// The map on (place k) or off. switching false (a pick): with the map off only the ticks change. Returns whether it is on.
+bool mapUse(int k, bool on, bool switching) {
+  char v[128];
+  snprintf(v, sizeof v, "%s/hud_video", kCfgDir);
+  bool used = flagGet(v);
+  if (!switching && !used) {
+    mapTicks();
+    return false;
+  }
+  int size, col, dpi, det;
+  mapLevels(size, col, dpi, det);
+  if (on) {
+    mapApply(k == 1 ? 2 : size == 2 ? 0 : size, col, dpi, det);
+    hudVideoSet(true);
+    urlCard(k == 2);
+  } else {
+    mapModeSet(urlIsCard() ? 2 : size == 2 ? 1 : 0);  // where it was, for the next time it is switched on
+    urlCard(false);  // before hudVideoSet: an alt_screen of ours goes away with its URL
+    hudVideoSet(false);
+  }
+  mapTicks();
+  if (!g_safe)
+    hudConn();  // Connectivity with libcppinch.so (the alt-screen probe) from its next start
+  return on;
+}
+bool onMapUse(void *, const bmw::Parcel &) {
+  char v[128];
+  snprintf(v, sizeof v, "%s/hud_video", kCfgDir);
+  bool on = !flagGet(v);
+  mapUse(mapMode(), on, true);
+  logLine(on ? "CarPlayMenu: Use map or turn card -> ON (applies after restart)"
+             : "CarPlayMenu: Use map or turn card -> OFF (applies after restart)");
+  return true;
+}
 bool toggle(int i) {
   bool on = !g_options[i].on;
-  if (i == OPT_HUDVIDEO || i == OPT_CLMAP || i == OPT_CARD) {  // one player: HUD map, cluster map or the card; a row ticked while
-    int size, col, dpi, det;                                       // another is on moves it
-    mapLevels(size, col, dpi, det);
-    on = !g_options[i].on;
-    if (on)
-      mapApply(i == OPT_CLMAP ? 2 : size == 2 ? 0 : size, col, dpi, det);
-    else
-      urlCard(false);  // before hudVideoSet: an alt_screen of ours goes away with its URL
-    hudVideoSet(on);
-    if (on)
-      urlCard(i == OPT_CARD);
-    mapTicks();
-    if (!g_safe)
-      hudConn();  // Connectivity with libcppinch.so (the alt-screen probe) from its next start
-    char b[160];
-    snprintf(b, sizeof b, "CarPlayMenu: %s -> %s (applies after restart)", g_options[i].label, g_options[i].on ? "ON" : "OFF");
+  if (i == OPT_HUDVIDEO || i == OPT_CLMAP || i == OPT_CARD) {  // one player: HUD map, cluster map or the card (radio buttons):
+    int k = i == OPT_HUDVIDEO ? 0 : i == OPT_CLMAP ? 1 : 2;        // the pick is kept, and moves the player when the map is used
+    mapModeSet(k);
+    bool used = mapUse(k, true, false);
+    char b[200];
+    snprintf(b, sizeof b, "CarPlayMenu: Show -> %s (%s)", g_options[i].label,
+             used ? "applies after restart" : "kept: Use map or turn card is off");
     logLine(b);
     return true;
   }
   setOpt(i, on);
+  if (i == OPT_HUD)
+    arrowGate(on);
   if (g_safe) {  // saved only: applied after Restart to apply, which leaves safe mode
     char b[160];
     snprintf(b, sizeof b, "CarPlayMenu: %s -> %s (safe mode: applies after restart)", g_options[i].label, on ? "ON" : "OFF");
@@ -2276,6 +2528,22 @@ bool toggle(int i) {
     char b[200];
     snprintf(b, sizeof b, "CarPlayMenu: %s -> %s (HUDTerminal calls and answers go to %s)", g_options[i].label, on ? "ON" : "OFF",
              kHudOnly ? "/var/iap/rghook.log" : "this log");
+    logLine(b);
+    return true;
+  }
+  if (kHudOnly && i == OPT_FS) {
+    if (on && !fsAvailable()) {
+      setOpt(OPT_FS, false);
+      fullscreenLayout();  // logs why, the switch goes back to off
+      return true;
+    }
+    if (on)
+      fullscreenOn();
+    else
+      fullscreenOff();
+    hudPadApply();
+    char b[160];
+    snprintf(b, sizeof b, "CarPlayMenu: %s -> %s (applies after Restart to apply)", g_options[i].label, on ? "ON" : "OFF");
     logLine(b);
     return true;
   }
@@ -2544,8 +2812,6 @@ bool appOnInit(bmw::PluginApp *self) {
   static const Stub stubs[OPT_N] = { onFullscreen, onKnob, onPad, onTap, onTwo, onZoom, onHud, onFill, onBlink, onHudDbg, onHudVideo, onZoomRev, onClMap, onZoomCmd, onCard, onBlack };
   static const Stub sens[3] = { onSensLow, onSensMid, onSensHigh };
   for (int i = 0; i < OPT_N; i++) {
-    if (kHudOnly && !inHudMenu(i))
-      continue;  // rows the HUD-only menu does not have
     bmw::ActionDelegate d;
     d.object = self;
     d.stub = stubs[i];
@@ -2577,6 +2843,12 @@ bool appOnInit(bmw::PluginApp *self) {
     d.stub = onRestartCarPlay;
     self->addHandler(kActRestartCarPlay, d);
   }
+  {  // "Use map or turn card" (both menus)
+    bmw::ActionDelegate d;
+    d.object = self;
+    d.stub = onMapUse;
+    self->addHandler(kActMapUse, d);
+  }
   {  // both menus (1.5.0: the HUD-only install has restart.sh too, for the touchpad's carplay.ini)
     bmw::ActionDelegate r;
     r.object = self;
@@ -2600,8 +2872,7 @@ bool appOnInit(bmw::PluginApp *self) {
   }
   bool ok = self->onInit();  // non-virtual call = the base implementation
   for (int i = 0; i < OPT_N; i++)
-    if (!kHudOnly || inHudMenu(i))
-      self->updateModel(g_options[i].model, g_options[i].on);
+    self->updateModel(g_options[i].model, g_options[i].on);
   int lv = sensLevel(padMm());
   for (int k = 0; k < 3; k++)
     self->updateModel(kSens[k].model, k == lv);
@@ -2613,10 +2884,12 @@ bool appOnInit(bmw::PluginApp *self) {
     self->updateModel(kCars[k].model, k == ct);
   {
     mapTicks();
+    arrowGate(g_options[OPT_HUD].on);
     pickTick(kMostTx, 3, mostTxLevel());
     for (int k = 0; k < 3; k++)
       self->updateModel(kPrefBox[k].model, prefBoxOn(k));
   }
+  rowsForCar();
   logLine("CarPlayMenu: onInit, handlers registered");
   return ok;
 }
@@ -2637,7 +2910,9 @@ extern "C" void *CarPlayMenu_create(bmw::IDispatcher &disp, const char *name, co
   *reinterpret_cast<void ***>(obj) = g_vtbl + 2;
   g_app = reinterpret_cast<bmw::PluginApp *>(obj);
   logLine("CarPlayMenu: create ok");
-  detectBuild();
+  kHudOnly = flagGet(kHudOnlyMark);
+  if (!kHudOnly)
+    detectBuild();  // HUD-only: no build needed (g_build stays 0), nothing is written into the HMI
   loadOptions();
   g_safe = flagGet(kSafeMode);
   applyAtStart();

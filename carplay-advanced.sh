@@ -84,17 +84,12 @@ KIND=id5
 MODE=
 MODE_REQ=
 RGHOOKS='librghook.so librghook-kombi.so librghook-most.so librghook-both.so librghook-chs.so'   # one goes in as librghook.so (see "the cluster")
-FILES_FULL="CarPlayMenu.manifest CarPlayMenu.xml CarPlayMenu_ALL_Texts.zip CarPlayMenu_ALL_Images.zip libCarPlayMenu.so $RGHOOKS libcppinch.so libcppip.so libcpreboot.so libcpprobe.so boot.sh restart.sh libclusterhud-svc.so clusterhud.version"
-LIBS_FULL="libCarPlayMenu.so $RGHOOKS libcppinch.so libcppip.so libcpreboot.so libcpprobe.so libclusterhud-svc.so"
-# HUD-only: the route guidance, and the HUD-only menu (libCarPlayMenu-hud.so / CarPlayMenu-hud.xml, installed as libCarPlayMenu.so /
-# CarPlayMenu.xml; the HMI shows it where the car is coded for apps). The mm-ipod wrapper is built on the unit. libcppinch.so and
-# libcppip.so (1.6.0): the HUD picture rows (CarPlay map / guidance in HUD), Connectivity's wrapper written by the menu only while one is on.
-FILES_HUD="$RGHOOKS libcppinch.so libcppip.so libcpprobe.so libcpreboot.so boot.sh restart.sh CarPlayMenu.manifest CarPlayMenu-hud.xml CarPlayMenu_ALL_Texts.zip CarPlayMenu_ALL_Images.zip libCarPlayMenu-hud.so libclusterhud-svc.so clusterhud.version"
-LIBS_HUD="$RGHOOKS libcppinch.so libcppip.so libcpprobe.so libcpreboot.so libCarPlayMenu-hud.so libclusterhud-svc.so"     # libcpreboot.so: "restart" where there is no OnOffDSICommander
-FILES=$FILES_FULL
-LIBS=$LIBS_FULL
-apply_mode() {    # set FILES/LIBS from $MODE (default full)
-    if [ "$MODE" = hud ]; then FILES=$FILES_HUD; LIBS=$LIBS_HUD; else FILES=$FILES_FULL; LIBS=$LIBS_FULL; fi
+# One file set for both modes (1.6.0): the turn-by-turn install (--hud) stages the same plugin and adds the marker hud_only, with
+# which the plugin patches nothing and hides the rows it cannot use (until 1.6.0 a second menu, libCarPlayMenu-hud.so / CarPlayMenu-hud.xml)
+FILES="CarPlayMenu.manifest CarPlayMenu.xml CarPlayMenu_ALL_Texts.zip CarPlayMenu_ALL_Images.zip libCarPlayMenu.so $RGHOOKS libcppinch.so libcppip.so libcpreboot.so libcpprobe.so boot.sh restart.sh libclusterhud-svc.so clusterhud.version"
+LIBS="libCarPlayMenu.so $RGHOOKS libcppinch.so libcppip.so libcpreboot.so libcpprobe.so libclusterhud-svc.so"
+apply_mode() {    # nothing to choose any more: kept for the callers
+    :
 }
 default_mode() {  # the recommended mode for the detected generation
     if [ "$KIND" = id6 ]; then echo hud; else echo full; fi
@@ -1944,12 +1939,12 @@ validate_payload() (
     check_zip "$PAYLOAD/CarPlayMenu_ALL_Texts.zip"
     check_zip "$PAYLOAD/CarPlayMenu_ALL_Images.zip"
     grep '<name>CarPlayMenu</name>' "$PAYLOAD/CarPlayMenu.manifest" >/dev/null 2>&1 || die 'CarPlayMenu.manifest does not name the CarPlayMenu plugin.'
-    menu_xml=CarPlayMenu.xml; [ "$MODE" = hud ] && menu_xml=CarPlayMenu-hud.xml
+    menu_xml=CarPlayMenu.xml
     grep 'pluginApp' "$PAYLOAD/$menu_xml" >/dev/null 2>&1 || die "$menu_xml is not an RHMI plugin description."
     for item in boot.sh; do
         ksh -n "$PAYLOAD/$item" >/dev/null 2>&1 || die "$item does not parse with ksh -n."
     done
-    [ "$MODE" = full ] && { ksh -n "$PAYLOAD/restart.sh" >/dev/null 2>&1 || die 'restart.sh does not parse with ksh -n.'; } || :
+    ksh -n "$PAYLOAD/restart.sh" >/dev/null 2>&1 || die 'restart.sh does not parse with ksh -n.'
 )
 
 if [ "$ACTION" = install ]; then
@@ -2295,10 +2290,8 @@ if [ "$ACTION" = install ]; then
     chmod 755 "$BACKUP/staged-plugin"
     for item in $LIBS; do chmod 755 "$BACKUP/staged-plugin/$item"; done
     if [ "$MODE" = hud ]; then
-        # the HUD-only menu under the plugin's names; hud_only: boot.sh skips its bootloop guard (the HMI may never start this menu,
-        # on a car not coded for apps, and it patches nothing)
-        mv "$BACKUP/staged-plugin/libCarPlayMenu-hud.so" "$BACKUP/staged-plugin/libCarPlayMenu.so" || die 'Cannot stage the HUD-only menu.'
-        mv "$BACKUP/staged-plugin/CarPlayMenu-hud.xml" "$BACKUP/staged-plugin/CarPlayMenu.xml" || die 'Cannot stage the HUD-only menu.'
+        # hud_only: the plugin patches nothing and hides the rows it cannot use; boot.sh skips its bootloop guard (the HMI may never
+        # start the menu, on a car not coded for apps)
         echo 1 > "$BACKUP/staged-plugin/hud_only" || die 'Cannot stage the HUD-only marker.'
     fi
     say 'Plugin files staged and compared with the originals.'
