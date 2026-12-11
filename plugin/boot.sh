@@ -52,6 +52,9 @@ else
   guard
 fi
 rm -f ${LOG%/*}/carplaymenu-pidin
+# SSH over the head unit's Wi-Fi for the iPhone installer (wifi_ssh.sh: key login only, port 61022), when carplay-advanced.sh wifi-key
+# put a key there; also in safe mode, as a way back in without the cable. In the background: it waits for the network itself.
+[ -s $D/wifi_ssh/authorized_keys ] && [ -f $PL/wifi_ssh.sh ] && { /bin/ksh $PL/wifi_ssh.sh watch < /dev/null > /dev/null 2>&1 & log "Wi-Fi SSH watcher started"; }
 if [ -f $D/safe_mode ]; then log "safe mode: no links"; exit 0; fi
 
 # relink <file in $D> <system path> <switch>: the system path resolves to our file while the switch is on, to the original otherwise

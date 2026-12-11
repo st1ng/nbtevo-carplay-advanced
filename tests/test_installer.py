@@ -12,7 +12,7 @@ HERE = Path(__file__).resolve().parents[1]
 SOURCE = HERE / 'carplay-advanced.sh'
 FILES = ('CarPlayMenu.manifest', 'CarPlayMenu.xml', 'CarPlayMenu_ALL_Texts.zip', 'CarPlayMenu_ALL_Images.zip', 'libCarPlayMenu.so', 'librghook.so',
          'librghook-kombi.so', 'librghook-most.so', 'librghook-both.so', 'librghook-chs.so', 'libcppinch.so', 'libcppip.so', 'libcpreboot.so', 'libcpprobe.so', 'boot.sh',
-         'restart.sh', 'libclusterhud-svc.so', 'clusterhud.version')
+         'restart.sh', 'wifi_ssh.sh', 'libclusterhud-svc.so', 'clusterhud.version')
 LIBS = ('libCarPlayMenu.so', 'librghook.so', 'librghook-kombi.so', 'librghook-most.so', 'librghook-both.so', 'librghook-chs.so', 'libcppinch.so',
         'libcppip.so', 'libcpreboot.so', 'libcpprobe.so', 'libclusterhud-svc.so')
 HMI_VERSION = b'NBTevo_ID5_1803_Release ID5_1803-510-1749MA Build 71'          # no trailing newline, as in the firmware
@@ -173,6 +173,7 @@ class Base(object):
                                       'D=%s\n[ -f $D/hud_guidance ] && ln -sf $D/mm-ipod %s\nexit 0\n'
                                       % (tag.decode(), self.p['SETTINGS'], self.p['MMIPOD']))
         (dest / 'restart.sh').write_text('#!/bin/ksh\nexit 0\n')
+        (dest / 'wifi_ssh.sh').write_text('#!/bin/ksh\necho "wifi_ssh $*" >> "$TEST_CALLS"\n[ "$1" = status ] && echo "Wi-Fi SSH: test"\nexit 0\n')
         return dest
 
     def run_script(self, *args, rc=0, **env):
@@ -661,7 +662,7 @@ class InstallTest(Base):
         self.assertNotIn('appreset', ' '.join(self.calls()))
         self.run_script('restart')
         self.assertIn('appreset', ' '.join(self.calls()))
-        self.assertIn('goes with install or uninstall', self.run_script('status', '--restart-hmi', rc=1))
+        self.assertIn('goes with install, uninstall or safe-off', self.run_script('status', '--restart-hmi', rc=1))
 
     def test_here_documents_without_tmp(self):
         """A unit without /tmp: ksh would fail on the first here-document ("can't create temporary file"), so TMPDIR becomes

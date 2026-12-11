@@ -86,7 +86,7 @@ MODE_REQ=
 RGHOOKS='librghook.so librghook-kombi.so librghook-most.so librghook-both.so librghook-chs.so'   # one goes in as librghook.so (see "the cluster")
 # One file set for both modes (1.6.0): the turn-by-turn install (--hud) stages the same plugin and adds the marker hud_only, with
 # which the plugin patches nothing and hides the rows it cannot use (until 1.6.0 a second menu, libCarPlayMenu-hud.so / CarPlayMenu-hud.xml)
-FILES="CarPlayMenu.manifest CarPlayMenu.xml CarPlayMenu_ALL_Texts.zip CarPlayMenu_ALL_Images.zip libCarPlayMenu.so $RGHOOKS libcppinch.so libcppip.so libcpreboot.so libcpprobe.so boot.sh restart.sh libclusterhud-svc.so clusterhud.version"
+FILES="CarPlayMenu.manifest CarPlayMenu.xml CarPlayMenu_ALL_Texts.zip CarPlayMenu_ALL_Images.zip libCarPlayMenu.so $RGHOOKS libcppinch.so libcppip.so libcpreboot.so libcpprobe.so boot.sh restart.sh wifi_ssh.sh libclusterhud-svc.so clusterhud.version"
 LIBS="libCarPlayMenu.so $RGHOOKS libcppinch.so libcppip.so libcpreboot.so libcpprobe.so libclusterhud-svc.so"
 apply_mode() {    # nothing to choose any more: kept for the callers
     :
@@ -386,6 +386,8 @@ ASSUME_YES=0
 RESTART=0
 KEEP_CONFIG=0
 CLUSTER_FORCE=
+PUBKEY=
+WIFI_REMOVE=0
 LOG=
 BACKUP=
 LOCKED=0
@@ -472,7 +474,13 @@ restart_unit() {
 usage() {
     cat <<'EOF'
 CarPlay Advanced Settings installer 1.6.0-beta.3 (NBT Evo iDrive 5 / iDrive 6)
-Usage: sh carplay-advanced.sh install|uninstall|status|restart|check|hud-probe|safe-off [options]
+Usage: sh carplay-advanced.sh install|uninstall|status|restart|check|hud-probe|safe-off|wifi-key [options]
+  wifi-key --pubkey <file> | --remove
+                        SSH over the head unit's own Wi-Fi, for the iPhone installer app: --pubkey adds the app's public key
+                        (one ssh-rsa line, the app's "Export key") and starts the plugin's second sshd on 172.16.224.1:61022,
+                        KEY LOGIN ONLY (the stock SSH on port 22 stays cable-only: the unit's packet filter blocks it on the
+                        Wi-Fi). It starts again at every boot while a key is there. --remove deletes every key and stops it.
+                        Needs the plugin installed (1.6.0 or later); the keys survive updates and uninstall --keep-config.
   safe-off              Leave the plugin's safe mode (set by its bootloop guard after 3 boots in a row that did not run a minute):
                         deletes safe_mode and the failed-boot count, and puts back a manifest the guard disabled. Applies at the
                         next restart (add --restart-hmi). Same as the menu's "Restart to apply" when the menu is not reachable.
@@ -524,11 +532,25 @@ hu-jacinto to hu-omap via on -f.
 EOF
 }
 
+# wifi_key_ok <file>: one ssh-rsa public key line, nothing that could add sshd options (no quotes, no commas before the key)
+wifi_key_ok() {
+    [ -f "$1" ] || return 1
+    n=0; ok=0
+    while IFS= read -r l || [ -n "$l" ]; do
+        [ -n "$l" ] || continue
+        n=$((n + 1))
+        case "$l" in 'ssh-rsa AAAA'*) ;; *) return 1 ;; esac
+        case "$l" in *'"'*|*"'"*|*'\'*) return 1 ;; esac
+        ok=1
+    done < "$1"
+    [ "$n" -eq 1 ] && [ "$ok" -eq 1 ]
+}
+
 # Parse inside a function so the original argument vector survives for on -f.
 parse_args() {
  while [ "$#" -gt 0 ]; do
     case "$1" in
-        install|uninstall|status|restart|check|hud-probe|safe-off)
+        install|uninstall|status|restart|check|hud-probe|safe-off|wifi-key)
             [ -z "$ACTION" ] || die 'Specify exactly one action.'
             ACTION=$1 ;;
         --host)
@@ -557,6 +579,10 @@ parse_args() {
         --yes|-y) ASSUME_YES=1 ;;
         --restart-hmi) RESTART=1 ;;
         --keep-config) KEEP_CONFIG=1 ;;
+        --pubkey)
+            [ "$#" -ge 2 ] || die '--pubkey needs a file with one ssh-rsa public key.'
+            PUBKEY=$2; shift ;;
+        --remove) WIFI_REMOVE=1 ;;
         --cluster)
             [ "$#" -ge 2 ] || die '--cluster needs most, kombi, both or chs.'
             case "$2" in most|kombi|both|chs) CLUSTER_FORCE=$2 ;; *) die "--cluster needs most, kombi, both or chs, not '$2'." ;; esac
@@ -573,6 +599,12 @@ parse_args "$@"
 [ -n "$ACTION" ] || { usage; exit 1; }
 [ "$ACTION" != check ] || [ "$(uname -s)" != QNX ] || die 'check runs from a computer: it reads the HMI over SSH and hashes and scans it there.'
 [ "$KEEP_CONFIG" -eq 0 ] || [ "$ACTION" = uninstall ] || die '--keep-config requires uninstall.'
+{ [ -z "$PUBKEY" ] && [ "$WIFI_REMOVE" -eq 0 ]; } || [ "$ACTION" = wifi-key ] || die '--pubkey and --remove go with wifi-key.'
+if [ "$ACTION" = wifi-key ]; then
+    { [ -n "$PUBKEY" ] && [ "$WIFI_REMOVE" -eq 0 ]; } || { [ -z "$PUBKEY" ] && [ "$WIFI_REMOVE" -eq 1 ]; } ||
+        die 'wifi-key needs either --pubkey <file> or --remove.'
+    [ -z "$PUBKEY" ] || wifi_key_ok "$PUBKEY" || die "$PUBKEY must hold one line: ssh-rsa <key> [comment] (the unit's OpenSSH 5.2 takes RSA keys only)."
+fi
 [ "$RESTART" -eq 0 ] || [ "$ACTION" = install ] || [ "$ACTION" = uninstall ] || [ "$ACTION" = safe-off ] ||
     die '--restart-hmi goes with install, uninstall or safe-off.'
 # On the head unit the computer passes --mode (and --kind); a manual run falls back to the generation's default. From a computer the
@@ -652,7 +684,7 @@ if [ "$(uname -s)" != QNX ]; then
         grep '<name>CarPlayMenu</name>' "$SRC/CarPlayMenu.manifest" >/dev/null 2>&1 || die 'CarPlayMenu.manifest does not name the CarPlayMenu plugin.'
         grep 'pluginApp' "$SRC/CarPlayMenu.xml" >/dev/null 2>&1 || die 'CarPlayMenu.xml is not an RHMI plugin description.'
         if command -v ksh >/dev/null 2>&1; then
-            for item in boot.sh restart.sh; do ksh -n "$SRC/$item" >/dev/null 2>&1 || die "$item does not parse with ksh -n."; done
+            for item in boot.sh restart.sh wifi_ssh.sh; do ksh -n "$SRC/$item" >/dev/null 2>&1 || die "$item does not parse with ksh -n."; done
         else
             note 'No ksh on this computer; boot.sh and restart.sh are checked with ksh -n on the head unit only.'
         fi
@@ -1258,6 +1290,9 @@ Result: (what the cluster / HUD shows: arrow, distance, street, lanes)"
     omap "/bin/ksh -c 'rm -rf $STAGE; mkdir -p $STAGE/CarPlayMenu'" < /dev/null || die "Cannot create $STAGE on hu-omap."
     send "$0" "$STAGE/carplay-advanced.sh"
     args=$ACTION
+    if [ "$ACTION" = wifi-key ]; then
+        if [ -n "$PUBKEY" ]; then send "$PUBKEY" "$STAGE/wifi_key.pub"; args="$args --pubkey $STAGE/wifi_key.pub"; else args="$args --remove"; fi
+    fi
     if [ "$ACTION" = install ]; then
         for item in $FILES; do send "$SRC/$item" "$STAGE/CarPlayMenu/$item"; done
         [ "$SOFTWARE" != scanned ] || send "$WORK/build.tab" "$STAGE/CarPlayMenu/build.tab"
@@ -1275,6 +1310,7 @@ Result: (what the cluster / HUD shows: arrow, distance, street, lanes)"
         restart) step 'Restarting the head unit' ;;
         hud-probe) step 'Asking the cluster and the HUD (about 40 s)' ;;
         safe-off) step 'Leaving safe mode' ;;
+        wifi-key) step 'Wi-Fi SSH key on the head unit' ;;
         *) step "$ACTION on the head unit" ;;
     esac
     if [ "$ACTION" = restart ]; then
@@ -1286,6 +1322,7 @@ Result: (what the cluster / HUD shows: arrow, distance, street, lanes)"
     read -r rc < "$WORK/rc" || rc=1
     if [ "$ACTION" = hud-probe ] && [ "$rc" -eq 0 ]; then hud_visual_check; fi
     omap "/bin/ksh -c 'rm -rf $STAGE'" < /dev/null > /dev/null 2>&1 || say "Note: $STAGE is left on hu-omap (removed by the next run)."
+    if [ "$ACTION" = wifi-key ]; then exit "$rc"; fi
     if [ "$ACTION" = safe-off ]; then
         if [ "$rc" -eq 0 ] && [ "$RESTART" -eq 1 ] && [ "$DRY_RUN" -eq 0 ]; then
             step 'Restarting the head unit'
@@ -1635,6 +1672,38 @@ if [ "$ACTION" = safe-off ]; then
     exit 0
 fi
 
+# ---------------------------------------------------------------------------------------------------------------- wifi-key
+# plugin/wifi_ssh.sh: a second sshd on the Wi-Fi address, key login only, the keys in $SETTINGS/wifi_ssh/authorized_keys
+if [ "$ACTION" = wifi-key ]; then
+    WK=$SETTINGS/wifi_ssh/authorized_keys
+    WS=$PLUGIN/wifi_ssh.sh
+    if [ "$WIFI_REMOVE" -eq 1 ]; then
+        if [ "$DRY_RUN" -eq 1 ]; then say "DRY RUN: the keys in $WK would be deleted and the Wi-Fi SSH stopped."; exit 0; fi
+        [ ! -f "$WS" ] || /bin/ksh "$WS" stop
+        rm -f "$WK" || die "Cannot delete $WK."
+        say "Wi-Fi SSH off: no keys left, the second sshd is stopped (the stock SSH over the cable is unchanged)."
+        exit 0
+    fi
+    [ -f "$WS" ] || die "$WS is missing: install the plugin (1.6.0 or later) first."
+    wifi_key_ok "$PUBKEY" || die 'The key must be one ssh-rsa line.'
+    read -r key < "$PUBKEY"
+    set -- $key; kb=$2
+    if [ -f "$WK" ] && grep -q -F "$kb" "$WK"; then
+        say 'This key is already on the head unit.'
+    else
+        if [ "$DRY_RUN" -eq 1 ]; then say "DRY RUN: the key would be added to $WK and the Wi-Fi SSH started."; exit 0; fi
+        make_dirs "$SETTINGS/wifi_ssh"
+        echo "$key" >> "$WK" || die "Cannot write $WK."
+        chmod 600 "$WK"
+        say "Key added to $WK."
+    fi
+    CPA_WIFI_NOW=1 /bin/ksh "$WS" watch < /dev/null > /dev/null 2>&1 &
+    sleep 2
+    /bin/ksh "$WS" status
+    say 'The iPhone app connects to 172.16.224.1 port 61022 while the phone is on the car'"'"'s Wi-Fi (wireless CarPlay). It also starts at every boot.'
+    exit 0
+fi
+
 # ---------------------------------------------------------------------------------------------------------------- restart
 if [ "$ACTION" = restart ]; then
     if [ "$DRY_RUN" -eq 1 ]; then say 'DRY RUN: the head unit would be restarted.'; exit 0; fi
@@ -1825,6 +1894,7 @@ if [ "$ACTION" = status ]; then
         say "Plugin: not installed ($PLUGIN)"
     fi
     if [ "$HOOKS" -gt 0 ]; then say "Boot hook: installed in $START_SCREEN"; else say "Boot hook: not installed"; fi
+    if [ -f "$PLUGIN/wifi_ssh.sh" ]; then say "$(/bin/ksh "$PLUGIN/wifi_ssh.sh" status)"; fi
     if [ -d "$SETTINGS" ]; then
         switches=
         for f in "$SETTINGS"/*; do [ -f "$f" ] && [ ! -L "$f" ] || continue; switches="$switches ${f##*/}"; done
@@ -2413,6 +2483,8 @@ fi
 
 # 3. switch (rollback from here on) ---------------------------------------------------------------------------------------
 ACTIVE=1
+# the Wi-Fi SSH (plugin/wifi_ssh.sh) ends with the plugin; an install starts it again from the new plugin's boot.sh at the next boot
+if [ "$ACTION" = uninstall ] && [ -f "$PLUGIN/wifi_ssh.sh" ]; then /bin/ksh "$PLUGIN/wifi_ssh.sh" stop || :; fi
 if exists "$PLUGIN"; then mv "$PLUGIN" "$BACKUP/plugin"; fi
 if [ "$ACTION" = install ]; then
     make_dirs "${PLUGIN%/*}"
