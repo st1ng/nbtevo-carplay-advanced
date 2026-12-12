@@ -1,5 +1,6 @@
-"""The bootloop guard in the CarPlayMenu plugin's boot.sh: failed boots in a row (boot_pending left over) -> safe mode at 3, the plugin
-disabled at 3 more while in safe mode; a good boot (the plugin deleted boot_pending) resets the count. Runs the real boot.sh with ksh
+"""The bootloop guard in the CarPlayMenu plugin's boot.sh: failed boots in a row (boot_pending left over) -> safe mode at 3, never the
+plugin disabled; a good boot (the plugin deleted boot_pending) or a restart asked for (restart_asked) resets the count; every decision
+in boot_guard.log on the disk. Runs the real boot.sh with ksh
 on folders in a temp dir (CPM_DIR / CPM_PLUGIN_DIR / CPM_LOG); no switch files, so it makes no links."""
 import os
 import shutil
@@ -76,15 +77,38 @@ class BootGuard(unittest.TestCase):
         self.boot(good=True)        # safe mode is sticky across good boots
         self.assertTrue(self.safe())
 
-    def test_failing_in_safe_mode_disables_plugin(self):
+    def test_failing_in_safe_mode_keeps_plugin(self):
         (self.d / 'safe_mode').write_text('1')
-        for _ in range(3):
+        for _ in range(7):
             self.boot()
         self.assertTrue(self.enabled())
+        self.assertFalse((self.pl / 'CarPlayMenu.manifest.disabled').exists())
+        self.assertTrue(self.safe())
+        self.assertIn('still failing in safe mode', (self.d / 'boot_guard.log').read_text())
+
+    def test_restart_asked_resets_the_count(self):
+        # boot_pending left over (the plugin could not delete it), but the restart was asked for: not a failed boot
         self.boot()
-        self.assertFalse(self.enabled())
-        self.assertTrue((self.pl / 'CarPlayMenu.manifest.disabled').exists())
-        self.assertFalse((self.d / 'boot_pending').exists())   # disabled plugin: nobody would delete it
+        self.boot()
+        (self.d / 'restart_asked').write_text('1')
+        self.boot()
+        self.assertEqual(self.strikes(), 0)
+        self.assertFalse((self.d / 'restart_asked').exists())
+        for _ in range(5):          # five Restarts in a row, each within the first minute
+            (self.d / 'restart_asked').write_text('1')
+            self.boot()
+        self.assertEqual(self.strikes(), 0)
+        self.assertFalse(self.safe())
+        self.assertIn('restart asked for', (self.d / 'boot_guard.log').read_text())
+
+    def test_guard_log_on_disk_is_kept_short(self):
+        for _ in range(100):
+            self.boot()
+        log = (self.d / 'boot_guard.log').read_text().splitlines()
+        self.assertLessEqual(len(log), 80)
+        self.assertTrue((self.d / 'boot_guard.log.old').exists())
+        self.assertIn('boots in a row', log[-1])
+        self.assertIn(' @ ', log[-1])
 
     def test_restart_to_apply_is_not_a_failure(self):
         # the plugin's onRestart deletes boot_pending and safe_mode before rebooting

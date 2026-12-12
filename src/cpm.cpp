@@ -1993,12 +1993,21 @@ void fullscreenOff() {
 // only saves the switches. "Restart to apply" leaves safe mode, and its reboot does not count as a failed boot.
 const char *const kBootPending = "/var/opt/hmi/data/rw/carplaymenu/boot_pending";
 const char *const kSafeMode = "/var/opt/hmi/data/rw/carplaymenu/safe_mode";
+const char *const kRestartAsked = "/var/opt/hmi/data/rw/carplaymenu/restart_asked";  // boot.sh: the next boot is not a failed one
+// boot_pending deleted, or a line in the log that says why not (a path that does not reach boot.sh's folder would count every boot)
+void bootPendingGone(const char *why) {
+  if (unlink(kBootPending) != 0 && flagGet(kBootPending)) {
+    char b[160];
+    snprintf(b, sizeof b, "CarPlayMenu: boot guard: %s: %s could not be deleted (the boot may count as failed)", why, kBootPending);
+    logLine(b);
+  }
+}
 const u32 kStableS = 60;
 bool g_safe;
 void *stableThread(void *) {
   for (u32 i = 0; i < kStableS * 2; i++)
     usleep(500000);
-  unlink(kBootPending);
+  bootPendingGone("HMI up for a minute");
   logLine(g_safe ? "CarPlayMenu: boot guard: HMI up for a minute (safe mode stays until Restart to apply)"
                  : "CarPlayMenu: boot guard: HMI up for a minute, this boot counts as good");
   return 0;
@@ -2007,7 +2016,7 @@ void startStableTimer() {
   int t;
   if (pthread_create(&t, 0, stableThread, 0) == 0)
     return;
-  unlink(kBootPending);  // no timer: the old rule (the plugin started)
+  bootPendingGone("no timer");  // no timer: the old rule (the plugin started)
   logLine("CarPlayMenu: boot guard: timer thread failed, boot counted as good now");
 }
 
@@ -2902,7 +2911,8 @@ bool onSensHigh(void *, const bmw::Parcel &) {
 const char *const kRestartSh = "/var/opt/hmi/data/rw/Plugins/CarPlayMenu/restart.sh";
 bool onRestart(void *, const bmw::Parcel &) {
   logLine("CarPlayMenu: Restart to apply -> restart.sh");
-  unlink(kBootPending);  // a reboot asked for, not a failed boot (bootloop guard)
+  flagSet(kRestartAsked, true);  // a reboot asked for, not a failed boot (bootloop guard: boot.sh resets the count)
+  bootPendingGone("Restart to apply");
   if (g_safe) {
     unlink(kSafeMode);
     logLine("CarPlayMenu: leaving safe mode: the switches apply after the restart");

@@ -1360,12 +1360,17 @@ data goes. `struct chs_guidance` goes on every update anyway (the service ranks 
   plugin left them, the mm-ipod wrapper (`hud_guidance`) and the Connectivity wrapper. Only a link is ever replaced, never a real file.
 - **Bootloop guard**:
   - `boot.sh` writes `boot_pending` at every boot. The plugin deletes it after the HMI has run **60 s** (`startStableTimer`), and
-    Restart to apply deletes it before its reboot.
+    Restart to apply deletes it before its reboot and writes `restart_asked`, as the installer's `restart` does: at the next boot
+    `boot.sh` sees `restart_asked` and sets the count back to 0, whatever `boot_pending` says. A `boot_pending` the plugin cannot
+    delete is logged ("could not be deleted").
   - If it is still there at the next boot, that boot failed (an HMI crash and watchdog reset, or a power cut in the first minute).
     `boot_strikes` counts failed boots in a row.
   - **3 in a row -> safe mode** (`safe_mode`): `boot.sh` makes no links and the plugin applies nothing (no patches, hooks or
     wrappers; the menu only saves switches) until Restart to apply, which deletes `safe_mode`.
-  - **3 more in safe mode -> the plugin is disabled** (its manifest renamed to `CarPlayMenu.manifest.disabled`).
+  - **More failed boots in safe mode** are only logged: the plugin is never disabled (before 2.0.0-beta.4, 3 more renamed its
+    manifest to `CarPlayMenu.manifest.disabled`; a tester's ID6 got there after several Restart to apply in a row).
+  - Every decision also goes to `boot_guard.log` in the switch folder, on the disk (`/dev/shmem` is gone after the reboot): 80
+    lines, then the older ones move to `boot_guard.log.old`. Ask a tester for both files after an unexpected safe mode.
   - One failed boot alone changes nothing. `boot.sh` run while HmiMain3D is up (the installer's relink) leaves the guard alone.
   - Test hooks: `CPM_DIR`, `CPM_PLUGIN_DIR`, `CPM_LOG`.
 - **Restart to apply**: `restart.sh` runs in a process of its own (`spawnl P_NOWAITO`). With the launcher (`/dev/starter`) it reboots
@@ -1548,7 +1553,7 @@ built and checked against the package's layouts only, **untested in a car** (nor
 | Path | What |
 |---|---|
 | `/var/opt/hmi/data/rw/Plugins/CarPlayMenu/` | the plugin (= `/fs/sda1/opt/hmi/data/ID5/Plugins/CarPlayMenu` at boot) |
-| `/var/opt/hmi/data/rw/carplaymenu/` | switches; the generated `Spec_State_Merged.pbw` (MINI) or `Spec_State_Merged-common.pbw` (BMW), `carplay.ini`, `carplay-conn.ini`; the wrappers `mm-ipod` and `Connectivity`; `bin/` copies of the originals; `cluster`; `boot_pending`, `boot_strikes`, `safe_mode`; `menu_v2` |
+| `/var/opt/hmi/data/rw/carplaymenu/` | switches; the generated `Spec_State_Merged.pbw` (MINI) or `Spec_State_Merged-common.pbw` (BMW), `carplay.ini`, `carplay-conn.ini`; the wrappers `mm-ipod` and `Connectivity`; `bin/` copies of the originals; `cluster`; `boot_pending`, `boot_strikes`, `safe_mode`, `restart_asked`, `boot_guard.log` (+ `.old`); `menu_v2` |
 | switch files | `fullscreen`, `remap_knob`, `remap_touchpad`, `tap_click`, `two_finger`, `touchpad_mm`, `knob_zoom`, `hud_guidance`, `hud_fill`, `hud_blink`, `hud_colour`, `hud_debug`, `hud_car`, `hud_map_mode` (the map's place while "Use map or turn card" is off: 0 HUD, 1 cluster, 2 turn card) |
 | kept by the plugin / installer | `hud_handles`, `hud_handles_2` (the navigation's set-up), `hud_texts_seen` (its text fields, 1.5.0), `idrive6` (the HUD-only install on iDrive 6, 1.5.0), `carplay-conn.ours` (the HUD-only menu wrote `carplay-conn.ini`, 1.5.0), `cluster` |
 | test switches | `fullscreen_ini`, `no_pinch`, `knob_nudge`, `knob_repeat`, `no_knob_repeat`, `zoom_reverse`, `touchpad_tilts`, `media_gestures`, `alt_screen`, `touch_log`, `ctl_log`, `hud_box_6wa`, `hud_box`, `hud_comma`, `hud_inst`, `hud_text`, `hud_text_enc`, `hud_text_handles`, `hud_box_2`, `hud_street`, `hud_car`, `hud_mono`, `hud_convex`, `hud_outline`, `hud_profile`, `hud_colours`, `keep_start_marker`, `screen_size`, `zoom_at`, `kombi_road_max`, `kombi_road_ruler`, `cc_filter` (CC-IDs, hex `0x..` or decimal, comma/space separated: no Check Control popup for them; 1703-490 Build 139, see docs/CHECK_CONTROL_FILTER.md; every message is logged as `CC id 0x.. type ..` / `CC popup id 0x..`) |

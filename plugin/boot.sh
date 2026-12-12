@@ -18,23 +18,43 @@ on=; for f in fullscreen remap_knob remap_touchpad two_finger media_gestures hud
 log "start, switches in $D:${on:- none}"
 
 # Bootloop guard. This script writes $D/boot_pending at every boot; the plugin deletes it once the HMI has run with it for a minute
-# (kStableS in cpm.cpp), and "Restart to apply" deletes it before its reboot. Still there at the next boot = that boot failed (an HMI
-# crash and watchdog reset, or a power cut within the first minute). $D/boot_strikes counts failed boots in a row:
+# (kStableS in cpm.cpp). Still there at the next boot = that boot failed (an HMI crash and watchdog reset, or a power cut within the
+# first minute). $D/boot_strikes counts failed boots in a row:
 #   * 3 in a row: SAFE MODE ($D/safe_mode): no links from here, and the plugin applies none of its switches (no code patches, no
 #     hooks); the menu still works. It stays until "Restart to apply" (the plugin deletes safe_mode) or `rm $D/safe_mode`.
-#   * 3 more in a row while in safe mode (the plugin itself is the problem): the plugin is disabled, its manifest renamed to
-#     CarPlayMenu.manifest.disabled. Rename it back to enable it again.
-# One failed boot alone changes nothing (before, it disabled the plugin at once).
-# Only at boot: run while HmiMain3D is up (the installer's relink) it leaves the count and boot_pending alone.
+#   * more failed boots in safe mode only go to the log: the plugin is never disabled (before 2.0.0-beta.4 3 more renamed its
+#     manifest, which a tester's ID6 reached after several "Restart to apply" in a row, cause unknown).
+# A restart asked for is never a failed boot: "Restart to apply" and the installer's restart write $D/restart_asked (and delete
+# boot_pending) before the reboot; seen here, the count goes back to 0.
+# Every decision also goes to $D/boot_guard.log on the disk (80 lines, then the older ones in boot_guard.log.old): /dev/shmem is gone
+# after the reboot.
+# One failed boot alone changes nothing. Only at boot: run while HmiMain3D is up (the installer's relink) it leaves everything alone.
+glog() {
+  log "$*"
+  print -n -- "$* @ " >> $D/boot_guard.log           # the date after it, from date itself: $(...) needs a pipe, not there at boot
+  date >> $D/boot_guard.log 2>/dev/null || echo >> $D/boot_guard.log
+  if [ -f $D/boot_guard.log ]; then
+    k=0; while read -r l; do k=$((k + 1)); done < $D/boot_guard.log
+    [ $k -ge 80 ] && mv -f $D/boot_guard.log $D/boot_guard.log.old   # no tail at boot: the older lines go to .old
+  fi
+}
 guard() {
   n=0; [ -f $D/boot_strikes ] && read n < $D/boot_strikes
   case "$n" in [0-9]|[0-9][0-9]) ;; *) n=0 ;; esac
-  if [ -f $D/boot_pending ]; then n=$((n + 1)); log "the last boot did not run a minute with the plugin (failed boots in a row: $n)"; else n=0; fi
+  if [ -f $D/restart_asked ]; then
+    n=0; glog "boot after a restart asked for (Restart to apply or the installer): not a failed boot"
+  elif [ -f $D/boot_pending ]; then
+    n=$((n + 1)); glog "the last boot did not run a minute with the plugin (failed boots in a row: $n)"
+  else
+    [ "$n" != 0 ] && glog "the last boot was good: count back to 0"
+    n=0
+  fi
+  rm -f $D/restart_asked
   if [ $n -ge 3 ]; then
     if [ ! -f $D/safe_mode ]; then
-      echo 1 > $D/safe_mode && log "SAFE MODE: $n failed boots in a row; the switches are not applied until Restart to apply"
-    elif [ -f $PL/CarPlayMenu.manifest ]; then
-      mv $PL/CarPlayMenu.manifest $PL/CarPlayMenu.manifest.disabled && log "PLUGIN DISABLED: $n failed boots in a row in safe mode"
+      echo 1 > $D/safe_mode && glog "SAFE MODE: $n failed boots in a row; the switches are not applied until Restart to apply"
+    else
+      glog "still failing in safe mode ($n boots in a row); the plugin stays enabled"
     fi
     n=0
   fi

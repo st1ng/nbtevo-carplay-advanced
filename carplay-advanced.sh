@@ -26,7 +26,7 @@ LC_ALL=C
 export LC_ALL
 umask 022
 
-VERSION=2.0.0-beta.3
+VERSION=2.0.0-beta.4
 REMOTE_NODE=/net/hu-omap
 STAGE=/fs/sda1/opt/carplay-advanced-upload            # upload folder on hu-omap (runs from a computer), removed afterwards
 SSH_HOST=root@169.254.199.99                          # the head unit over ENET (sshd on hu-jacinto)
@@ -440,6 +440,7 @@ restart_unit() {
     # a restart asked for is not a failed boot: without this, restarts less than a minute apart counted for boot.sh's bootloop guard
     # and put the plugin in safe mode (car session 2026-12-11)
     rm -f /var/opt/hmi/data/rw/carplaymenu/boot_pending 2>/dev/null || :
+    [ -d /var/opt/hmi/data/rw/carplaymenu ] && echo 1 > /var/opt/hmi/data/rw/carplaymenu/restart_asked 2>/dev/null || :   # boot.sh: count back to 0
     say "Restarting the head unit ($how). The SSH connection may close."
     # A reset may end this shell before its EXIT trap: release the lock and flush first.
     if [ "$LOCKED" -eq 1 ] && ! release_lock; then
@@ -473,7 +474,7 @@ restart_unit() {
 
 usage() {
     cat <<'EOF'
-CarPlay Advanced Settings installer 2.0.0-beta.3 (NBT Evo iDrive 5 / iDrive 6)
+CarPlay Advanced Settings installer 2.0.0-beta.4 (NBT Evo iDrive 5 / iDrive 6)
 Usage: sh carplay-advanced.sh install|uninstall|status|restart|check|hud-probe|safe-off|wifi-key [options]
   wifi-key --pubkey <file> | --remove
                         SSH over the head unit's own Wi-Fi, for the iPhone installer app: --pubkey adds the app's public key
