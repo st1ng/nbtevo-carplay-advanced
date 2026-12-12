@@ -185,6 +185,9 @@
       <raAction id="679"/>
       <raAction id="683"/>
       <raAction id="687"/>
+      <raAction id="720"/>
+      <raAction id="724"/>
+      <raAction id="728"/>
       <raAction id="61" />
       <raAction id="250" />
     </actions>
@@ -345,6 +348,12 @@
       <textIdModel id="685" textId="172"><synonyms/></textIdModel>
       <raBoolModel id="688"/>
       <textIdModel id="689" textId="173"><synonyms/></textIdModel>
+      <raBoolModel id="721"/>
+      <textIdModel id="722" textId="176"><synonyms/></textIdModel>
+      <raBoolModel id="725"/>
+      <textIdModel id="726" textId="177"><synonyms/></textIdModel>
+      <raBoolModel id="729"/>
+      <textIdModel id="730" textId="178"><synonyms/></textIdModel>
       <textIdModel id="464" textId="2"><synonyms/></textIdModel>
       <textIdModel id="383" textId="64"><synonyms/></textIdModel>
       <textIdModel id="520" textId="105"><synonyms/></textIdModel>
@@ -668,6 +677,9 @@
           <radiobutton action="679" id="682" model="680" text="" textModel="681"/>
           <radiobutton action="683" id="686" model="684" text="" textModel="685"/>
           <radiobutton action="687" id="690" model="688" text="" textModel="689"/>
+          <radiobutton action="720" id="723" model="721" text="" textModel="722"/>
+          <radiobutton action="724" id="727" model="725" text="" textModel="726"/>
+          <radiobutton action="728" id="731" model="729" text="" textModel="730"/>
         </components>
       </hmiState>
       <hmiState id="270" text="Full-screen CarPlay" textModel="464">

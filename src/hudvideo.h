@@ -387,7 +387,7 @@ struct HvConfig {
   u32 blackMax, blackTol;  // test switch hud_video_black "[max] [tol]": pixels no brighter than max and no more coloured than tol -> black
   bool bar;               // "Guidance settings > Waze mode": only the top turn bar is kept, the map under it is cleared
   bool fps;                // Tester options > FPS counter (hud_video_fps): a picture number 1-100 in the top left corner
-  bool eager;              // Tester options > Picture when free (hud_video_eager): no 50 ms gate; the newest picture goes as soon as
+  bool eager;              // Tester options > Picture when free (hud_video_eager): no 20 ms gate (50 ms until 2.0.0-beta.5: 20 pictures a second at most); the newest picture goes as soon as
                            // clusterhud has taken the last one (tried every loop turn, at most 20 ms; a busy picture is not converted again)
   bool bench;              // test switch hud_video_bench: send the last picture again whenever clusterhud is free (pictures a second)
   bool
@@ -493,10 +493,14 @@ struct HudVideo {
 
   // a smaller picture from now on (clusterhud's map area is smaller than asked: the MINI digital cluster's 356 x 144); the buffers
   // stay those of the first size. Not with the hardware decoder (its read-back size is fixed at its start).
-  bool shrink(u32 w, u32 h) {
+  // cover: fill w x h from the middle of the decoded picture (its aspect differs: the MINI digital's 356 x 144 junction view from the
+  // 800 x 480 asked for "Map in cluster"), the rest of the picture cut off, instead of a smaller picture with the box's aspect lost
+  bool cover = false;
+  bool shrink(u32 w, u32 h, bool coverIt = false) {
     if (hwOn || w < 4 || h < 1 || w > cfg.w || h > cfg.h || (w == cfg.w && h == cfg.h))
       return false;
     cfg.w = w & ~3u, cfg.h = h;
+    cover = coverIt;
     mapW = mapH = 0;  // the scaling maps again
     return true;
   }
@@ -640,10 +644,15 @@ struct HudVideo {
     if (hwOn)
       return;  // the hardware read-back is already cfg.w x cfg.h BGRA in pic
     if (mapW != yw || mapH != yh) {
+      u32 sw = yw, sh = yh, ox = 0, oy = 0;  // the source window: all of it, or (cover) the middle part with the picture's aspect
+      if (cover && yw * cfg.h > yh * cfg.w)
+        sw = hvDiv(yh * cfg.w, cfg.h), ox = (yw - sw) >> 1;
+      else if (cover && yw * cfg.h < yh * cfg.w)
+        sh = hvDiv(yw * cfg.h, cfg.w), oy = (yh - sh) >> 1;
       for (u32 x = 0; x <= cfg.w; x++)
-        xmap[x] = (u16)hvDiv(x * yw, cfg.w);
+        xmap[x] = (u16)(ox + hvDiv(x * sw, cfg.w));
       for (u32 y = 0; y <= cfg.h; y++)
-        ymap[y] = (u16)hvDiv(y * yh, cfg.h);
+        ymap[y] = (u16)(oy + hvDiv(y * sh, cfg.h));
       mapW = yw, mapH = yh;
     }
     const u8 *Y = yuv, *U = yuv + yw * yh, *V = U + (yw / 2) * (yh / 2);
@@ -916,7 +925,7 @@ struct HudVideo {
           logNum("hud video: bench: ", (u32)(drawn - benchDrawn), " pictures in 10 s", 0, "");
         benchAt = now, benchDrawn = drawn;
       }
-      if (fresh && (cfg.eager || now - triedAt >= (cfg.bench ? 1000ull : 50000ull))) {
+      if (fresh && (cfg.eager || now - triedAt >= (cfg.bench ? 1000ull : 20000ull))) {
         triedAt = now;
         if (!cfg.eager || !prepared) {  // hud_video_eager: a picture the service was busy for is sent as already converted
           toBgra();

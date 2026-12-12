@@ -180,6 +180,27 @@ unsigned long g_chsTaken, g_chsBusy, g_chsBad, g_chsW, g_chsH;
 unsigned long long g_chsSumNext;
 // the map area's box when the pictures asked are larger (chs_bitmap_probe after the claim): the player shrinks to it
 unsigned g_chsFitW, g_chsFitH;
+bool g_chsCover;
+// the cluster's map box as clusterhud reports it, kept on the disk (carplaymenu/map_area "w h"): the menu's "Map in cluster" asks the
+// iPhone for this size from the next start on (cpm.cpp mapApply, applyAtStart), not the G30 picture-in-picture's 800 x 480
+void mapAreaSave(unsigned w, unsigned h) {
+  char b[24], n[12];
+  unsigned k = 0;
+  pip::fmtU(n, "", w);
+  for (const char *s = n; *s; s++)
+    b[k++] = *s;
+  b[k++] = ' ';
+  pip::fmtU(n, "", h);
+  for (const char *s = n; *s; s++)
+    b[k++] = *s;
+  b[k++] = '\n';
+  int fd = open("/var/opt/hmi/data/rw/carplaymenu/map_area", 0x301 /* O_WRONLY | O_CREAT | O_TRUNC */, 0666);
+  if (fd < 0)
+    return;
+  write(fd, b, k);
+  close(fd);
+  logLine("hud video: the cluster's map box saved to map_area: \"Map in cluster\" uses it after the next restart");
+}
 bool g_chsProbed;
 void chsAppend(char *m, unsigned &k, unsigned cap, const char *s) {
   for (; *s && k + 1 < cap; s++)
@@ -284,10 +305,15 @@ int chsPicture(const unsigned char *bgra, unsigned w, unsigned h, int x, int y) 
     if (chs_bitmap_probe(g_chs, g_chsDisplay, CHS_AREA_MAP, &bi) >= 0 && bi.supported) {
       g_chsProbed = true;
       unsigned bw = g_chsExt && bi.extended.w ? bi.extended.w : bi.nominal.w, bh = g_chsExt && bi.extended.h ? bi.extended.h : bi.nominal.h;
+      if (bw && bh && g_chsDisplay == CHS_DISPLAY_CLUSTER && (w != (bw & ~3u) || h != bh))
+        mapAreaSave(bw & ~3u, bh);
       if (bw && bh && (w > bw || h > bh)) {
         unsigned fw = bw, fh = pip::hvDiv(h * bw, w);  // fit by width, else by height
         if (fh > bh)
           fh = bh, fw = pip::hvDiv(w * bh, h);
+        g_chsCover = g_chsDisplay == CHS_DISPLAY_CLUSTER;  // the cluster's box is filled (the middle of the picture), not letterboxed
+        if (g_chsCover)
+          fw = bw, fh = bh;
         g_chsFitW = fw & ~3u, g_chsFitH = fh;
         chsLog("hud video: the map area is smaller than the picture, fitted to width ", (int)g_chsFitW, "");
         chsLog("  height ", (int)g_chsFitH, "");
@@ -414,7 +440,7 @@ __attribute__((constructor)) void cpPip() {
       logLine("hud video: hud_video_fps: a picture number 1-100 in the top left corner");
     hc.eager = switchOn("hud_video_eager");
     if (hc.eager)
-      logLine("hud video: hud_video_eager: the newest picture as soon as clusterhud is free (no 50 ms gate)");
+      logLine("hud video: hud_video_eager: the newest picture as soon as clusterhud is free (no 20 ms gate)");
     hc.bench = switchOn("hud_video_bench");
     if (hc.bench)
       logLine("hud video: hud_video_bench: the last picture again whenever clusterhud is free; pictures every 10 s in this log");
@@ -451,7 +477,7 @@ __attribute__((constructor)) void cpPip() {
       while (g_hud.step()) {
 #ifdef CPPIP_CHS
         if (g_chsFitW) {
-          if (!g_hud.shrink(g_chsFitW, g_chsFitH))
+          if (!g_hud.shrink(g_chsFitW, g_chsFitH, g_chsCover))
             logLine("hud video: could not shrink the picture to the map area");
           g_chsFitW = g_chsFitH = 0;
         }

@@ -126,7 +126,7 @@ static int chsTaken = 0, chsBusy = 0, chsIdle = 0, chsEnd = 0, chsBadSize = 0, c
 static unsigned chsW = 248, chsH = 116;
 static int picture(const unsigned char *bgra, unsigned w, unsigned h, int x, int y) {
   if (w != chsW || h != chsH || x != 0 || y != 0 || bgra[3] != 255) chsBadSize++;
-  if (w == 120 && h == 56) chsSmall++;
+  if ((w == 120 && h == 56) || (w == 200 && h == 40)) chsSmall++;
   unsigned long long n = nowUs();
   if (n < chsFreeAt) { chsBusy++; return 0; }
   chsFreeAt = n + 200000; chsTaken++; return 1; }
@@ -192,9 +192,11 @@ int main(int argc, char **argv) {
   pthread_t ft; pthread_create(&ft, 0, feeder, 0);
   bool ok = V.init(&A, c, io) && V.connectFeed(ntohs(a.sin_port));
   printf("video %d\n", ok); fflush(stdout);
-  bool shrink = argc > 3 && !strcmp(argv[argc - 1], "shrink");
+  bool shrink = argc > 3 && !strcmp(argv[argc - 1], "shrink"), cover = argc > 3 && !strcmp(argv[argc - 1], "cover");
   while (ok && V.step()) {
     if (shrink && chsTaken == 1 && chsW == 248) { chsW = 120, chsH = 56; printf("shrink %d\n", (int)V.shrink(120, 56)); }  // the map area is smaller (pipplayer.cpp)
+    // the cluster's box (cover): a wider box than the picture's aspect, filled from the middle rows
+    if (cover && chsTaken == 1 && chsW == 248) { chsW = 200, chsH = 40; printf("cover %d\n", (int)V.shrink(200, 40, true)); }
   }
   unsigned taken = V.taken, dropped = V.dropped, drawn = V.drawn;
   V.stop();
@@ -404,6 +406,15 @@ class HudVideo(unittest.TestCase):
         chs = [l for l in out.splitlines() if l.startswith('chs ')][0].split()
         self.assertEqual(int(chs[10]), 0, out)   # every picture the size asked at its time
         self.assertGreaterEqual(int(chs[12]), 1, out)  # pictures at the smaller size after
+
+    def test_cover_fills_the_clusters_box(self):
+        # 2026-12-12: "Map in cluster" on the MINI digital: the junction view's 356 x 144 filled (the middle of the picture), not a
+        # letterboxed 240 x 144 at the box's left edge
+        out = self.run_exe('loop', self.aus, 'chs', 'cover')
+        self.assertIn('cover 1', out)
+        chs = [l for l in out.splitlines() if l.startswith('chs ')][0].split()
+        self.assertEqual(int(chs[10]), 0, out)
+        self.assertGreaterEqual(int(chs[12]), 1, out)
 
     def test_loop_one_batch_at_a_time_dropping_between(self):
         out = self.run_exe('loop', self.aus)

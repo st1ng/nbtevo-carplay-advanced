@@ -2073,6 +2073,7 @@ void hudConn() {
     shadowOff(kConnectivityShadow);
 }
 
+void mapAreaFollow();
 void applyAtStart() {
   char b[200];
   if (kHudOnly) {
@@ -2093,6 +2094,7 @@ void applyAtStart() {
     logLine("CarPlayMenu: SAFE MODE (boot.sh: 3 failed boots in a row): no switch applied; Restart to apply leaves safe mode");
     return;
   }
+  mapAreaFollow();
   snprintf(b, sizeof b, "CarPlayMenu: start: fullscreen=%d knob=%d touchpad=%d (%u mm) tap=%d two-finger=%d zoom=%d hud=%d%s%s",
            g_options[OPT_FS].on, g_options[OPT_KNOB].on, g_options[OPT_PAD].on, padMm(), g_options[OPT_TAP].on,
            g_options[OPT_TWO].on, g_options[OPT_ZOOM].on, g_options[OPT_HUD].on, g_media ? " media_gestures" : "",
@@ -2156,7 +2158,7 @@ void setOpt(int i, bool on) {
 // Connectivity reads alt_screen when it starts and libcppinch.so comes with the wrapper (needConn): applies after Restart to apply.
 // Full install only (the HUD-only install has no libcppinch.so). Car 2026-12-09: CarPlay dropped with reason 248 at times with the
 // video on (open): hence beta, off by default.
-const char *const kHudVideoAlt = "248 116 2 1 2 16 1 300 10";
+const char *const kHudVideoAlt = "248 116 2 1 2 16 1 300 25";
 const char *const kHudVideoUrl = "maps:/car/instrumentcluster/map?showETA=no&maneuverLayout=topAligned&showSpeedLimit=no";
 const char *const kHudVideoDef = "248 116 64 0 0 438 0 1 40";
 // "CarPlay guidance in HUD (beta)", native guidance: CarPlay's own turn card (DashBoard's instruction card, itemType 2: maneuver arrow,
@@ -2258,9 +2260,11 @@ const Pick kMostTx[4] = { { 228, 229, "auto", "Automatic" }, { 232, 233, "0", "T
 const Pick kCallWait[5] = { { 620, 621, "ack", "Wait for answer" }, { 624, 625, "10", "10 ms" }, { 628, 629, "20", "20 ms" },
                             { 632, 633, "50", "50 ms" }, { 636, 637, "75", "75 ms" } };
 const int kCallWaitMs[5] = { 0, 10, 20, 50, 75 };
-// Tester options > Frame rate: alt_screen's ninth number, the maxFPS the iPhone is told for the HUD map (10 = what it was until now)
-const Pick kFps[3] = { { 679, 680, "10", "10 fps" }, { 683, 684, "15", "15 fps" }, { 687, 688, "20", "20 fps" } };
-const int kFpsVal[3] = { 10, 15, 20 };
+// Tester options > Frame rate: alt_screen's ninth number, the maxFPS the iPhone is told for the map. 25 by default since
+// 2.0.0-beta.5 (10 until then): the MINI digital cluster took the sample video at about 40 pictures a second in a car (2026-12-12)
+const Pick kFps[6] = { { 679, 680, "10", "10 fps" }, { 683, 684, "15", "15 fps" }, { 687, 688, "20", "20 fps" },
+                       { 720, 721, "25", "25 fps" }, { 724, 725, "30", "30 fps" }, { 728, 729, "40", "40 fps" } };
+const int kFpsVal[6] = { 10, 15, 20, 25, 30, 40 };
 // clusterhud prefs as checkboxes: the file with its value when ticked, none when not (read when the service starts)
 const Pick kPrefBox[4] = { { 218, 219, "near_off_carplay", "Map covers the arrow" },
                            { 241, 242, "most_mix", "All calls on MOST High" },
@@ -2321,7 +2325,7 @@ void mapFile(const char *name, const char *def, char *out, unsigned cap) {
 }
 void mapRead(int *hv, int *as) {
   char p[128];
-  int dh[10] = { 248, 116, 64, 0, 0, 438, 0, 1, 40, 0 }, da[10] = { 248, 116, 2, 1, 2, 16, 1, 300, 10, 0 };
+  int dh[10] = { 248, 116, 64, 0, 0, 438, 0, 1, 40, 0 }, da[10] = { 248, 116, 2, 1, 2, 16, 1, 300, 25, 0 };
   for (int i = 0; i < 10; i++)
     hv[i] = dh[i], as[i] = da[i];
   int t[10];
@@ -2363,12 +2367,25 @@ int nearest(int v, const int *set, int n) {
   return best;
 }
 // the menu's view of the files: size, colours (-1 none of the three), dpi, detail
+// The drawn box of a map size; "Map in cluster" (2) takes the cluster's own box when the player has seen it (carplaymenu/map_area,
+// written by pipplayer.cpp from clusterhud's answer: the MINI digital's 356 x 144 junction view), else the G30 picture-in-picture's
+// 800 x 480. The iPhone is told the same box (times Map detail): the picture is drawn at the cluster's own size and aspect.
+void mapBox(int size, int &w, int &h, int &ah) {
+  w = kMapW[size], h = kMapH[size], ah = kAltH[size];
+  if (size != 2)
+    return;
+  char p[128];
+  int v[2];
+  snprintf(p, sizeof p, "%s/map_area", kCfgDir);
+  if (numsRead(p, v, 2) == 2 && v[0] >= 64 && v[0] <= 800 && v[1] >= 32 && v[1] <= 480)
+    w = v[0] & ~3, h = v[1], ah = v[1];
+}
 void mapLevels(int &size, int &col, int &dpi, int &det) {
   int hv[10], as[10];
   mapRead(hv, as);
   size = hv[9] == 1 ? 2 : hv[3] < 0 ? 1 : 0;
   col = hv[2] == 64 ? 0 : hv[2] == 128 ? 1 : hv[2] == 0 ? 2 : -1;
-  det = nearest(divPos(as[0] * 100, kMapW[size] ? kMapW[size] : 248), kDets, 5);
+  det = nearest(divPos(as[0] * 100, hv[0] > 0 ? hv[0] : kMapW[size] ? kMapW[size] : 248), kDets, 5);
   dpi = nearest(divPos(as[7] * 100, kDets[det]), kDpis, 3);
 }
 void prefWrite(const char *key, const char *value) {
@@ -2384,10 +2401,12 @@ void mapApply(int size, int col, int dpi, int det) {
   char hp[128], ap[128];
   int hv[10], as[10];
   mapRead(hv, as);
-  hv[0] = kMapW[size], hv[1] = kMapH[size], hv[3] = kMapX[size], hv[9] = size == 2;
+  int bw, bh, ah;
+  mapBox(size, bw, bh, ah);
+  hv[0] = bw, hv[1] = bh, hv[3] = kMapX[size], hv[9] = size == 2;
   if (col >= 0)
     hv[2] = kCols[col];
-  as[0] = (kMapW[size] * kDets[det] / 100 + 1) & ~1, as[1] = (kAltH[size] * kDets[det] / 100 + 1) & ~1;
+  as[0] = (bw * kDets[det] / 100 + 1) & ~1, as[1] = (ah * kDets[det] / 100 + 1) & ~1;
   as[7] = kDpis[dpi] * kDets[det] / 100;
   mapFile("hud_video", kHudVideoDef, hp, sizeof hp);
   mapFile("alt_screen", kHudVideoAlt, ap, sizeof ap);
@@ -2399,6 +2418,25 @@ void mapApply(int size, int col, int dpi, int det) {
 void pickTick(const Pick *g, int n, int k) {
   for (int j = 0; j < n; j++)
     g_app->updateModel(g[j].model, j == k);
+}
+// At the HMI's start: "Map in cluster" still told the iPhone a box other than the cluster's own (map_area, seen by the player in an
+// earlier session): hud_video and alt_screen rewritten for it, Map detail / scale / colours kept. Connectivity reads alt_screen at
+// its start: from the next restart on.
+void mapAreaFollow() {
+  int hv[10], as[10], bw, bh, ah;
+  mapRead(hv, as);
+  if (hv[9] != 1)
+    return;
+  mapBox(2, bw, bh, ah);
+  if (hv[0] == bw && hv[1] == bh)
+    return;
+  int size, col, dpi, det;
+  mapLevels(size, col, dpi, det);
+  mapApply(2, col, dpi, det);
+  char b[160];
+  snprintf(b, sizeof b, "CarPlayMenu: Map in cluster: the cluster's box %dx%d (map_area) instead of %dx%d, from the next restart", bw, bh, hv[0],
+           hv[1]);
+  logLine(b);
 }
 // "Use map or turn card" (2026-12-11): the opt-in for CarPlay's second screen (alt_screen). On = hud_video there (what the three rows
 // used to switch on one by one); the rows "Show: Map in HUD / Map in cluster / Turn card in HUD" are radio buttons now that pick
@@ -2520,7 +2558,10 @@ int mostTxLevel() {
 int fpsLevel() {
   int hv[10], as[10];
   mapRead(hv, as);
-  return as[8] == 15 ? 1 : as[8] == 20 ? 2 : 0;
+  for (int k = 0; k < 6; k++)
+    if (as[8] == kFpsVal[k])
+      return k;
+  return as[8] < 13 ? 0 : as[8] < 18 ? 1 : as[8] < 23 ? 2 : as[8] < 28 ? 3 : as[8] < 35 ? 4 : 5;
 }
 int callWaitLevel() {
   char p[160];
@@ -2577,7 +2618,7 @@ bool pickSet(int G, int k) {
     as[8] = kFpsVal[k];
     mapFile("alt_screen", kHudVideoAlt, ap, sizeof ap);
     numsWrite(ap, as, 9 + (as[9] != 0));
-    pickTick(kFps, 3, k);
+    pickTick(kFps, 6, k);
     group = "Frame rate", label = kFps[k].label;
   } else if (G == 7) {
     prefWrite("call_wait", k ? kCallWait[k].word : 0);
@@ -3052,7 +3093,7 @@ bool appOnInit(bmw::PluginApp *self) {
     pickRegister(self, kGuide, 3, guide);
     pickRegister(self, kCallWait, 5, wait);
     static const PStub fps[3] = { onPick<8, 0>, onPick<8, 1>, onPick<8, 2> };
-    pickRegister(self, kFps, 3, fps);
+    pickRegister(self, kFps, 6, fps);
   }
   bool ok = self->onInit();  // non-virtual call = the base implementation
   for (int i = 0; i < OPT_N; i++)
@@ -3071,7 +3112,7 @@ bool appOnInit(bmw::PluginApp *self) {
     arrowGate(g_options[OPT_HUD].on);
     pickTick(kMostTx, 4, mostTxLevel());
     pickTick(kCallWait, 5, callWaitLevel());
-    pickTick(kFps, 3, fpsLevel());
+    pickTick(kFps, 6, fpsLevel());
     for (int k = 0; k < 4; k++)
       self->updateModel(kPrefBox[k].model, prefBoxOn(k));
   }

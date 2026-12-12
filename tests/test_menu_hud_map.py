@@ -23,7 +23,7 @@ static std::string g_dir, g_prefs;
 u32 strLen(const char *s) { return (u32)strlen(s); }
 bool flagGet(const char *p) { int fd = open(p, 0); if (fd < 0) return false; close(fd); return true; }
 void fileWrite(const char *path, const char *text) { int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0666); if (fd < 0) return; long w = write(fd, text, strLen(text)); (void)w; close(fd); }
-const char *const kHudVideoAlt = "248 116 2 1 2 16 1 300 10";
+const char *const kHudVideoAlt = "248 116 2 1 2 16 1 300 25";
 const char *const kHudVideoDef = "248 116 64 0 0 438 0 1 40";
 BLOCK
 static void cat(const char *name) { std::string p = g_dir + "/" + name; FILE *f = fopen(p.c_str(), "r"); char b[128] = {0}; if (f) { if (!fgets(b, sizeof b, f)) b[0] = 0; fclose(f); printf("%s=%s\n", name, b); } else printf("%s=-\n", name); }
@@ -73,7 +73,7 @@ class MenuHudMap(unittest.TestCase):
             r = self.run_in(d, 1, 2, 2, 4)  # full HUD, all colours, 300 dpi, 2x
             self.assertEqual(r['hud_video'], '-')  # the map stays off: the settings go to the put-away copies
             self.assertEqual(r['hud_video.off'], '408 119 0 -158 0 438 0 1 40')
-            self.assertEqual(r['alt_screen.off'], '816 240 2 1 2 16 1 600 10')  # the iPhone: twice the size, twice the dpi
+            self.assertEqual(r['alt_screen.off'], '816 240 2 1 2 16 1 600 25')  # the iPhone: twice the size, twice the dpi
             self.assertEqual(r['levels'], '1 2 2 4')
             self.assertEqual((self.prefs / 'bmp_colours').read_text(), '1')  # no cut in clusterhud either
 
@@ -89,20 +89,34 @@ class MenuHudMap(unittest.TestCase):
     def test_quarter_steps(self):
         with tempfile.TemporaryDirectory() as d:
             r = self.run_in(d, 0, 0, 2, 1)  # normal, 64 colours, 300 dpi, 1.25x
-            self.assertEqual(r['alt_screen.off'], '310 146 2 1 2 16 1 375 10')
+            self.assertEqual(r['alt_screen.off'], '310 146 2 1 2 16 1 375 25')
             self.assertEqual(r['levels'], '0 0 2 1')
             r = self.run_in(d, 0, 0, 2, 3)  # 1.75x
-            self.assertEqual(r['alt_screen.off'], '434 204 2 1 2 16 1 525 10')
+            self.assertEqual(r['alt_screen.off'], '434 204 2 1 2 16 1 525 25')
             self.assertEqual(r['levels'], '0 0 2 3')
 
     def test_cluster_map(self):
         with tempfile.TemporaryDirectory() as d:
             r = self.run_in(d, 2, 0, 2, 0)  # the cluster's picture-in-picture (G30 / Supra), 64 colours, 300 dpi, 1x
             self.assertEqual(r['hud_video.off'], '800 480 64 0 0 438 0 1 40 1')  # display 1
-            self.assertEqual(r['alt_screen.off'], '800 480 2 1 2 16 1 300 10')
+            self.assertEqual(r['alt_screen.off'], '800 480 2 1 2 16 1 300 25')
             self.assertEqual(r['levels'].split()[0], '2')
             r = self.run_in(d, 0, 0, 2, 0)  # back to the HUD: display 0 again
             self.assertEqual(r['hud_video.off'], '248 116 64 0 0 438 0 1 40')
+
+    def test_cluster_map_takes_the_clusters_box(self):
+        # map_area (the player saw the MINI digital's 356 x 144 junction view): the iPhone is told that box, not 800 x 480
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, 'map_area').write_text('356 144\n')
+            r = self.run_in(d, 2, 0, 2, 2)  # the cluster, 64 colours, 300 dpi, 1.5x
+            self.assertEqual(r['hud_video.off'], '356 144 64 0 0 438 0 1 40 1')
+            self.assertEqual(r['alt_screen.off'], '534 216 2 1 2 16 1 450 25')
+            self.assertEqual(r['levels'], '2 0 2 2')
+            r = self.run_in(d, 0, 0, 2, 2)  # the HUD ignores it
+            self.assertEqual(r['hud_video.off'], '248 116 64 0 0 438 0 1 40')
+            Path(d, 'map_area').write_text('9999 1\n')  # nonsense: the 800 x 480 default
+            r = self.run_in(d, 2, 0, 2, 0)
+            self.assertEqual(r['hud_video.off'], '800 480 64 0 0 438 0 1 40 1')
 
     def test_map_page(self):
         def app(f):
