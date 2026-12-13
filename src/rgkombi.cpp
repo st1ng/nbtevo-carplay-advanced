@@ -225,7 +225,9 @@ struct Slog {
     }
     fcntl(p[0], kombi::kFSetfl, fcntl(p[0], kombi::kFGetfl, 0) | kombi::kNonblock);
     int map[3] = { -1, p[1], -1 };  // the child's stdin and stderr closed, stdout the pipe
-    static u8 inherit[512];         // struct inheritance, all zero: defaults
+    // struct inheritance, all zero: defaults. 64-bit words, not u8: libc's spawn() reads it as a struct (sched_param holds 64-bit
+    // fields), and a u8 array may be linked at an odd address, a SIGBUS in spawn() that takes mm-ipod down (issue #38).
+    static unsigned long long inherit[512 / sizeof(unsigned long long)];
     static char a0[] = "sloginfo", a1[] = "-w";
     static char *const argv[] = { a0, a1, 0 };
     static char *const envp[] = { (char *)"PATH=/bin:/usr/bin:/proc/boot", 0 };
