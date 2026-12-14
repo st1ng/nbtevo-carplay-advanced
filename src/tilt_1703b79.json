@@ -1,0 +1,102 @@
+{
+ "hmi": "ID5_1703-490-1650HA Build 79",
+ "name": "carplay_tilt",
+ "what": "Knob tilts on HMI ID5_1703-490-1650HA Build 79 (BMW F22 230i xDrive, head unit NBTevo_K17052I, issue #40): the same 19 places and new code as 1703 Build 139 (\"pressed\" in r8), at its own addresses. Taken from the installer's HMI scan of the car's own HmiMain3D (sha256 a9bc4109..., scan 745426de...), with which the full install ran in the car (knob tilts, touchpad, full screen).",
+ "words": [
+  {
+   "addr": "0x8e3938",
+   "orig": "e355000e",
+   "new": "e245c009"
+  },
+  {
+   "addr": "0x8e393c",
+   "orig": "1355000d",
+   "new": "e35c0005"
+  },
+  {
+   "addr": "0x8e3940",
+   "orig": "1a0000aa",
+   "new": "8a0000aa"
+  },
+  {
+   "addr": "0x8e3ae4",
+   "orig": "e59f0144",
+   "new": "e3a0c000"
+  },
+  {
+   "addr": "0x8e3ae8",
+   "orig": "e1a01005",
+   "new": "e58dc000"
+  },
+  {
+   "addr": "0x8e3aec",
+   "orig": "e1a02009",
+   "new": "e58dc004"
+  },
+  {
+   "addr": "0x8e3af0",
+   "orig": "e1a0300a",
+   "new": "e58dc008"
+  },
+  {
+   "addr": "0x8e3af4",
+   "orig": "e58d8000",
+   "new": "e58dc00c"
+  },
+  {
+   "addr": "0x8e3af8",
+   "orig": "ebe4b254",
+   "new": "e245c009"
+  },
+  {
+   "addr": "0x8e3afc",
+   "orig": "e51b002c",
+   "new": "e35c0003"
+  },
+  {
+   "addr": "0x8e3b00",
+   "orig": "e5d03014",
+   "new": "978d810c"
+  },
+  {
+   "addr": "0x8e3b04",
+   "orig": "e3130004",
+   "new": "e355003a"
+  },
+  {
+   "addr": "0x8e3b08",
+   "orig": "0a000005",
+   "new": "01a05008"
+  },
+  {
+   "addr": "0x8e3b0c",
+   "orig": "e1a03009",
+   "new": "13a05000"
+  },
+  {
+   "addr": "0x8e3b10",
+   "orig": "e59f1118",
+   "new": "e58d5010"
+  },
+  {
+   "addr": "0x8e3b14",
+   "orig": "e1a02005",
+   "new": "ea00001a"
+  },
+  {
+   "addr": "0x8e3b38",
+   "orig": "03833001",
+   "new": "e320f000"
+  },
+  {
+   "addr": "0x8e3b60",
+   "orig": "e355003a",
+   "new": "eaffffdf"
+  },
+  {
+   "addr": "0x8e3c08",
+   "orig": "e51b302c",
+   "new": "eaffffc5"
+  }
+ ]
+}

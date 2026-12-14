@@ -6,6 +6,7 @@
 #
 # Run it from a computer (macOS or Linux, POSIX sh + OpenSSH), in the folder with plugin/:
 #     sh carplay-advanced.sh install [--host root@169.254.199.99] [--dry-run] [--restart-hmi]
+# On Windows: carplay-advanced.exe install [...] (tools/winexe: runs this same script with its own shell, tools and SSH client).
 # It checks plugin/, opens one SSH connection (one password prompt), uploads itself and plugin/ to /fs/sda1/opt/carplay-advanced-upload
 # on hu-omap (every file read back and compared), runs itself there, removes the upload and copies the run's backup to BACKUP/.
 # On the head unit itself (QNX /bin/sh, root): sh carplay-advanced.sh install --payload <folder with the plugin files>;
@@ -26,7 +27,10 @@ LC_ALL=C
 export LC_ALL
 umask 022
 
-VERSION=1.6.0-beta.1
+VERSION=2.0.0-beta.12
+# how the user runs this installer on the computer (for the hints it prints): carplay-advanced.exe on Windows sets CPA_EXE
+RUN_AS='sh carplay-advanced.sh'
+[ -z "${CPA_EXE:-}" ] || RUN_AS=carplay-advanced.exe
 REMOTE_NODE=/net/hu-omap
 STAGE=/fs/sda1/opt/carplay-advanced-upload            # upload folder on hu-omap (runs from a computer), removed afterwards
 SSH_HOST=root@169.254.199.99                          # the head unit over ENET (sshd on hu-jacinto)
@@ -83,17 +87,13 @@ PROBE_HOST=/bin/cat                                   # runs libcpprobe.so as LD
 KIND=id5
 MODE=
 MODE_REQ=
-RGHOOKS='librghook.so librghook-kombi.so librghook-most.so librghook-both.so librghook-chs.so'   # one goes in as librghook.so (see "the cluster")
-FILES_FULL="CarPlayMenu.manifest CarPlayMenu.xml CarPlayMenu_ALL_Texts.zip CarPlayMenu_ALL_Images.zip libCarPlayMenu.so $RGHOOKS libcppinch.so libcppip.so libcpreboot.so libcpprobe.so boot.sh restart.sh libclusterhud-svc.so clusterhud.version"
-LIBS_FULL="libCarPlayMenu.so $RGHOOKS libcppinch.so libcppip.so libcpreboot.so libcpprobe.so libclusterhud-svc.so"
-# HUD-only: the route guidance, and the HUD-only menu (libCarPlayMenu-hud.so / CarPlayMenu-hud.xml, installed as libCarPlayMenu.so /
-# CarPlayMenu.xml; the HMI shows it where the car is coded for apps). The mm-ipod wrapper is built on the unit.
-FILES_HUD="$RGHOOKS libcpprobe.so libcpreboot.so boot.sh restart.sh CarPlayMenu.manifest CarPlayMenu-hud.xml CarPlayMenu_ALL_Texts.zip CarPlayMenu_ALL_Images.zip libCarPlayMenu-hud.so libclusterhud-svc.so clusterhud.version"
-LIBS_HUD="$RGHOOKS libcpprobe.so libcpreboot.so libCarPlayMenu-hud.so libclusterhud-svc.so"     # libcpreboot.so: "restart" where there is no OnOffDSICommander
-FILES=$FILES_FULL
-LIBS=$LIBS_FULL
-apply_mode() {    # set FILES/LIBS from $MODE (default full)
-    if [ "$MODE" = hud ]; then FILES=$FILES_HUD; LIBS=$LIBS_HUD; else FILES=$FILES_FULL; LIBS=$LIBS_FULL; fi
+RGHOOKS='librghook.so librghook-kombi.so librghook-chs.so'   # one goes in as librghook.so (see "the cluster")
+# One file set for both modes (1.6.0): the turn-by-turn install (--hud) stages the same plugin and adds the marker hud_only, with
+# which the plugin patches nothing and hides the rows it cannot use (until 1.6.0 a second menu, libCarPlayMenu-hud.so / CarPlayMenu-hud.xml)
+FILES="CarPlayMenu.manifest CarPlayMenu.xml CarPlayMenu_ALL_Texts.zip CarPlayMenu_ALL_Images.zip libCarPlayMenu.so $RGHOOKS libcppinch.so libcppip.so libcpreboot.so libcpprobe.so boot.sh restart.sh wifi_ssh.sh libclusterhud-svc.so clusterhud.version"
+LIBS="libCarPlayMenu.so $RGHOOKS libcppinch.so libcppip.so libcpreboot.so libcpprobe.so libclusterhud-svc.so"
+apply_mode() {    # nothing to choose any more: kept for the callers
+    :
 }
 default_mode() {  # the recommended mode for the detected generation
     if [ "$KIND" = id6 ]; then echo hud; else echo full; fi
@@ -148,6 +148,9 @@ ID5_1807-490-1809H_Build_29      scan                634094fde1454b131cf1bfabc8c
 ID5_1803-510-1749I_Build_66      HmiMain3D           084d0d3236d69bcfbacb2cb73827e2e88c7559e1eca5c1c03ab952805f2b0748
 ID5_1803-510-1749I_Build_66      libconn_carplay.so  062a20f49fc4f4bab1a7e3b9a5910d12ba8e6b70895a434291c20d83ee0a5f85
 ID5_1803-510-1749I_Build_66      scan                2d92128726493e04bfa883ccf0c32ea732853d6126ef2ac2f2b9a1e581d61a09
+ID5_1703-490-1650HA_Build_79     HmiMain3D           a9bc4109d0dee3b3b3217fefa605e6e1f62f96068fd5288760f26dbf733e32c7
+ID5_1703-490-1650HA_Build_79     libconn_carplay.so  a8a625c4b060ff09d554e5b35cbce0b7df7646dbb4e06ff7aedf9213df9e73f4
+ID5_1703-490-1650HA_Build_79     scan                745426de0ffcd20a01b7e566e3fbd0d1d85872fe3faadcd64b1ffde844476528
 EOF
 }
 # supported_as <sha256 of HmiMain3D> <sha256 of libconn_carplay.so>: prints the matching software, nothing if none
@@ -184,6 +187,7 @@ mmipod_table() {
     cat <<'EOF'
 d3f7c8973feff37d512ba92baf42d40ce8a2626fe38fdf17e7da10db320bb36f  ID5_1703-490-1650ZD_Build_139 ID5_1803-510-1749MA_Build_71 ID5_1903-490-1837J_Build_41
 5dd2351bb0d8102c0b591fe0b91403e2593a8e9786ab4bfd2b7448b0e1417b25  ID5_1607-490-1610T_Build_153
+3038ee8ba1a5f3bd0fd66639a3c2b475ecb5dbdaae10b1418357590c23a3b374  ID5_1703-490-1650HA_Build_79
 EOF
 }
 mmipod_known() {    # mmipod_known <sha256>: the builds that have this mm-ipod, or nothing
@@ -390,6 +394,8 @@ ASSUME_YES=0
 RESTART=0
 KEEP_CONFIG=0
 CLUSTER_FORCE=
+PUBKEY=
+WIFI_REMOVE=0
 LOG=
 BACKUP=
 LOCKED=0
@@ -439,6 +445,10 @@ restart_unit() {
     if [ -n "$ONOFF" ]; then how="${ONOFF_ON:+on -f $ONOFF_ON }$ONOFF appreset"
     elif [ -n "$REBOOT_LIB" ]; then how="$REBOOT_LIB"
     else say 'Neither OnOffDSICommander nor libcpreboot.so is available. Reboot manually.'; exit 3; fi
+    # a restart asked for is not a failed boot: without this, restarts less than a minute apart counted for boot.sh's bootloop guard
+    # and put the plugin in safe mode (car session 2026-12-11)
+    rm -f /var/opt/hmi/data/rw/carplaymenu/boot_pending 2>/dev/null || :
+    [ -d /var/opt/hmi/data/rw/carplaymenu ] && echo 1 > /var/opt/hmi/data/rw/carplaymenu/restart_asked 2>/dev/null || :   # boot.sh: count back to 0
     say "Restarting the head unit ($how). The SSH connection may close."
     # A reset may end this shell before its EXIT trap: release the lock and flush first.
     if [ "$LOCKED" -eq 1 ] && ! release_lock; then
@@ -471,9 +481,18 @@ restart_unit() {
 }
 
 usage() {
+    echo "CarPlay Advanced Settings installer $VERSION (NBT Evo iDrive 5 / iDrive 6)"
+    echo "Usage: $RUN_AS install|uninstall|status|restart|check|hud-probe|safe-off|wifi-key [options]"
     cat <<'EOF'
-CarPlay Advanced Settings installer 1.6.0-beta.1 (NBT Evo iDrive 5 / iDrive 6)
-Usage: sh carplay-advanced.sh install|uninstall|status|restart|check|hud-probe [options]
+  wifi-key --pubkey <file> | --remove
+                        SSH over the head unit's own Wi-Fi, for the iPhone installer app: --pubkey adds the app's public key
+                        (one ssh-rsa line, the app's "Export key") and starts the plugin's second sshd on 172.16.224.1:61022,
+                        KEY LOGIN ONLY (the stock SSH on port 22 stays cable-only: the unit's packet filter blocks it on the
+                        Wi-Fi). It starts again at every boot while a key is there. --remove deletes every key and stops it.
+                        Needs the plugin installed (1.6.0 or later); the keys survive updates and uninstall --keep-config.
+  safe-off              Leave the plugin's safe mode (set by its bootloop guard after 3 boots in a row that did not run a minute):
+                        deletes safe_mode and the failed-boot count, and puts back a manifest the guard disabled. Applies at the
+                        next restart (add --restart-hmi). Same as the menu's "Restart to apply" when the menu is not reachable.
   hud-probe             Ask the cluster / HUD what it has (about 40 s, nothing installed or changed): the plugin's HUD state,
                         the HUDTerminal instances, the surfaces and their sizes, the navigation's instance names. Then, on a
                         terminal, a visual check: five test pictures (6WA, MINI, 6WB layouts; cluster terminal 82/00 and HUD
@@ -492,15 +511,15 @@ Usage: sh carplay-advanced.sh install|uninstall|status|restart|check|hud-probe [
   --yes, -y             Do not ask before installing or restarting (asked only on a terminal)
   --restart-hmi         Reboot the head unit after a successful change (OnOffDSICommander appreset, or the plugin's libcpreboot.so)
   --keep-config         Uninstall, but leave the switches in /var/opt/hmi/data/rw/carplaymenu
-  --cluster most|kombi|both|chs
+  --cluster kombi|chs
                         Where CarPlay directions go. Default: chs = through the clusterhud service: CarPlay draws its own
                         pictures (as 1.5.x) and the service delivers them to every display the car has; units that draw
                         guidance themselves get the data (full and --hud installs; tried on a computer and in emulation, never
                         on a car).
-                        The way back to the app's own senders: most = the MOST HUDTerminal (F-series), kombi = the Ethernet
-                        KOMBI (G-series, J29), both = the two (a car with a KOMBI and a MOST HUDTerminal).
+                        kombi = the app's own sender to the Ethernet KOMBI (G-series, J29) over SOME/IP.
+                        most and both are gone since 2.0.0-beta.7: on MOST only the clusterhud service sends.
                         Every install puts the clusterhud service on the head unit (/var/opt/hmi/data/rw/clusterhud), whatever
-                        is chosen here; with most, kombi or both it receives nothing from this app.
+                        is chosen here; with kombi it receives nothing from this app.
   --help                Show this help
 
 check (from a computer, read only: nothing is uploaded, written or restarted on the head unit) reports what decides full-screen
@@ -512,8 +531,8 @@ The computer detects the generation from HmiMain3D: iDrive 6 has the native CarP
 iDrive 6 does fullscreen, knob tilts and the touchpad itself (HMI variant 0x9c71, coded on the car), so the HUD is all the
 plugin adds there; on iDrive 5 the plugin provides everything. The default follows the generation; --full / --hud override it.
 install also updates an existing installation and keeps its switches. An install without --cluster
-chooses chs, also over an earlier install that recorded most, kombi or both (the installer does not know whether that was
-forced): add --cluster to keep it. uninstall takes this app out of the clusterhud service; the service and its settings
+chooses chs, also over an earlier install that recorded most, kombi or both (the installer does not know whether kombi was
+forced): add --cluster kombi to keep that. uninstall takes this app out of the clusterhud service; the service and its settings
 stay while another app uses it.
 Every file that is replaced or changed is backed up first, in /var/opt/carplay-advanced-backups.
 Default: no automatic restart; restart the head unit afterwards.
@@ -522,11 +541,25 @@ hu-jacinto to hu-omap via on -f.
 EOF
 }
 
+# wifi_key_ok <file>: one ssh-rsa public key line, nothing that could add sshd options (no quotes, no commas before the key)
+wifi_key_ok() {
+    [ -f "$1" ] || return 1
+    n=0; ok=0
+    while IFS= read -r l || [ -n "$l" ]; do
+        [ -n "$l" ] || continue
+        n=$((n + 1))
+        case "$l" in 'ssh-rsa AAAA'*) ;; *) return 1 ;; esac
+        case "$l" in *'"'*|*"'"*|*'\'*) return 1 ;; esac
+        ok=1
+    done < "$1"
+    [ "$n" -eq 1 ] && [ "$ok" -eq 1 ]
+}
+
 # Parse inside a function so the original argument vector survives for on -f.
 parse_args() {
  while [ "$#" -gt 0 ]; do
     case "$1" in
-        install|uninstall|status|restart|check|hud-probe)
+        install|uninstall|status|restart|check|hud-probe|safe-off|wifi-key)
             [ -z "$ACTION" ] || die 'Specify exactly one action.'
             ACTION=$1 ;;
         --host)
@@ -555,9 +588,17 @@ parse_args() {
         --yes|-y) ASSUME_YES=1 ;;
         --restart-hmi) RESTART=1 ;;
         --keep-config) KEEP_CONFIG=1 ;;
+        --pubkey)
+            [ "$#" -ge 2 ] || die '--pubkey needs a file with one ssh-rsa public key.'
+            PUBKEY=$2; shift ;;
+        --remove) WIFI_REMOVE=1 ;;
         --cluster)
-            [ "$#" -ge 2 ] || die '--cluster needs most, kombi, both or chs.'
-            case "$2" in most|kombi|both|chs) CLUSTER_FORCE=$2 ;; *) die "--cluster needs most, kombi, both or chs, not '$2'." ;; esac
+            [ "$#" -ge 2 ] || die '--cluster needs kombi or chs.'
+            case "$2" in
+                kombi|chs) CLUSTER_FORCE=$2 ;;
+                most|both) die "--cluster $2 is gone since 2.0.0-beta.7: CarPlay sends to the MOST cluster and HUD only through the clusterhud service (--cluster chs, the default)." ;;
+                *) die "--cluster needs kombi or chs, not '$2'." ;;
+            esac
             shift ;;
         --help|-h) usage; exit 0 ;;
         *) die "Unknown argument: $1" ;;
@@ -571,7 +612,14 @@ parse_args "$@"
 [ -n "$ACTION" ] || { usage; exit 1; }
 [ "$ACTION" != check ] || [ "$(uname -s)" != QNX ] || die 'check runs from a computer: it reads the HMI over SSH and hashes and scans it there.'
 [ "$KEEP_CONFIG" -eq 0 ] || [ "$ACTION" = uninstall ] || die '--keep-config requires uninstall.'
-[ "$RESTART" -eq 0 ] || [ "$ACTION" = install ] || [ "$ACTION" = uninstall ] || die '--restart-hmi goes with install or uninstall.'
+{ [ -z "$PUBKEY" ] && [ "$WIFI_REMOVE" -eq 0 ]; } || [ "$ACTION" = wifi-key ] || die '--pubkey and --remove go with wifi-key.'
+if [ "$ACTION" = wifi-key ]; then
+    { [ -n "$PUBKEY" ] && [ "$WIFI_REMOVE" -eq 0 ]; } || { [ -z "$PUBKEY" ] && [ "$WIFI_REMOVE" -eq 1 ]; } ||
+        die 'wifi-key needs either --pubkey <file> or --remove.'
+    [ -z "$PUBKEY" ] || wifi_key_ok "$PUBKEY" || die "$PUBKEY must hold one line: ssh-rsa <key> [comment] (the unit's OpenSSH 5.2 takes RSA keys only)."
+fi
+[ "$RESTART" -eq 0 ] || [ "$ACTION" = install ] || [ "$ACTION" = uninstall ] || [ "$ACTION" = safe-off ] ||
+    die '--restart-hmi goes with install, uninstall or safe-off.'
 # On the head unit the computer passes --mode (and --kind); a manual run falls back to the generation's default. From a computer the
 # mode is resolved after the generation is detected, so this initial value is replaced there.
 [ -n "$MODE" ] || MODE=$(default_mode)
@@ -592,6 +640,7 @@ if [ "$(uname -s)" != QNX ]; then
     [ -z "$PAYLOAD" ] || die '--payload is for runs on the head unit; from a computer the plugin files come from plugin/.'
     [ -z "$SOFTWARE" ] || die '--hmi is for runs on the head unit; from a computer the software is found by hash.'
     HERE=$(cd "$(dirname "$0")" && pwd)
+    CR=$(printf '\r')                  # a Windows console ends typed answers with CR LF: dropped after each read from /dev/tty
     # -------- how the computer prints: a heading per step, a mark per result, the head unit's lines indented; colours only on a
     # terminal (NO_COLOR turns them off). The head unit's own log (operation.log in the backup) keeps every line as it was.
     if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
@@ -649,7 +698,7 @@ if [ "$(uname -s)" != QNX ]; then
         grep '<name>CarPlayMenu</name>' "$SRC/CarPlayMenu.manifest" >/dev/null 2>&1 || die 'CarPlayMenu.manifest does not name the CarPlayMenu plugin.'
         grep 'pluginApp' "$SRC/CarPlayMenu.xml" >/dev/null 2>&1 || die 'CarPlayMenu.xml is not an RHMI plugin description.'
         if command -v ksh >/dev/null 2>&1; then
-            for item in boot.sh restart.sh; do ksh -n "$SRC/$item" >/dev/null 2>&1 || die "$item does not parse with ksh -n."; done
+            for item in boot.sh restart.sh wifi_ssh.sh; do ksh -n "$SRC/$item" >/dev/null 2>&1 || die "$item does not parse with ksh -n."; done
         else
             note 'No ksh on this computer; boot.sh and restart.sh are checked with ksh -n on the head unit only.'
         fi
@@ -718,41 +767,70 @@ ASKPASS
         omap "/bin/ksh -c 'cat > $2'" < "$1" || die "Upload of ${1##*/} failed."
         omap "/bin/cat $2" < /dev/null | cmp -s - "$1" || die "The uploaded ${1##*/} differs from $1."
     }
-    fetch_file() {    # fetch_file <file on hu-omap> <local file>: compared by size with the original
+    # Copies are kept on this computer (~/.cache/carplay-advanced/files), keyed by the path and its ls -ln line (size, date to the
+    # minute): an unchanged file is not read over SSH again. Only a file whose time is not the unit's current minute is kept, so a
+    # rewrite of the same size later in that minute cannot pass for the kept copy. CPA_NO_CACHE=1 reads everything.
+    unit_minute() { omap "/bin/date '+%b %e %H:%M'" < /dev/null 2>/dev/null | tr -s ' ' || :; }
+    fetch_file() {    # fetch_file <file on hu-omap> <local file> [<its ls -ln line>]: compared by size with the original
+        ff_ls=${3:-}
+        [ -n "$ff_ls" ] || ff_ls=$(omap "/bin/ls -ln $1" < /dev/null 2>/dev/null) || ff_ls=
+        ff_size=$(echo "$ff_ls" | awk '{print $5}')
+        ff_c=
+        if [ -z "${CPA_NO_CACHE:-}" ] && [ -n "$ff_size" ]; then
+            # shellcheck disable=SC2086
+            ff_key=$(printf '%s\n%s\n' "$1" "$ff_ls" | tr -s ' ' | $SHA256) && ff_c=${XDG_CACHE_HOME:-$HOME/.cache}/carplay-advanced/files/${ff_key%% *}
+            if [ -f "$ff_c" ] && [ "$(wc -c < "$ff_c" | tr -d ' ')" = "$ff_size" ] && cp "$ff_c" "$2"; then
+                n_cached=$((${n_cached:-0} + 1)); return 0
+            fi
+        fi
         omap "/bin/cat $1" < /dev/null > "$2" || return 1
-        remote_size=$(omap "/bin/ksh -c 'wc -c < $1'" < /dev/null | tr -d ' \r') || return 1
-        [ "$(wc -c < "$2" | tr -d ' ')" = "$remote_size" ] || { say "Size of the copy of $1 differs."; return 1; }
+        [ -n "$ff_size" ] || ff_size=$(omap "/bin/ksh -c 'wc -c < $1'" < /dev/null | tr -d ' \r') || return 1
+        [ "$(wc -c < "$2" | tr -d ' ')" = "$ff_size" ] || { say "Size of the copy of $1 differs."; return 1; }
+        ff_t=$(echo "$ff_ls" | awk '{print $6, $7, $8}' | tr -s ' ')
+        if [ -n "$ff_c" ] && [ -n "${UNIT_MINUTE:-}" ] && [ "$ff_t" != "$UNIT_MINUTE" ] && mkdir -p "${ff_c%/*}" 2>/dev/null; then
+            cp "$2" "$ff_c.part" 2>/dev/null && mv "$ff_c.part" "$ff_c" 2>/dev/null || :
+        fi
     }
     fetch_tree() {    # fetch_tree <folder on hu-omap> <local folder>: every file, compared by size with the original
-        walk='walk() { for f in "$1"/*; do if [ -d "$f" ] && [ ! -L "$f" ]; then echo "D $f"; walk "$f"; elif [ -f "$f" ]; then echo "F $f"; fi; done; }; walk '
+        # one listing with every file's ls -ln line (the cache key, and the size the copy is compared with)
+        walk='walk() { for f in "$1"/*; do if [ -d "$f" ] && [ ! -L "$f" ]; then echo "D $f"; walk "$f"; elif [ -f "$f" ]; then echo "F $f"; ls -ln "$f"; fi; done; }; walk '
         listing=$(omap "/bin/ksh -c '$walk$1'" < /dev/null) || return 1
         mkdir -p "$2" || return 1
-        while read -r kind path; do
-            [ -n "$path" ] || continue
-            local_path=$2/${path#"$1"/}
-            if [ "$kind" = D ]; then mkdir -p "$local_path" || return 1; continue; fi
-            fetch_file "$path" "$local_path" || return 1
+        ft_path=
+        while read -r ft_kind ft_entry; do
+            if [ -n "$ft_path" ]; then    # the ls -ln line of the file just listed (none if ls failed: fetched without it)
+                case "$ft_kind" in
+                    D|F) fetch_file "$ft_path" "$ft_local" || return 1; ft_path= ;;
+                    *) fetch_file "$ft_path" "$ft_local" "$ft_kind $ft_entry" || return 1; ft_path=; continue ;;
+                esac
+            fi
+            [ -n "$ft_entry" ] || continue
+            local_path=$2/${ft_entry#"$1"/}
+            if [ "$ft_kind" = D ]; then mkdir -p "$local_path" || return 1; continue; fi
+            ft_path=$ft_entry; ft_local=$local_path
         done <<EOF
 $listing
 EOF
+        if [ -n "$ft_path" ]; then fetch_file "$ft_path" "$ft_local" || return 1; fi
     }
     # Before anything is sent: every head unit file this run may replace or link over, copied here (BACKUP/<time>-<action>-before).
     # A file that is already one of the plugin's links is not copied (cat would read the plugin's copy): its original is in the
     # switches folder (bin/) or the kept originals, which are copied whole. manifest.txt says what was found where.
     pre_backup() {
+        UNIT_MINUTE=$(unit_minute); n_cached=0
         PRE=$LOCAL_BACKUPS/$(date +%Y%m%d-%H%M%S)-$ACTION-before
         mkdir -p "$PRE/system" || return 1
         : > "$PRE/manifest.txt" || return 1
         n_pre=0
-        for path in $START_SCREEN $MMIPOD $CONNECTIVITY $CARPLAY_INI $LAYOUT $LAYOUT_ID5 $LAYOUT_COMMON $LAYOUT_COMMON_ID5; do
-            state=$(omap "/bin/ksh -c 'if [ -L $path ]; then echo link; elif [ -f $path ]; then echo file; else echo absent; fi'" < /dev/null) || return 1
+        for pb_path in $START_SCREEN $MMIPOD $CONNECTIVITY $CARPLAY_INI $LAYOUT $LAYOUT_ID5 $LAYOUT_COMMON $LAYOUT_COMMON_ID5; do
+            state=$(omap "/bin/ksh -c 'if [ -L $pb_path ]; then echo link; elif [ -f $pb_path ]; then echo file; else echo absent; fi'" < /dev/null) || return 1
             case "$state" in
                 file)
-                    mkdir -p "$PRE/system${path%/*}" || return 1
-                    fetch_file "$path" "$PRE/system$path" || return 1
-                    n_pre=$((n_pre + 1)); echo "file    $path -> system$path" >> "$PRE/manifest.txt" ;;
-                link) echo "link    $path (the plugin's link; its original is in the folders below)" >> "$PRE/manifest.txt" ;;
-                *) echo "absent  $path" >> "$PRE/manifest.txt" ;;
+                    mkdir -p "$PRE/system${pb_path%/*}" || return 1
+                    fetch_file "$pb_path" "$PRE/system$pb_path" || return 1
+                    n_pre=$((n_pre + 1)); echo "file    $pb_path -> system$pb_path" >> "$PRE/manifest.txt" ;;
+                link) echo "link    $pb_path (the plugin's link; its original is in the folders below)" >> "$PRE/manifest.txt" ;;
+                *) echo "absent  $pb_path" >> "$PRE/manifest.txt" ;;
             esac
         done
         for d in $PLUGIN $SETTINGS $BACKUPS/originals; do
@@ -770,7 +848,7 @@ EOF
     # answers go into the saved output (they settle the layout where the terminal's own answers do not). Only on a terminal.
     ask_seen() {    # ask_seen <where>: y / n / ? from the terminal
         printf '    %s: do you see the white square / TEST? [y/n/?] ' "$1"
-        as_a=; read -r as_a < /dev/tty || as_a=?
+        as_a=; read -r as_a < /dev/tty || as_a=?; as_a=${as_a%"$CR"}
         case "$as_a" in [Yy]*) echo y ;; [Nn]*) echo n ;; *) echo '?' ;; esac
     }
     hud_visual_check() {
@@ -781,7 +859,7 @@ EOF
         step 'Visual check: what the cluster and the HUD show'
         say 'Stop any route first (the BMW navigation or CarPlay would draw over the test pictures). Each picture stays until you answer.'
         printf '\n  Start the visual check? [Y/n] '
-        vc_a=; read -r vc_a < /dev/tty || vc_a=n
+        vc_a=; read -r vc_a < /dev/tty || vc_a=n; vc_a=${vc_a%"$CR"}
         case "$vc_a" in ''|[Yy]*) ;; *) say 'Visual check skipped.'; return 0 ;; esac
         echo '--- visual check (your answers) ---' >> "$WORK/out"
         for vc in '6wa:6WA layout (BMW F-series old cluster) on 82/00' 'mini:MINI F54 picture box on 82/00' \
@@ -837,7 +915,7 @@ EOF
             kill "$rb_pid" 2>/dev/null || :
             sed -n "$((rb_shown + 1)),\$p" "$rb_out" | show_remote
             note "The head unit did not confirm the restart in $REBOOT_CONFIRM_S s. What was installed is complete: restart the head unit by"
-            note 'hand (ignition off and on), or run: sh carplay-advanced.sh restart'
+            note "hand (ignition off and on), or run: $RUN_AS restart"
             return 3
         fi
         rb_rc=0; wait "$rb_pid" || rb_rc=$?
@@ -847,10 +925,21 @@ EOF
     }
 
     # -------- the head unit's software, by hash (read over SSH and hashed here: the head unit has no hash tool)
-    remote_sha256() {    # remote_sha256 <path on hu-omap>: its SHA-256, or "missing"
-        omap "/bin/ksh -c '[ -f $1 ]'" < /dev/null || { echo missing; return 0; }
+    remote_sha256() {    # remote_sha256 <path on hu-omap>: its SHA-256, or "missing" (kept by its ls -ln line, as fetch_file's copies)
+        rs_ls=$(omap "/bin/ksh -c '[ -f $1 ] && ls -ln $1'" < /dev/null 2>/dev/null) || { echo missing; return 0; }
+        rs_c=
+        if [ -z "${CPA_NO_CACHE:-}" ] && [ -n "$rs_ls" ]; then
+            # shellcheck disable=SC2086
+            rs_key=$(printf '%s\n%s\n' "$1" "$rs_ls" | tr -s ' ' | $SHA256) && rs_c=${XDG_CACHE_HOME:-$HOME/.cache}/carplay-advanced/sha256/${rs_key%% *}
+            if [ -s "$rs_c" ]; then cat "$rs_c"; return 0; fi
+        fi
         # shellcheck disable=SC2086
         sum=$(omap "/bin/cat $1" < /dev/null | $SHA256) || return 1
+        rs_t=$(echo "$rs_ls" | awk '{print $6, $7, $8}' | tr -s ' ')
+        [ -n "${UNIT_MINUTE:-}" ] || UNIT_MINUTE=$(unit_minute)
+        if [ -n "$rs_c" ] && [ -n "$UNIT_MINUTE" ] && [ "$rs_t" != "$UNIT_MINUTE" ] && mkdir -p "${rs_c%/*}" 2>/dev/null; then
+            echo "${sum%% *}" > "$rs_c" 2>/dev/null || :
+        fi
         echo "${sum%% *}"
     }
     # iDrive 6 vs iDrive 5, by content not by hash: iDrive 6's CCarPlayActivity::handleControllerInput sends the four knob tilts to
@@ -899,10 +988,10 @@ $(grep -v '^hmi ' "$WORK/build.tab")"
     }
     urlencode() {    # percent-encodes what is not safe in a URL query; lines are joined with %0A
         first=1
-        printf '%s\n' "$1" | while IFS= read -r line; do
+        printf '%s\n' "$1" | while IFS= read -r ue_line; do
             [ "$first" -eq 1 ] || printf '%%0A'
             first=0
-            printf '%s' "$line" | sed -e 's/%/%25/g' -e 's/ /%20/g' -e 's/"/%22/g' -e 's/#/%23/g' -e 's/&/%26/g' -e "s/'/%27/g" \
+            printf '%s' "$ue_line" | sed -e 's/%/%25/g' -e 's/ /%20/g' -e 's/"/%22/g' -e 's/#/%23/g' -e 's/&/%26/g' -e "s/'/%27/g" \
                 -e 's/+/%2B/g' -e 's/,/%2C/g' -e 's|/|%2F|g' -e 's/:/%3A/g' -e 's/;/%3B/g' -e 's/</%3C/g' -e 's/=/%3D/g' \
                 -e 's/>/%3E/g' -e 's/?/%3F/g' -e 's/@/%40/g' -e 's/\[/%5B/g' -e 's/\\/%5C/g' -e 's/]/%5D/g' -e 's/\^/%5E/g' \
                 -e 's/`/%60/g' -e 's/{/%7B/g' -e 's/|/%7C/g' -e 's/}/%7D/g'
@@ -929,12 +1018,25 @@ $(grep -v '^hmi ' "$WORK/build.tab")"
                 *0a0408f6a501*08151002100210021a0b12090a072a051d0000b4441a0a0a0408cd870112022004*) lf_idx=wide ;;
                 *) lf_idx=none ;;
             esac
+            # 1703-490-1650HA Build 79 names its states by index too, but its CarPlay slot is vec3(ref smallScreenW, ref defaultD,
+            # ref eParam_WidgetHeight): pbw::patchCommonRef; the plugin's copy has the literal 1440 there
+            if [ "$lf_idx" = none ]; then
+                if printf '%s' "$lf_hex" | grep -Eq '08151002100210021a0a0a0408[0-9a-f]{6}120220041a0a0a0408[0-9a-f]{6}120220041a090a0308[0-9a-f]{4}12022001'; then
+                    lf_idx=ref
+                elif printf '%s' "$lf_hex" | grep -Eq '08151002100210021a0b12090a072a051d0000b4441a0a0a0408[0-9a-f]{6}120220041a090a0308[0-9a-f]{4}12022001'; then
+                    lf_idx=refwide
+                fi
+            fi
             lf_hex=
         fi
         if [ "$lf_idx" = fixed ]; then
             row "$1 layout" "$(wc -c < "$lf" | tr -d ' ') bytes, CarPlay state by index (1607 format) with a fixed width (no IsCarPlayFullscreen)$lk" >&2
         elif [ "$lf_idx" = wide ]; then
             row "$1 layout" "$(wc -c < "$lf" | tr -d ' ') bytes, CarPlay state by index (1607 format), already full width$lk" >&2
+        elif [ "$lf_idx" = ref ]; then
+            row "$1 layout" "$(wc -c < "$lf" | tr -d ' ') bytes, CarPlay state by index (1703 Build 79 format), slot width by reference$lk" >&2
+        elif [ "$lf_idx" = refwide ]; then
+            row "$1 layout" "$(wc -c < "$lf" | tr -d ' ') bytes, CarPlay state by index (1703 Build 79 format), already full width$lk" >&2
         elif [ "$lf_idx" = none ]; then
             row "$1 layout" "$(wc -c < "$lf" | tr -d ' ') bytes, no LT_State_CarPlay (CarPlay's place comes from another layout)$lk" >&2
         elif grep IsCarPlayFullscreen "$lf" >/dev/null 2>&1; then
@@ -950,7 +1052,7 @@ $(grep -v '^hmi ' "$WORK/build.tab")"
         hash_hmi=${hash_hmi%% *}
         hash_conn=$(remote_sha256 "$CONN_LIB") || die "Cannot read $CONN_LIB on hu-omap."
         known=$(supported_as "$hash_hmi" "$hash_conn")
-        say 'Searching HmiMain3D for the places the plugin uses (about 20 s)...'
+        [ -n "$hmi_cache" ] && [ -f "$hmi_cache/scan_ok" ] || say 'Searching HmiMain3D for the places the plugin uses (about 20 s)...'
         if hmi_scan "$WORK/HmiMain3D" "$hmi_version" > "$WORK/build.tab" 2> "$WORK/scan.err"; then scan_ok=1; else scan_ok=0; fi
         n_fs=0
         [ "$scan_ok" -eq 0 ] || n_fs=$(grep -c '^fs ' "$WORK/build.tab" || :)
@@ -1074,12 +1176,30 @@ Result: (what the cluster / HUD shows: arrow, distance, street, lanes)"
         say "  $ISSUES_URL?title=$(urlencode "$title")&body=$(urlencode "$body")"
     }
     if [ "$ACTION" = install ] || [ "$ACTION" = status ] || [ "$ACTION" = check ]; then
-        step 'Checking the head unit software (reads HmiMain3D, about 60 MB)'
+        step 'Checking the head unit software (HmiMain3D, about 60 MB, read once and then kept on this computer)'
         hmi_path=$HMI_BIN
         omap "/bin/ksh -c '[ -f $HMI_BIN ]'" < /dev/null || hmi_path=$HMI_BIN_PLAIN
         hmi_version=$(omap "/bin/cat $HMI_VERSION_FILE" < /dev/null 2>/dev/null | tr -cd '[:print:]') || hmi_version=
-        # one read over SSH; the hash, the iDrive 6 check and the scan all use this copy
-        omap "/bin/cat $hmi_path" < /dev/null > "$WORK/HmiMain3D" && [ -s "$WORK/HmiMain3D" ] || die "Cannot read $hmi_path on hu-omap."
+        # one read over SSH; the hash, the iDrive 6 check and the scan all use this copy. It is kept on this computer
+        # (~/.cache/carplay-advanced), keyed by the file's ls -l line and the version: the next run with the same HmiMain3D reuses it
+        # and its scan instead of reading 60 MB again. CPA_NO_CACHE=1 reads it anyway.
+        hmi_cache=
+        if [ -z "${CPA_NO_CACHE:-}" ]; then
+            hmi_ls=$(omap "/bin/ls -l $hmi_path" < /dev/null 2>/dev/null) || hmi_ls=
+            if [ -n "$hmi_ls" ]; then
+                # shellcheck disable=SC2086
+                hmi_key=$(printf '%s\n%s\n' "$hmi_ls" "$hmi_version" | $SHA256) && hmi_key=${hmi_key%% *}
+                hmi_cache=${XDG_CACHE_HOME:-$HOME/.cache}/carplay-advanced/hmi-$hmi_key
+            fi
+        fi
+        if [ -n "$hmi_cache" ] && [ -s "$hmi_cache/HmiMain3D" ] && cp "$hmi_cache/HmiMain3D" "$WORK/HmiMain3D"; then
+            ok "HmiMain3D unchanged since an earlier run: its copy in $hmi_cache is used (CPA_NO_CACHE=1 reads it again)"
+        else
+            omap "/bin/cat $hmi_path" < /dev/null > "$WORK/HmiMain3D" && [ -s "$WORK/HmiMain3D" ] || die "Cannot read $hmi_path on hu-omap."
+            if [ -n "$hmi_cache" ] && mkdir -p "$hmi_cache" 2>/dev/null; then
+                cp "$WORK/HmiMain3D" "$hmi_cache/HmiMain3D.part" && mv "$hmi_cache/HmiMain3D.part" "$hmi_cache/HmiMain3D" || :
+            fi
+        fi
         if is_id6 "$WORK/HmiMain3D"; then KIND=id6; else KIND=id5; fi
         MODE=${MODE_REQ:-$(default_mode)}; apply_mode
         gen=$([ "$KIND" = id6 ] && echo 'iDrive 6' || echo 'iDrive 5')
@@ -1109,8 +1229,16 @@ Result: (what the cluster / HUD shows: arrow, distance, street, lanes)"
             hash_conn=$(remote_sha256 "$CONN_LIB") || die "Cannot read $CONN_LIB on hu-omap."
             SOFTWARE=$(supported_as "$hash_hmi" "$hash_conn")
             # the scan runs for known builds too: it must find exactly the built-in addresses there (a check of the scanner)
-            say 'Searching HmiMain3D for the places the plugin uses (about 20 s)...'
-            if hmi_scan "$WORK/HmiMain3D" "$hmi_version" > "$WORK/build.tab" 2> "$WORK/scan.err"; then scan_ok=1; else scan_ok=0; fi
+            [ -n "$hmi_cache" ] && [ -f "$hmi_cache/scan_ok" ] || say 'Searching HmiMain3D for the places the plugin uses (about 20 s)...'
+            if [ -n "$hmi_cache" ] && [ -f "$hmi_cache/scan_ok" ] && cp "$hmi_cache/build.tab" "$WORK/build.tab" 2>/dev/null &&
+                cp "$hmi_cache/scan.err" "$WORK/scan.err" 2>/dev/null; then
+                read -r scan_ok < "$hmi_cache/scan_ok"
+            else
+                if hmi_scan "$WORK/HmiMain3D" "$hmi_version" > "$WORK/build.tab" 2> "$WORK/scan.err"; then scan_ok=1; else scan_ok=0; fi
+                if [ -n "$hmi_cache" ] && [ -d "$hmi_cache" ]; then
+                    cp "$WORK/build.tab" "$WORK/scan.err" "$hmi_cache/" 2>/dev/null && echo "$scan_ok" > "$hmi_cache/scan_ok" || :
+                fi
+            fi
             if [ -n "$SOFTWARE" ]; then
                 ok "Supported software: $SOFTWARE (HmiMain3D and libconn_carplay.so match by hash)"
                 want=$(known_scan "$SOFTWARE")
@@ -1136,7 +1264,7 @@ Result: (what the cluster / HUD shows: arrow, distance, street, lanes)"
                         say 'Installing with the scanned addresses (--yes).'
                     elif [ -t 0 ] && [ -r /dev/tty ]; then
                         printf '\n  Your HMI is not supported yet; install the full plugin with the scanned addresses? [y/N] '
-                        answer=; read -r answer < /dev/tty || answer=n
+                        answer=; read -r answer < /dev/tty || answer=n; answer=${answer%"$CR"}
                         case "$answer" in [Yy]*) ;; *) printf '\n'; report_scanned; say 'Nothing was installed.'; exit 1 ;; esac
                     else
                         report_scanned
@@ -1172,7 +1300,7 @@ Result: (what the cluster / HUD shows: arrow, distance, street, lanes)"
         row 'Where' "$gen, ${hmi_version:-unknown} at $SSH_HOST"
         row 'Backup' 'every file it replaces is backed up first; "uninstall" puts it all back'
         printf '\n  Proceed with the installation? [Y/n] '
-        answer=; read -r answer < /dev/tty || answer=n
+        answer=; read -r answer < /dev/tty || answer=n; answer=${answer%"$CR"}
         case "$answer" in ''|[Yy]*) ;; *) printf '\n'; say 'Nothing was installed.'; exit 1 ;; esac
     fi
 
@@ -1181,7 +1309,7 @@ Result: (what the cluster / HUD shows: arrow, distance, street, lanes)"
     if { [ "$ACTION" = install ] || [ "$ACTION" = uninstall ]; } && [ "$DRY_RUN" -eq 0 ]; then
         step 'Copying the head unit files this run may change to this computer'
         pre_backup || die "The copy to ${PRE:-$LOCAL_BACKUPS} failed; nothing was sent to the head unit or changed."
-        ok "Copied to BACKUP/${PRE##*/} ($n_pre files; manifest.txt lists them)."
+        ok "Copied to BACKUP/${PRE##*/} ($n_pre files, $n_cached of them unchanged since an earlier run and taken from its copy; manifest.txt lists them)."
     fi
 
     # -------- upload, run on hu-omap, fetch the backup
@@ -1189,6 +1317,9 @@ Result: (what the cluster / HUD shows: arrow, distance, street, lanes)"
     omap "/bin/ksh -c 'rm -rf $STAGE; mkdir -p $STAGE/CarPlayMenu'" < /dev/null || die "Cannot create $STAGE on hu-omap."
     send "$0" "$STAGE/carplay-advanced.sh"
     args=$ACTION
+    if [ "$ACTION" = wifi-key ]; then
+        if [ -n "$PUBKEY" ]; then send "$PUBKEY" "$STAGE/wifi_key.pub"; args="$args --pubkey $STAGE/wifi_key.pub"; else args="$args --remove"; fi
+    fi
     if [ "$ACTION" = install ]; then
         for item in $FILES; do send "$SRC/$item" "$STAGE/CarPlayMenu/$item"; done
         [ "$SOFTWARE" != scanned ] || send "$WORK/build.tab" "$STAGE/CarPlayMenu/build.tab"
@@ -1205,6 +1336,8 @@ Result: (what the cluster / HUD shows: arrow, distance, street, lanes)"
         status) step 'State on the head unit' ;;
         restart) step 'Restarting the head unit' ;;
         hud-probe) step 'Asking the cluster and the HUD (about 40 s)' ;;
+        safe-off) step 'Leaving safe mode' ;;
+        wifi-key) step 'Wi-Fi SSH key on the head unit' ;;
         *) step "$ACTION on the head unit" ;;
     esac
     if [ "$ACTION" = restart ]; then
@@ -1216,6 +1349,14 @@ Result: (what the cluster / HUD shows: arrow, distance, street, lanes)"
     read -r rc < "$WORK/rc" || rc=1
     if [ "$ACTION" = hud-probe ] && [ "$rc" -eq 0 ]; then hud_visual_check; fi
     omap "/bin/ksh -c 'rm -rf $STAGE'" < /dev/null > /dev/null 2>&1 || say "Note: $STAGE is left on hu-omap (removed by the next run)."
+    if [ "$ACTION" = wifi-key ]; then exit "$rc"; fi
+    if [ "$ACTION" = safe-off ]; then
+        if [ "$rc" -eq 0 ] && [ "$RESTART" -eq 1 ] && [ "$DRY_RUN" -eq 0 ]; then
+            step 'Restarting the head unit'
+            restart_staged || exit $?
+        fi
+        exit "$rc"
+    fi
     if [ "$ACTION" = hud-probe ]; then
         out=$LOCAL_BACKUPS/hud-probe-$(date +%Y%m%d-%H%M%S).txt
         if mkdir -p "$LOCAL_BACKUPS" && cp "$WORK/out" "$out"; then
@@ -1227,15 +1368,15 @@ Result: (what the cluster / HUD shows: arrow, distance, street, lanes)"
     done_line=$(grep '^SUCCESS: .* completed\. Previous files: ' "$WORK/out" || :)
     backup_ok=0
     if [ "$rc" -eq 0 ] && [ -n "$done_line" ]; then
-        backup=${done_line#*Previous files: }; backup=${backup%% ;*}
+        hu_backup=${done_line#*Previous files: }; hu_backup=${hu_backup%% ;*}
         originals=${done_line##*system originals: }; originals=$(echo "$originals" | tr -d ' \r')
         step 'Copying the backup to this computer'
-        if fetch_tree "$backup" "$LOCAL_BACKUPS/${backup##*/}" && fetch_tree "$originals" "$LOCAL_BACKUPS/originals"; then
-            cp "$WORK/out" "$LOCAL_BACKUPS/${backup##*/}/installer-output.log" 2>/dev/null || :
-            ok "Backup copied to BACKUP/${backup##*/} (full head unit output in installer-output.log there)."
+        if fetch_tree "$hu_backup" "$LOCAL_BACKUPS/${hu_backup##*/}" && fetch_tree "$originals" "$LOCAL_BACKUPS/originals"; then
+            cp "$WORK/out" "$LOCAL_BACKUPS/${hu_backup##*/}/installer-output.log" 2>/dev/null || :
+            ok "Backup copied to BACKUP/${hu_backup##*/} (full head unit output in installer-output.log there)."
             backup_ok=1
         else
-            note "The copy of the backup to $LOCAL_BACKUPS failed; it stays on the head unit in $backup."
+            note "The copy of the backup to $LOCAL_BACKUPS failed; it stays on the head unit in $hu_backup."
             [ "$RESTART" -eq 0 ] || { note 'Restart skipped because of that; run "restart" when you are ready.'; RESTART=0; }
         fi
     elif [ "$rc" -ne 0 ]; then
@@ -1272,7 +1413,7 @@ Result: (what the cluster / HUD shows: arrow, distance, street, lanes)"
             [ "$KEEP_CONFIG" -eq 1 ] && row 'Settings' "kept in $SETTINGS" || row 'Settings' 'moved to the backup'
         fi
         [ -z "$PRE" ] || row 'Before' "BACKUP/${PRE##*/} (the files as they were, copied before the upload)"
-        [ "$backup_ok" -eq 0 ] || row 'Backup' "BACKUP/${backup##*/} (and on the head unit: $backup)"
+        [ "$backup_ok" -eq 0 ] || row 'Backup' "BACKUP/${hu_backup##*/} (and on the head unit: $hu_backup)"
         [ "$backup_ok" -eq 0 ] || row 'Originals' 'BACKUP/originals (the system files the plugin shadows, kept once)'
         if [ "$ACTION" = install ] && [ "$SOFTWARE" = scanned ]; then
             printf '\n'
@@ -1289,10 +1430,10 @@ Result: (what the cluster / HUD shows: arrow, distance, street, lanes)"
             fi
             if [ "$ASSUME_YES" -eq 0 ] && [ -t 0 ] && [ -r /dev/tty ]; then
                 printf '  Restart the head unit now? [Y/n] '
-                answer=; read -r answer < /dev/tty || answer=n
-                case "$answer" in ''|[Yy]*) RESTART=1 ;; *) say 'Not restarted. Later: sh carplay-advanced.sh restart' ;; esac
+                answer=; read -r answer < /dev/tty || answer=n; answer=${answer%"$CR"}
+                case "$answer" in ''|[Yy]*) RESTART=1 ;; *) say "Not restarted. Later: $RUN_AS restart" ;; esac
             else
-                say 'Restart it with: sh carplay-advanced.sh restart'
+                say "Restart it with: $RUN_AS restart"
             fi
         fi
     fi
@@ -1541,6 +1682,55 @@ if [ "$ACTION" = hud-probe ]; then
     exit $?
 fi
 
+# ---------------------------------------------------------------------------------------------------------------- safe-off
+# boot.sh's bootloop guard (plugin/boot.sh): safe_mode after 3 failed boots in a row, the manifest renamed .disabled after 3 more
+if [ "$ACTION" = safe-off ]; then
+    sm=no; [ -f "$SETTINGS/safe_mode" ] && sm=yes
+    dis=no; { [ -f "$PLUGIN/CarPlayMenu.manifest.disabled" ] && [ ! -f "$PLUGIN/CarPlayMenu.manifest" ]; } && dis=yes
+    strikes=0; [ -f "$SETTINGS/boot_strikes" ] && read -r strikes < "$SETTINGS/boot_strikes"
+    say "Safe mode: $sm; plugin disabled by the guard: $dis; failed boots in a row: ${strikes:-0}"
+    if [ "$DRY_RUN" -eq 1 ]; then say 'DRY RUN: safe mode would be cleared.'; exit 0; fi
+    rm -f "$SETTINGS/safe_mode" "$SETTINGS/boot_pending" "$SETTINGS/boot_strikes" || die "Cannot clear safe mode in $SETTINGS."
+    if [ "$dis" = yes ]; then
+        mv "$PLUGIN/CarPlayMenu.manifest.disabled" "$PLUGIN/CarPlayMenu.manifest" || die 'Cannot put the plugin manifest back.'
+    fi
+    say 'Safe mode cleared: the switches apply again from the next restart.'
+    if [ "$RESTART" -eq 0 ]; then say 'Restart the head unit to apply (or run again with --restart-hmi).'; fi
+    exit 0
+fi
+
+# ---------------------------------------------------------------------------------------------------------------- wifi-key
+# plugin/wifi_ssh.sh: a second sshd on the Wi-Fi address, key login only, the keys in $SETTINGS/wifi_ssh/authorized_keys
+if [ "$ACTION" = wifi-key ]; then
+    WK=$SETTINGS/wifi_ssh/authorized_keys
+    WS=$PLUGIN/wifi_ssh.sh
+    if [ "$WIFI_REMOVE" -eq 1 ]; then
+        if [ "$DRY_RUN" -eq 1 ]; then say "DRY RUN: the keys in $WK would be deleted and the Wi-Fi SSH stopped."; exit 0; fi
+        [ ! -f "$WS" ] || /bin/ksh "$WS" stop
+        rm -f "$WK" || die "Cannot delete $WK."
+        say "Wi-Fi SSH off: no keys left, the second sshd is stopped (the stock SSH over the cable is unchanged)."
+        exit 0
+    fi
+    [ -f "$WS" ] || die "$WS is missing: install the plugin (1.6.0 or later) first."
+    wifi_key_ok "$PUBKEY" || die 'The key must be one ssh-rsa line.'
+    read -r key < "$PUBKEY"
+    set -- $key; kb=$2
+    if [ -f "$WK" ] && grep -q -F "$kb" "$WK"; then
+        say 'This key is already on the head unit.'
+    else
+        if [ "$DRY_RUN" -eq 1 ]; then say "DRY RUN: the key would be added to $WK and the Wi-Fi SSH started."; exit 0; fi
+        make_dirs "$SETTINGS/wifi_ssh"
+        echo "$key" >> "$WK" || die "Cannot write $WK."
+        chmod 600 "$WK"
+        say "Key added to $WK."
+    fi
+    CPA_WIFI_NOW=1 /bin/ksh "$WS" watch < /dev/null > /dev/null 2>&1 &
+    sleep 2
+    /bin/ksh "$WS" status
+    say 'The iPhone app connects to 172.16.224.1 port 61022 while the phone is on the car'"'"'s Wi-Fi (wireless CarPlay). It also starts at every boot.'
+    exit 0
+fi
+
 # ---------------------------------------------------------------------------------------------------------------- restart
 if [ "$ACTION" = restart ]; then
     if [ "$DRY_RUN" -eq 1 ]; then say 'DRY RUN: the head unit would be restarted.'; exit 0; fi
@@ -1660,6 +1850,19 @@ chs_install() {
     sv=$(chs_version_of "$PAYLOAD/clusterhud.version")
     chs_split "$sv" || die "$PAYLOAD/clusterhud.version must hold major.minor.patch."
     make_dirs "$CLUSTERHUD_HOME/prefs" && make_dirs "$CLUSTERHUD_HOME/users" || die "Cannot create $CLUSTERHUD_HOME (prefs/, users/) on this node: the clusterhud service is a hard dependency."
+    # 2.0.0-beta.7: "No clear before picture" (clusterhud pref bmp_noclear) on by default in every family: with the clear the map
+    # picture flickered (MINI digital tester, 2026-12-13). Once per car (the marker), so a tester who unticks it keeps that.
+    if [ ! -f "$SETTINGS/noclear_default" ]; then
+        if [ ! -f "$CLUSTERHUD_HOME/prefs/bmp_noclear" ]; then echo 1 > "$CLUSTERHUD_HOME/prefs/bmp_noclear" || :; fi
+        { make_dirs "$SETTINGS" && echo 1 > "$SETTINGS/noclear_default"; } || :
+        say 'clusterhud: "No clear before picture" on (the new default; the tester menu can switch it off).'
+    fi
+    # 2.0.0-beta.7: "Picture when free" (hud_video_eager) on by default too: the newest map picture as soon as clusterhud has taken
+    # the last one. Once per car, as above.
+    if [ ! -f "$SETTINGS/eager_default" ]; then
+        { make_dirs "$SETTINGS" && { [ -f "$SETTINGS/hud_video_eager" ] || echo 1 > "$SETTINGS/hud_video_eager"; } && echo 1 > "$SETTINGS/eager_default"; } || :
+        say 'CarPlay map: "Picture when free" on (the new default; the tester menu can switch it off).'
+    fi
     : > "$CLUSTERHUD_HOME/users/$CHS_APP" || die "Cannot write $CLUSTERHUD_HOME/users/$CHS_APP."
     iv=$(chs_version_of "$CLUSTERHUD_HOME/version")
     had=0
@@ -1708,8 +1911,8 @@ chs_uninstall() {
 # The HUD shows what the cluster's guidance shows, so a fitted HUD gets the arrows either way; whether one is fitted is not visible here.
 cluster_probe() {   # cluster_probe <libcpprobe.so>: the probe's line ("kombi=1" / "kombi=0 <reason>"), empty if it gave none
     [ -f "$1" ] || return 0
-    line=$(LD_PRELOAD=$1 "$PROBE_HOST" < /dev/null 2>/dev/null) || line=
-    case "$line" in kombi=*) echo "$line" ;; esac
+    probe_line=$(LD_PRELOAD=$1 "$PROBE_HOST" < /dev/null 2>/dev/null) || probe_line=
+    case "$probe_line" in kombi=*) echo "$probe_line" ;; esac
 }
 cluster_kind() { case "$1" in kombi=1*) echo kombi ;; kombi=0*) echo most ;; esac; }
 cluster_say() {     # cluster_say <probe line>
@@ -1731,6 +1934,7 @@ if [ "$ACTION" = status ]; then
         say "Plugin: not installed ($PLUGIN)"
     fi
     if [ "$HOOKS" -gt 0 ]; then say "Boot hook: installed in $START_SCREEN"; else say "Boot hook: not installed"; fi
+    if [ -f "$PLUGIN/wifi_ssh.sh" ]; then say "$(/bin/ksh "$PLUGIN/wifi_ssh.sh" status)"; fi
     if [ -d "$SETTINGS" ]; then
         switches=
         for f in "$SETTINGS"/*; do [ -f "$f" ] && [ ! -L "$f" ] || continue; switches="$switches ${f##*/}"; done
@@ -1845,12 +2049,12 @@ validate_payload() (
     check_zip "$PAYLOAD/CarPlayMenu_ALL_Texts.zip"
     check_zip "$PAYLOAD/CarPlayMenu_ALL_Images.zip"
     grep '<name>CarPlayMenu</name>' "$PAYLOAD/CarPlayMenu.manifest" >/dev/null 2>&1 || die 'CarPlayMenu.manifest does not name the CarPlayMenu plugin.'
-    menu_xml=CarPlayMenu.xml; [ "$MODE" = hud ] && menu_xml=CarPlayMenu-hud.xml
+    menu_xml=CarPlayMenu.xml
     grep 'pluginApp' "$PAYLOAD/$menu_xml" >/dev/null 2>&1 || die "$menu_xml is not an RHMI plugin description."
     for item in boot.sh; do
         ksh -n "$PAYLOAD/$item" >/dev/null 2>&1 || die "$item does not parse with ksh -n."
     done
-    [ "$MODE" = full ] && { ksh -n "$PAYLOAD/restart.sh" >/dev/null 2>&1 || die 'restart.sh does not parse with ksh -n.'; } || :
+    ksh -n "$PAYLOAD/restart.sh" >/dev/null 2>&1 || die 'restart.sh does not parse with ksh -n.'
 )
 
 if [ "$ACTION" = install ]; then
@@ -1861,9 +2065,10 @@ fi
 # ---------------------------------------------------------------------------------------------------------------- the plan
 ORIG=$BACKUPS/originals
 # name:system path of every file the plugin shadows; the original is kept once in $ORIG.
-# id6 shadows only mm-ipod (route guidance); fullscreen layout, Connectivity and carplay.ini are iDrive 5 / MINI features.
+# The turn-by-turn install shadows mm-ipod (route guidance) and, since 1.6.0, Connectivity (the HUD-only menu wraps it while a HUD
+# picture row is on: libcppinch.so asks the iPhone for its cluster screen); fullscreen layout and carplay.ini are iDrive 5 / MINI features.
 if [ "$MODE" = hud ]; then
-    SHADOWED="mm-ipod:$MMIPOD"
+    SHADOWED="mm-ipod:$MMIPOD Connectivity:$CONNECTIVITY"
 else
     SHADOWED="Spec_State_Merged.pbw:$LAYOUT_PATH Spec_State_Merged-common.pbw:$LAYOUT_COMMON_PATH mm-ipod:$MMIPOD"
     SHADOWED="$SHADOWED Connectivity:$CONNECTIVITY carplay.ini:$CARPLAY_INI"
@@ -1904,8 +2109,8 @@ say "  $START_SCREEN -> <backup>/start_screen.sh"
 add_need "$START_SCREEN"
 if ! exists "$ORIG/start_screen.sh"; then say "  $START_SCREEN without the hook line -> $ORIG/start_screen.sh (kept once)"; add_need "$START_SCREEN"; fi
 for entry in $SHADOWED; do
-    name=${entry%%:*}; path=${entry#*:}
-    if [ -z "$path" ]; then
+    name=${entry%%:*}; e_path=${entry#*:}
+    if [ -z "$e_path" ]; then
         case "$name" in
             Spec_State_Merged.pbw) say "  $name: no MINI iDrive 5 layout on this unit (a BMW uses the common one)" ;;
             *) say "  $name: no common iDrive 5 layout on this unit ('Enable fullscreen' on a BMW will have nothing to replace)" ;;
@@ -1913,15 +2118,15 @@ for entry in $SHADOWED; do
         continue
     fi
     if exists "$ORIG/$name"; then
-        say "  $path: original already kept in $ORIG/$name (compared again)"
-    elif [ -L "$path" ]; then
-        say "  $path: shadowed by an earlier link; the link is removed to reach the original, which goes to $ORIG/$name (relinked after)"
+        say "  $e_path: original already kept in $ORIG/$name (compared again)"
+    elif [ -L "$e_path" ]; then
+        say "  $e_path: shadowed by an earlier link; the link is removed to reach the original, which goes to $ORIG/$name (relinked after)"
         # its size: the plugin's own copy of the original (bin/), else the file the link points to
-        if [ -f "$SETTINGS/bin/$name" ]; then add_need "$SETTINGS/bin/$name"; elif [ -f "$path" ]; then add_need "$path"; fi
-    elif [ -f "$path" ]; then
-        say "  $path -> $ORIG/$name (kept once)"; add_need "$path"
+        if [ -f "$SETTINGS/bin/$name" ]; then add_need "$SETTINGS/bin/$name"; elif [ -f "$e_path" ]; then add_need "$e_path"; fi
+    elif [ -f "$e_path" ]; then
+        say "  $e_path -> $ORIG/$name (kept once)"; add_need "$e_path"
     else
-        say "  $path: absent, nothing to keep"
+        say "  $e_path: absent, nothing to keep"
     fi
 done
 if [ -d "$PLUGIN" ]; then say "  $PLUGIN -> <backup>/plugin (moved)"; fi
@@ -1977,28 +2182,22 @@ if [ "$ACTION" = install ]; then
         CLUSTER_KIND=chs
         say 'Cluster: chs (the default: CarPlay draws its directions, the clusterhud service delivers them).'
         case "$CLUSTER_PREV" in
-            most|kombi|both)
-                say "  Note: the earlier install recorded '$CLUSTER_PREV'. The installer cannot tell whether that was chosen with --cluster or found"
-                say "  automatically, so this install moves to chs. To keep the app's own sender: run install again with --cluster $CLUSTER_PREV." ;;
+            most|both)
+                say "  Note: the earlier install recorded '$CLUSTER_PREV'. Since 2.0.0-beta.7 CarPlay sends nothing on MOST itself: this install"
+                say "  moves to chs (the clusterhud service)." ;;
+            kombi)
+                say "  Note: the earlier install recorded 'kombi'. The installer cannot tell whether that was chosen with --cluster or found"
+                say "  automatically, so this install moves to chs. To keep it: run install again with --cluster kombi." ;;
         esac
     fi
     case "$MODE:$CLUSTER_KIND" in
-        full:chs|hud:chs) RGHOOK=librghook-chs.so ;;
-        full:most) RGHOOK=librghook.so ;;
-        hud:most)  RGHOOK=librghook-most.so ;;
-        hud:both)  RGHOOK=librghook-both.so ;;
-        *)         RGHOOK=librghook-kombi.so ;;
+        *:chs) RGHOOK=librghook-chs.so ;;
+        *)     RGHOOK=librghook-kombi.so ;;
     esac
     case "$CLUSTER_KIND" in
         kombi) say "  kombi: CarPlay directions to the KOMBI over SOME/IP from mm-ipod ($RGHOOK; not car-verified with CarPlay yet)." ;;
-        both)  say "  both: the KOMBI over SOME/IP and the MOST HUDTerminal ($RGHOOK)." ;;
-        chs)   say "  chs: CarPlay directions to the clusterhud service ($RGHOOK; tried on a computer and in emulation only, never on a car; the way back: --cluster most, kombi or both)." ;;
-        *)     say "  most: CarPlay directions on the MOST HUDTerminal ($RGHOOK)." ;;
+        *)     say "  chs: CarPlay directions and pictures to the clusterhud service, the one sender on MOST ($RGHOOK)." ;;
     esac
-    if [ "$MODE" = hud ] && [ "$CLUSTER_KIND" != kombi ] && [ "$CLUSTER_KIND" != chs ]; then
-        say '  Drawn on MOST from mm-ipod (without the full plugin): seen working on 6WA clusters (BMW F25 X3, F31), not yet on a 6WB.'
-        say '  If nothing shows: /var/iap/rghook.log after a CarPlay route (menu HUD effects > HUD debug log on), or the hud-probe action.'
-    fi
     say "  Shown in the cluster, and in the HUD if one is fitted. Recorded in $SETTINGS/cluster."
 fi
 
@@ -2148,27 +2347,27 @@ if ! exists "$ORIG/start_screen.sh"; then
     echo "$START_SCREEN" > "$ORIG/start_screen.sh.path"
 fi
 for entry in $SHADOWED; do
-    name=${entry%%:*}; path=${entry#*:}
-    [ -n "$path" ] || continue
+    name=${entry%%:*}; e_path=${entry#*:}
+    [ -n "$e_path" ] || continue
     if exists "$ORIG/$name"; then
-        if [ -f "$path" ] && [ ! -L "$path" ] && ! diff "$path" "$ORIG/$name" >/dev/null 2>&1; then
-            say "Note: $path differs from the kept original $ORIG/$name (firmware updated?); this one is kept in the backup too."
+        if [ -f "$e_path" ] && [ ! -L "$e_path" ] && ! diff "$e_path" "$ORIG/$name" >/dev/null 2>&1; then
+            say "Note: $e_path differs from the kept original $ORIG/$name (firmware updated?); this one is kept in the backup too."
             mkdir -p "$BACKUP/system"
-            copy_verified "$path" "$BACKUP/system/$name"
+            copy_verified "$e_path" "$BACKUP/system/$name"
         fi
         continue
     fi
-    if [ -L "$path" ]; then
-        unshadow "$path" || die "Cannot remove the link $path"
-        echo "$path" >> "$BACKUP/unlinked"
-        say "Removed the earlier link $path to reach the original."
-        [ ! -L "$path" ] || die "$path is still a link after removing it: cannot reach the original."
+    if [ -L "$e_path" ]; then
+        unshadow "$e_path" || die "Cannot remove the link $e_path"
+        echo "$e_path" >> "$BACKUP/unlinked"
+        say "Removed the earlier link $e_path to reach the original."
+        [ ! -L "$e_path" ] || die "$e_path is still a link after removing it: cannot reach the original."
     fi
-    [ -f "$path" ] || { say "$path: absent, nothing to keep."; continue; }
-    copy_verified "$path" "$ORIG/$name.part"
+    [ -f "$e_path" ] || { say "$e_path: absent, nothing to keep."; continue; }
+    copy_verified "$e_path" "$ORIG/$name.part"
     mv "$ORIG/$name.part" "$ORIG/$name"
-    echo "$path" > "$ORIG/$name.path"
-    say "Original kept: $path -> $ORIG/$name"
+    echo "$e_path" > "$ORIG/$name.path"
+    say "Original kept: $e_path -> $ORIG/$name"
 done
 if [ "$ACTION" = install ] && [ -d "$SETTINGS" ]; then
     mkdir "$BACKUP/settings-copy"
@@ -2195,10 +2394,8 @@ if [ "$ACTION" = install ]; then
     chmod 755 "$BACKUP/staged-plugin"
     for item in $LIBS; do chmod 755 "$BACKUP/staged-plugin/$item"; done
     if [ "$MODE" = hud ]; then
-        # the HUD-only menu under the plugin's names; hud_only: boot.sh skips its bootloop guard (the HMI may never start this menu,
-        # on a car not coded for apps, and it patches nothing)
-        mv "$BACKUP/staged-plugin/libCarPlayMenu-hud.so" "$BACKUP/staged-plugin/libCarPlayMenu.so" || die 'Cannot stage the HUD-only menu.'
-        mv "$BACKUP/staged-plugin/CarPlayMenu-hud.xml" "$BACKUP/staged-plugin/CarPlayMenu.xml" || die 'Cannot stage the HUD-only menu.'
+        # hud_only: the plugin patches nothing and hides the rows it cannot use; boot.sh skips its bootloop guard (the HMI may never
+        # start the menu, on a car not coded for apps)
         echo 1 > "$BACKUP/staged-plugin/hud_only" || die 'Cannot stage the HUD-only marker.'
     fi
     say 'Plugin files staged and compared with the originals.'
@@ -2224,7 +2421,7 @@ if [ "$ACTION" = install ] && [ "$MODE" = hud ]; then
 #!/bin/ksh
 # CarPlayMenu: route guidance: mm-ipod with librghook.so (installed by carplay-advanced.sh, HUD-only)
 R=/var/opt/hmi/data/rw; [ -d $R ] || R=/fs/sda1/opt/hmi/data/ID5
-[ -d /var/iap ] || mkdir -p /var/iap
+[ -d /var/iap/pps ] || mkdir -p /var/iap/pps
 L=$R/Plugins/CarPlayMenu/librghook.so
 B=$R/carplaymenu/bin/mm-ipod
 [ -x $B ] || B=/fs/sda0/opt/conn/bin/carplay/mm-ipod
@@ -2240,10 +2437,13 @@ WRAP
     # The earlier folder's HUD settings go into the new one (1.3.3): the menu's HUD effects, colour and debug log, the HUD tuning and
     # the handle maps the plugin learnt (hud_*), the KOMBI street's width (kombi_*, 1.3.5), and debug_log. The rest of it stays in the
     # backup only: an earlier full install's layouts, carplay.ini and Connectivity wrapper must not be linked by boot.sh in a
-    # turn-by-turn install.
+    # turn-by-turn install (the HUD-only menu writes its own wrapper again at its start while a HUD picture row is on).
     kept=
     if [ -d "$SETTINGS" ]; then
-        for f in "$SETTINGS"/hud_* "$SETTINGS"/kombi_* "$SETTINGS"/debug_log "$SETTINGS"/remap_touchpad "$SETTINGS"/touchpad_mm; do
+        for f in "$SETTINGS"/hud_* "$SETTINGS"/kombi_* "$SETTINGS"/debug_log "$SETTINGS"/remap_touchpad "$SETTINGS"/touchpad_mm \
+                 "$SETTINGS"/alt_screen* "$SETTINGS"/alt_view2 \
+                 "$SETTINGS"/map_area "$SETTINGS"/cluster_map_full; do  # 1.6.0: the HUD picture's alt_screen, its URL and view area;
+                 # 2.0.0-beta.10: the cluster's map box and its Map size
             n=${f##*/}
             [ "$n" != hud_guidance ] || continue
             if [ -f "$f" ] && [ ! -L "$f" ]; then
@@ -2319,6 +2519,8 @@ fi
 
 # 3. switch (rollback from here on) ---------------------------------------------------------------------------------------
 ACTIVE=1
+# the Wi-Fi SSH (plugin/wifi_ssh.sh) ends with the plugin; an install starts it again from the new plugin's boot.sh at the next boot
+if [ "$ACTION" = uninstall ] && [ -f "$PLUGIN/wifi_ssh.sh" ]; then /bin/ksh "$PLUGIN/wifi_ssh.sh" stop || :; fi
 if exists "$PLUGIN"; then mv "$PLUGIN" "$BACKUP/plugin"; fi
 if [ "$ACTION" = install ]; then
     make_dirs "${PLUGIN%/*}"
@@ -2339,12 +2541,12 @@ if [ -n "$NEW_SS" ]; then
 fi
 if [ "$ACTION" = uninstall ]; then
     for entry in $SHADOWED; do
-        path=${entry#*:}
-        [ -n "$path" ] || continue
-        if [ -L "$path" ]; then
-            unshadow "$path"
-            echo "$path" >> "$BACKUP/unlinked"
-            say "Link removed: $path (the original is used from the next start of its process)"
+        e_path=${entry#*:}
+        [ -n "$e_path" ] || continue
+        if [ -L "$e_path" ]; then
+            unshadow "$e_path"
+            echo "$e_path" >> "$BACKUP/unlinked"
+            say "Link removed: $e_path (the original is used from the next start of its process)"
         fi
     done
 fi
@@ -2357,7 +2559,7 @@ if [ "$ACTION" = install ]; then
     relink
     say 'Links for the switched-on options made with the new boot.sh.'
     { make_dirs "$SETTINGS" && echo "$CLUSTER_KIND" > "$SETTINGS/cluster"; } \
-        || say "Note: $SETTINGS/cluster not written: the menu plugin draws on MOST (as with most)."
+        || say "Note: $SETTINGS/cluster not written: the menu plugin forwards no factory signs to clusterhud."
     chs_install
 elif [ "$ACTION" = uninstall ]; then
     chs_uninstall

@@ -1,5 +1,6 @@
-"""The bootloop guard in the CarPlayMenu plugin's boot.sh: failed boots in a row (boot_pending left over) -> safe mode at 3, the plugin
-disabled at 3 more while in safe mode; a good boot (the plugin deleted boot_pending) resets the count. Runs the real boot.sh with ksh
+"""The bootloop guard in the CarPlayMenu plugin's boot.sh: failed boots in a row (boot_pending left over) -> safe mode at 3, never the
+plugin disabled; a good boot (the plugin deleted boot_pending) or a restart asked for (restart_asked) resets the count; every decision
+in boot_guard.log on the disk. Runs the real boot.sh with ksh
 on folders in a temp dir (CPM_DIR / CPM_PLUGIN_DIR / CPM_LOG); no switch files, so it makes no links."""
 import os
 import shutil
@@ -22,20 +23,22 @@ class BootGuard(unittest.TestCase):
         self.pl.mkdir(parents=True)
         (self.pl / 'CarPlayMenu.manifest').write_text('m')
         self.log = self.tmp / 'log'
+        self.pps = self.tmp / 'routeguidance'
 
     def tearDown(self):
         shutil.rmtree(self.tmp)
 
-    def boot(self, good=False, hmi_running=False):
+    def boot(self, good=False, hmi_running=False, mmipod_running=False, pidin_fails=False):
         """One boot: boot.sh, then (good) the plugin deleting boot_pending after its minute. hmi_running: a fake pidin that lists
         HmiMain3D (boot.sh run by the installer on a running unit)."""
-        env = dict(os.environ, CPM_DIR=str(self.d), CPM_PLUGIN_DIR=str(self.pl), CPM_LOG=str(self.log))
-        if hmi_running:
-            bin_ = self.tmp / 'bin'
-            bin_.mkdir(exist_ok=True)
-            (bin_ / 'pidin').write_text('#!/bin/sh\necho "  12345   1 /opt/hmi/bin/HmiMain3D  10r RUNNING"\n')
-            (bin_ / 'pidin').chmod(0o755)
-            env['PATH'] = f'{bin_}:{env["PATH"]}'
+        env = dict(os.environ, CPM_DIR=str(self.d), CPM_PLUGIN_DIR=str(self.pl), CPM_LOG=str(self.log), CPM_ROUTE_PPS=str(self.pps))
+        bin_ = self.tmp / 'bin'
+        bin_.mkdir(exist_ok=True)
+        body = 'exit 1\n' if pidin_fails else 'case "$2" in\nHmiMain3D) %s ;;\nmm-ipod) %s ;;\nesac\n' % (
+            'echo "12345 HmiMain3D"' if hmi_running else ':', 'echo "54321 mm-ipod"' if mmipod_running else ':')
+        (bin_ / 'pidin').write_text('#!/bin/sh\n' + body)
+        (bin_ / 'pidin').chmod(0o755)
+        env['PATH'] = f'{bin_}:{env["PATH"]}'
         subprocess.run([KSH, str(BOOT)], env=env, check=True)
         if good:
             (self.d / 'boot_pending').unlink(missing_ok=True)
@@ -76,15 +79,38 @@ class BootGuard(unittest.TestCase):
         self.boot(good=True)        # safe mode is sticky across good boots
         self.assertTrue(self.safe())
 
-    def test_failing_in_safe_mode_disables_plugin(self):
+    def test_failing_in_safe_mode_keeps_plugin(self):
         (self.d / 'safe_mode').write_text('1')
-        for _ in range(3):
+        for _ in range(7):
             self.boot()
         self.assertTrue(self.enabled())
+        self.assertFalse((self.pl / 'CarPlayMenu.manifest.disabled').exists())
+        self.assertTrue(self.safe())
+        self.assertIn('still failing in safe mode', (self.d / 'boot_guard.log').read_text())
+
+    def test_restart_asked_resets_the_count(self):
+        # boot_pending left over (the plugin could not delete it), but the restart was asked for: not a failed boot
         self.boot()
-        self.assertFalse(self.enabled())
-        self.assertTrue((self.pl / 'CarPlayMenu.manifest.disabled').exists())
-        self.assertFalse((self.d / 'boot_pending').exists())   # disabled plugin: nobody would delete it
+        self.boot()
+        (self.d / 'restart_asked').write_text('1')
+        self.boot()
+        self.assertEqual(self.strikes(), 0)
+        self.assertFalse((self.d / 'restart_asked').exists())
+        for _ in range(5):          # five Restarts in a row, each within the first minute
+            (self.d / 'restart_asked').write_text('1')
+            self.boot()
+        self.assertEqual(self.strikes(), 0)
+        self.assertFalse(self.safe())
+        self.assertIn('restart asked for', (self.d / 'boot_guard.log').read_text())
+
+    def test_guard_log_on_disk_is_kept_short(self):
+        for _ in range(100):
+            self.boot()
+        log = (self.d / 'boot_guard.log').read_text().splitlines()
+        self.assertLessEqual(len(log), 80)
+        self.assertTrue((self.d / 'boot_guard.log.old').exists())
+        self.assertIn('boots in a row', log[-1])
+        self.assertIn(' @ ', log[-1])
 
     def test_restart_to_apply_is_not_a_failure(self):
         # the plugin's onRestart deletes boot_pending and safe_mode before rebooting
@@ -119,6 +145,36 @@ class BootGuard(unittest.TestCase):
         self.boot()
         self.boot(good=True)
         self.assertEqual(self.strikes(), 1)
+
+    def test_boot_removes_legacy_route(self):
+        self.pps.write_text('@routeguidance\nroute_state:n:1\n')
+        self.boot()
+        self.assertFalse(self.pps.exists())
+
+    def test_session_links_removed_only_before_processes_start(self):
+        link = Path(str(self.pps) + '.carplaymenu.123')
+        link.symlink_to('/nonexistent/old-ram-object')
+        self.boot(mmipod_running=True)
+        self.assertTrue(link.is_symlink())
+        self.boot(pidin_fails=True)
+        self.assertTrue(link.is_symlink())
+        self.boot()
+        self.assertFalse(link.is_symlink())
+
+    def test_live_relink_keeps_route(self):
+        self.pps.write_text('@routeguidance\nroute_state:n:1\n')
+        self.boot(hmi_running=True)
+        self.assertIn('route_state:n:1', self.pps.read_text())
+
+    def test_relink_with_mm_ipod_keeps_route(self):
+        self.pps.write_text('@routeguidance\nroute_state:n:1\n')
+        self.boot(mmipod_running=True)
+        self.assertIn('route_state:n:1', self.pps.read_text())
+
+    def test_unknown_process_state_keeps_route(self):
+        self.pps.write_text('@routeguidance\nroute_state:n:1\n')
+        self.boot(pidin_fails=True)
+        self.assertIn('route_state:n:1', self.pps.read_text())
 
 
 if __name__ == '__main__':

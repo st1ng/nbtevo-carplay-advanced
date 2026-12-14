@@ -11,10 +11,10 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parents[1]
 SOURCE = HERE / 'carplay-advanced.sh'
 FILES = ('CarPlayMenu.manifest', 'CarPlayMenu.xml', 'CarPlayMenu_ALL_Texts.zip', 'CarPlayMenu_ALL_Images.zip', 'libCarPlayMenu.so', 'librghook.so',
-         'librghook-kombi.so', 'librghook-most.so', 'librghook-both.so', 'librghook-chs.so', 'libcppinch.so', 'libcppip.so', 'libcpreboot.so', 'libcpprobe.so', 'boot.sh',
-         'restart.sh', 'libclusterhud-svc.so', 'clusterhud.version')
-LIBS = ('libCarPlayMenu.so', 'librghook.so', 'librghook-kombi.so', 'librghook-most.so', 'librghook-both.so', 'librghook-chs.so', 'libcppinch.so',
-        'libcppip.so', 'libcpreboot.so', 'libcpprobe.so', 'libCarPlayMenu-hud.so', 'libclusterhud-svc.so')
+         'librghook-kombi.so', 'librghook-chs.so', 'libcppinch.so', 'libcppip.so', 'libcpreboot.so', 'libcpprobe.so', 'boot.sh',
+         'restart.sh', 'wifi_ssh.sh', 'libclusterhud-svc.so', 'clusterhud.version')
+LIBS = ('libCarPlayMenu.so', 'librghook.so', 'librghook-kombi.so', 'librghook-chs.so', 'libcppinch.so',
+        'libcppip.so', 'libcpreboot.so', 'libcpprobe.so', 'libclusterhud-svc.so')
 HMI_VERSION = b'NBTevo_ID5_1803_Release ID5_1803-510-1749MA Build 71'          # no trailing newline, as in the firmware
 START_SCREEN = b'#!/bin/sh \n\n# Start QNX screen resource manager\nCONFIGFILE=${GRAPHICS_ROOT}/graphics.conf\nscreen -c $CONFIGFILE &\n'
 MARK = b'CarPlayMenu boot hook'
@@ -37,6 +37,7 @@ def elf(tag=b'new', etype=3, machine=40):
 
 class Base(object):
     SHELL = '/bin/sh'
+    RUN_AS = 'sh carplay-advanced.sh'          # how the installer's hints name itself (carplay-advanced.exe: CPA_EXE)
     svc_version = '0.1.0'                      # what the package ships (plugin/clusterhud.version)
 
     def setUp(self):
@@ -163,7 +164,6 @@ class Base(object):
         (dest / 'clusterhud.version').write_text(self.svc_version + '\n')
         (dest / 'CarPlayMenu.manifest').write_text('<plugin>\n\t<name>CarPlayMenu</name>\n</plugin>\n')
         (dest / 'CarPlayMenu.xml').write_text('<pluginApps><pluginApp applicationType="Radio"/></pluginApps>\n')
-        (dest / 'CarPlayMenu-hud.xml').write_text('<pluginApps><pluginApp applicationType="Radio" hud="1"/></pluginApps>\n')
         with zipfile.ZipFile(dest / 'CarPlayMenu_ALL_Texts.zip', 'w') as z:
             z.writestr('db', b'texts')
         with zipfile.ZipFile(dest / 'CarPlayMenu_ALL_Images.zip', 'w') as z:
@@ -174,6 +174,7 @@ class Base(object):
                                       'D=%s\n[ -f $D/hud_guidance ] && ln -sf $D/mm-ipod %s\nexit 0\n'
                                       % (tag.decode(), self.p['SETTINGS'], self.p['MMIPOD']))
         (dest / 'restart.sh').write_text('#!/bin/ksh\nexit 0\n')
+        (dest / 'wifi_ssh.sh').write_text('#!/bin/ksh\necho "wifi_ssh $*" >> "$TEST_CALLS"\n[ "$1" = status ] && echo "Wi-Fi SSH: test"\nexit 0\n')
         return dest
 
     def run_script(self, *args, rc=0, **env):
@@ -182,7 +183,13 @@ class Base(object):
             args += ('--payload', str(self.pl))                 # on the head unit: the files are given
         if args and args[0] == 'install' and '--hmi' not in args and 'TEST_SYSNAME' not in env:
             args += ('--hmi', 'TEST_006')                       # ... and the software the computer found by hash
-        res = subprocess.run([self.SHELL, str(self.script)] + list(args), env=e, capture_output=True, timeout=60)
+        cmd = [self.SHELL, str(self.script)]
+        if getattr(self, 'EXE', False) and env.get('TEST_SYSNAME') == 'Linux':
+            # the computer side through carplay-advanced.exe (built for this computer): its own shell, tools and ssh client;
+            # only the stand-ins for ssh and nc (the head unit, the reachability probe) are the test's own programs
+            cmd = [exe_path()]
+            e.update(CPA_SCRIPT=str(self.script), CPA_HOST_CMDS='ssh nc')
+        res = subprocess.run(cmd + list(args), env=e, capture_output=True, timeout=60)
         out = res.stdout.decode() + res.stderr.decode()
         if rc is not None:
             self.assertEqual(res.returncode, rc, out)
@@ -251,14 +258,19 @@ class InstallTest(Base):
         out = self.run_script('install', '--kind', 'id6', '--mode', 'hud')
         self.assertIn('SUCCESS: install completed', out)
         self.assertIn('no reboot', out.lower())
-        # the plugin dir: librghook, boot.sh and the HUD-only menu under the plugin's names, with the hud_only marker
+        # the plugin dir: librghook, boot.sh and the one plugin (1.6.0: the same as the full install's), with the hud_only marker
         self.assertTrue((self.p['PLUGIN'] / 'librghook.so').exists())
         self.assertTrue((self.p['PLUGIN'] / 'boot.sh').exists())
         self.assertTrue((self.p['PLUGIN'] / 'CarPlayMenu.manifest').exists())
-        self.assertEqual((self.p['PLUGIN'] / 'libCarPlayMenu.so').read_bytes(), elf(b'newlibCarPlayMenu-hud.so'))
-        self.assertIn('hud="1"', (self.p['PLUGIN'] / 'CarPlayMenu.xml').read_text())
+        self.assertEqual((self.p['PLUGIN'] / 'libCarPlayMenu.so').read_bytes(), elf(b'newlibCarPlayMenu.so'))
+        self.assertEqual((self.p['PLUGIN'] / 'CarPlayMenu.xml').read_text(), (self.root / 'plugin' / 'CarPlayMenu.xml').read_text())
         self.assertFalse((self.p['PLUGIN'] / 'libCarPlayMenu-hud.so').exists())
-        self.assertFalse((self.p['PLUGIN'] / 'libcppinch.so').exists())                # no HMI-side hooks
+        # 1.6.0: the HUD picture rows' Connectivity hook and player are there, but nothing wraps Connectivity until the menu does
+        self.assertTrue((self.p['PLUGIN'] / 'libcppinch.so').exists())
+        self.assertTrue((self.p['PLUGIN'] / 'libcppip.so').exists())
+        self.assertFalse((self.p['SETTINGS'] / 'Connectivity').exists())
+        # ... and the original Connectivity is kept, so an uninstall can always go back to it (1.6.0)
+        self.assertEqual((self.p['BACKUPS'] / 'originals/Connectivity').read_bytes(), self.p['CONNECTIVITY'].read_bytes())
         self.assertTrue((self.p['PLUGIN'] / 'hud_only').exists())
         # 1.5.0 (issue #29): Restart to apply in the HUD-only menu (restart.sh), and the marker that lets its touchpad rows write
         # Connectivity's carplay.ini copy (iDrive 6 only)
@@ -280,6 +292,15 @@ class InstallTest(Base):
         self.assertIn('SUCCESS: install completed', out)
         self.assertFalse((self.p['SETTINGS'] / 'idrive6').exists())
 
+    def test_full_install_over_hud_only_drops_the_marker(self):
+        # 1.6.0: one plugin for both modes; only hud_only tells it to patch nothing, so a full install must not keep it
+        self.run_script('install', '--kind', 'id5', '--mode', 'hud')
+        self.assertTrue((self.p['PLUGIN'] / 'hud_only').exists())
+        out = self.run_script('install', '--kind', 'id5', '--mode', 'full')
+        self.assertIn('SUCCESS: install completed', out)
+        self.assertFalse((self.p['PLUGIN'] / 'hud_only').exists())
+        self.assertEqual((self.p['PLUGIN'] / 'libCarPlayMenu.so').read_bytes(), elf(b'newlibCarPlayMenu.so'))
+
     def test_hud_update_leaves_no_empty_file_and_keeps_the_hud_settings(self):
         # CarPlay Advanced Installer app 1.6.4, 2026-11-19: a turn-by-turn update over 1.3.1 completed, then the app stopped copying
         # the backup to the phone at "Backup read failed: <backup>/settings/hud_guidance": the empty switch file the installer up to
@@ -291,7 +312,9 @@ class InstallTest(Base):
         (s / 'hud_guidance').write_bytes(b'')                          # as 1.3.2 left it
         kept = {'hud_fill': '1', 'hud_colour': '2\n', 'hud_debug': '1', 'debug_log': '1', 'hud_handles': '1 2 3 4 5 6\n',
                 'kombi_road_max': '16\n', 'kombi_road_ruler': '1',                    # 1.3.5: the KOMBI street's width too
-                'remap_touchpad': '1', 'touchpad_mm': '175', 'hud_texts_seen': '12 16 13\n'}   # 1.5.0: iDrive 6 touchpad, #28
+                'remap_touchpad': '1', 'touchpad_mm': '175', 'hud_texts_seen': '12 16 13\n',  # 1.5.0: iDrive 6 touchpad, #28
+                'hud_video': '277 160 0 0 0 438 0 1 40 1\n', 'hud_black': '1', 'alt_screen': '640 368 2 1 2 16 1 300 10\n',
+                'alt_screen_url': 'maps:/car/instrumentcluster/instructioncard\n', 'alt_view2': '248 116 158 0\n'}  # 1.6.0: the HUD picture
         for n, v in kept.items():
             (s / n).write_text(v)
         (s / 'fullscreen').write_text('1')                              # a full install's switch: not part of a turn-by-turn one
@@ -646,7 +669,7 @@ class InstallTest(Base):
         self.assertNotIn('appreset', ' '.join(self.calls()))
         self.run_script('restart')
         self.assertIn('appreset', ' '.join(self.calls()))
-        self.assertIn('goes with install or uninstall', self.run_script('status', '--restart-hmi', rc=1))
+        self.assertIn('goes with install, uninstall or safe-off', self.run_script('status', '--restart-hmi', rc=1))
 
     def test_here_documents_without_tmp(self):
         """A unit without /tmp: ksh would fail on the first here-document ("can't create temporary file"), so TMPDIR becomes
@@ -927,7 +950,7 @@ class FromComputerTest(Base):
         self.assertIn('Install mode: hud (chosen)\n', out)                             # issue #27: was "hud (chosen)hud"
         self.assertIn('A restart of the head unit is needed', out)
         self.assertIn('for the HUD-only', out)
-        self.assertIn('sh carplay-advanced.sh restart', out)                           # no terminal: how to restart later
+        self.assertIn(self.RUN_AS + ' restart', out)                           # no terminal: how to restart later
         self.assertTrue((self.p['PLUGIN'] / 'libcpreboot.so').is_file())               # "restart" works without OnOffDSICommander
 
     def test_hud_install_on_a_reported_id6_build(self):
@@ -997,7 +1020,7 @@ class FromComputerTest(Base):
         out = self.computer('install', '--restart-hmi', rc=3, TEST_RESTART_SILENT='1')
         self.assertIn('did not confirm the restart in 2 s', out)
         self.assertIn('What was installed is complete', out)
-        self.assertIn('sh carplay-advanced.sh restart', out)
+        self.assertIn(self.RUN_AS + ' restart', out)
         self.assertNotIn('ERROR', out)
         self.assertTrue(any((self.root / 'BACKUP').glob('*-install/COMMITTED')))
 
@@ -1291,7 +1314,7 @@ class ClusterTest(Base):
 
     def rghook(self):
         got = (self.p['PLUGIN'] / 'librghook.so').read_bytes()
-        for name in ('librghook.so', 'librghook-kombi.so', 'librghook-most.so', 'librghook-both.so', 'librghook-chs.so'):
+        for name in ('librghook.so', 'librghook-kombi.so', 'librghook-chs.so'):
             if got == (self.pl / name).read_bytes():
                 return name
         return None
@@ -1300,7 +1323,7 @@ class ClusterTest(Base):
         out = self.run_script('install', TEST_PROBE='kombi=1')                       # the probe is no longer asked
         self.assertIn('Cluster: chs (the default', out)
         self.assertNotIn('Ethernet KOMBI', out)
-        self.assertIn('chs: CarPlay directions to the clusterhud service (librghook-chs.so; tried on a computer and in emulation only', out)
+        self.assertIn('chs: CarPlay directions and pictures to the clusterhud service, the one sender on MOST (librghook-chs.so)', out)
         self.assertEqual(self.rghook(), 'librghook-chs.so')
         self.assertEqual(self.cluster(), 'chs')
         self.assertIn('CarPlay directions (recorded at install): chs', self.run_script('status'))
@@ -1322,6 +1345,7 @@ class ClusterTest(Base):
         self.assertTrue((self.p['PLUGIN'] / 'libCarPlayMenu.so').exists())           # the full plugin
         hud_h = (HERE / 'src/hud.h').read_text()
         self.assertIn("return b[0] == 'k' || (b[0] == 'c' && b[1] == 'h');", hud_h)
+        self.assertIn('return true;  // 2.0.0-beta.7: never drawn here', hud_h)      # the plugin is built with HUD_NO_MOST
 
     def test_forced_old_senders(self):
         out = self.run_script('install', '--cluster', 'kombi', TEST_PROBE='kombi=0 refused or unreachable')
@@ -1329,37 +1353,21 @@ class ClusterTest(Base):
         self.assertEqual(self.rghook(), 'librghook-kombi.so')
         self.assertEqual(self.cluster(), 'kombi')
         self.assertTrue((self.p['CLUSTERHUD_HOME'] / 'libclusterhud-svc.so').exists())   # the service is there all the same
-        self.run_script('install', '--cluster', 'most', TEST_PROBE='kombi=1')
-        self.assertEqual(self.rghook(), 'librghook.so')
-        self.assertEqual(self.cluster(), 'most')
-        out = self.run_script('install', '--cluster', 'both', TEST_PROBE='kombi=1')
-        self.assertIn('both: the KOMBI over SOME/IP and the MOST HUDTerminal (librghook-kombi.so)', out)
-        self.assertEqual(self.rghook(), 'librghook-kombi.so')
-        self.assertEqual(self.cluster(), 'both')
-        self.assertIn('--cluster needs most, kombi, both or chs', self.run_script('install', '--cluster', 'x', rc=1))
+        # 2.0.0-beta.7: no MOST sender of the app's own any more
+        for gone in ('most', 'both'):
+            self.assertIn('--cluster %s is gone since 2.0.0-beta.7' % gone, self.run_script('install', '--cluster', gone, rc=1))
+        self.assertEqual(self.cluster(), 'kombi')
+        self.assertIn('--cluster needs kombi or chs', self.run_script('install', '--cluster', 'x', rc=1))
 
     def hud_only(self, probe, *extra):
         return self.run_script('install', '--kind', 'id6', '--mode', 'hud', *extra, TEST_PROBE=probe)
 
-    # without the menu plugin librghook itself draws: -most on MOST, -kombi on the KOMBI, -both for the two (fresh units: a second
-    # HUD-only install on top of one stops at the mm-ipod link, as before)
-    def test_hud_only_most(self):
-        out = self.hud_only('kombi=0 refused or unreachable', '--cluster', 'most')
-        self.assertIn('most: CarPlay directions on the MOST HUDTerminal (librghook-most.so)', out)
-        self.assertIn('Drawn on MOST from mm-ipod (without the full plugin)', out)
-        self.assertEqual(self.rghook(), 'librghook-most.so')
-        self.assertTrue((self.p['PLUGIN'] / 'libcpprobe.so').exists())
-
+    # without the menu plugin: -kombi on the KOMBI, -chs through the clusterhud service (-most / -both gone in 2.0.0-beta.7)
     def test_hud_only_kombi(self):
         out = self.hud_only('kombi=1', '--cluster', 'kombi')
         self.assertNotIn('Drawn on MOST', out)
         self.assertEqual(self.rghook(), 'librghook-kombi.so')
         self.assertEqual(self.cluster(), 'kombi')
-
-    def test_hud_only_both(self):
-        self.hud_only('kombi=1', '--cluster', 'both')
-        self.assertEqual(self.rghook(), 'librghook-both.so')
-        self.assertEqual(self.cluster(), 'both')
 
     def test_hud_only_chs(self):
         out = self.hud_only('kombi=0 refused or unreachable', '--cluster', 'chs')
@@ -1378,10 +1386,18 @@ class ClusterTest(Base):
         self.assertEqual(self.rghook(), 'librghook-chs.so')
 
     def test_upgrade_keeps_a_choice_that_is_given_again(self):
-        self.run_script('install', '--cluster', 'both')
-        out = self.run_script('install', '--cluster', 'both')
+        self.run_script('install', '--cluster', 'kombi')
+        out = self.run_script('install', '--cluster', 'kombi')
         self.assertNotIn('earlier install recorded', out)
-        self.assertEqual(self.cluster(), 'both')
+        self.assertEqual(self.cluster(), 'kombi')
+
+    def test_upgrade_from_an_old_most_install_moves_to_chs(self):
+        self.run_script('install')
+        (self.p['SETTINGS'] / 'cluster').write_text('most\n')                     # as 2.0.0-beta.6 or older left it
+        out = self.run_script('install')
+        self.assertIn("the earlier install recorded 'most'. Since 2.0.0-beta.7 CarPlay sends nothing on MOST itself", out)
+        self.assertEqual(self.cluster(), 'chs')
+        self.assertEqual(self.rghook(), 'librghook-chs.so')
 
     def test_upgrade_from_chs_says_nothing(self):
         self.run_script('install')
@@ -1482,14 +1498,32 @@ class ServiceTest(Base):
             self.run_script('uninstall')
             self.assertFalse(self.p['CLUSTERHUD_HOME'].exists())
 
+    def test_no_clear_on_by_default_once(self):
+        out = self.run_script('install')
+        self.assertIn('"No clear before picture" on (the new default', out)
+        self.assertEqual(self.home('prefs', 'bmp_noclear').read_text(), '1\n')
+        self.home('prefs', 'bmp_noclear').unlink()                                   # the tester unticks it
+        out = self.run_script('install')
+        self.assertNotIn('No clear before picture', out)
+        self.assertFalse(self.home('prefs', 'bmp_noclear').exists())
+
+    def test_picture_when_free_on_by_default_once(self):
+        out = self.run_script('install')
+        self.assertIn('"Picture when free" on (the new default', out)
+        self.assertTrue((self.p['SETTINGS'] / 'hud_video_eager').is_file())
+        (self.p['SETTINGS'] / 'hud_video_eager').unlink()                           # the tester unticks it
+        out = self.run_script('install')
+        self.assertNotIn('Picture when free', out)
+        self.assertFalse((self.p['SETTINGS'] / 'hud_video_eager').exists())
+
     def test_every_cluster_choice_installs_it(self):
-        for c in ('most', 'kombi', 'both', 'chs'):
+        for c in ('kombi', 'chs'):
             self.run_script('install', '--cluster', c)
             self.assertTrue(self.home('users', 'carplay').is_file(), c)
             self.run_script('uninstall')
 
     def test_upgrade_of_an_install_from_before_the_service(self):
-        self.run_script('install', '--cluster', 'most')
+        self.run_script('install', '--cluster', 'kombi')
         shutil.rmtree(self.p['CLUSTERHUD_HOME'])                                    # as 1.5.3 left the unit
         self.run_script('install')
         self.assertTrue(self.home('users', 'carplay').is_file())
@@ -1817,8 +1851,13 @@ class HmiScanTest(unittest.TestCase):
         if path is None:
             path = self.dir / 'HmiMain3D'
             path.write_bytes(elf_bytes)
-        res = subprocess.run(['/bin/sh', '-c', '. "$1"; hmi_scan "$2" "HMI test build"', 'sh', str(self.dir / 'scan.sh'), str(path)],
-                             capture_output=True, timeout=600)
+        if getattr(self, 'EXE', False):           # the scan through carplay-advanced.exe's own od and awk
+            w = self.dir / 'scan-exe.sh'
+            w.write_text((self.dir / 'scan.sh').read_text() + 'hmi_scan "$1" "HMI test build"\n')
+            res = subprocess.run([exe_path(), str(path)], env=dict(os.environ, CPA_SCRIPT=str(w)), capture_output=True, timeout=600)
+        else:
+            res = subprocess.run(['/bin/sh', '-c', '. "$1"; hmi_scan "$2" "HMI test build"', 'sh', str(self.dir / 'scan.sh'), str(path)],
+                                 capture_output=True, timeout=600)
         self.assertEqual(res.returncode, rc, res.stderr.decode())
         return res.stdout.decode().splitlines(), res.stderr.decode()
 
@@ -1944,6 +1983,184 @@ class HmiScan1807Test(unittest.TestCase):
 
 
 
+class ExeBuildTest(unittest.TestCase):
+    """The committed carplay-advanced.exe is the build of tools/winexe (checked with the Go version it was built with)."""
+    def test_exe_is_built_from_the_source(self):
+        go = shutil.which('go')
+        if not go:
+            self.skipTest('no Go')
+        ver, want = (HERE / 'tools/winexe/BUILT_WITH').read_text().split()
+        have = subprocess.run([go, 'env', 'GOVERSION'], capture_output=True, text=True).stdout.strip()
+        self.assertEqual(sha((HERE / 'carplay-advanced.exe').read_bytes()), want)
+        if have != ver:
+            self.skipTest('Go %s here, built with %s' % (have, ver))
+        out = Path(tempfile.mkdtemp(prefix='cpa-exe-')) / 'carplay-advanced.exe'
+        env = dict(os.environ, GOOS='windows', GOARCH='amd64', CGO_ENABLED='0')
+        subprocess.run([go, 'build', '-trimpath', '-buildvcs=false', '-ldflags', '-s -w -buildid=', '-o', str(out), '.'],
+                       cwd=HERE / 'tools/winexe', env=env, check=True, capture_output=True, timeout=600)
+        self.assertEqual(sha(out.read_bytes()), want, 'carplay-advanced.exe is stale: run tools/winexe/build.sh')
+
+    def test_no_variable_names_differ_only_by_case(self):
+        # carplay-advanced.exe's shell (mvdan.cc/sh v3) matches variable names without case on Windows: `read -r kind path`
+        # overwrote KIND and PATH there (issue #76). Text of here-documents (scripts written out for the head unit) is not ours.
+        lines, out, end = (HERE / "carplay-advanced.sh").read_text().split('\n'), [], None
+        for ln in lines:
+            if end is not None:
+                if ln.strip() == end:
+                    end = None
+                continue
+            m = re.search(r"<<-?\s*['\"]?(\w+)['\"]?", ln)
+            if m and not ln.lstrip().startswith('#'):
+                end = m.group(1)
+            out.append(ln.split(' #')[0] if not ln.lstrip().startswith('#') else '')
+        code = '\n'.join(out)
+        names = set(re.findall(r'(?:^|[\s;&|({])([A-Za-z_]\w*)\+?=', code, re.M))
+        names |= set(re.findall(r'\bfor\s+([A-Za-z_]\w*)\s+in\b', code))
+        for m in re.finditer(r'\bread\s+-r\s+([A-Za-z_]\w*(?:[ \t]+[A-Za-z_]\w*)*)', code):
+            names |= set(m.group(1).split())
+        names |= set(re.findall(r'\$\{?([A-Za-z_]\w*)', code)) | {'PATH', 'HOME', 'TEMP', 'TMP', 'USERPROFILE', 'PATHEXT'}
+        folded = {}
+        for n in names:
+            folded.setdefault(n.upper(), set()).add(n)
+        clashes = sorted(sorted(v) for v in folded.values() if len(v) > 1)
+        self.assertEqual(clashes, [])
+
+
+class ExeSshTest(Base, unittest.TestCase):
+    """carplay-advanced.exe end to end with its own SSH client, against an SSH server that offers only the head unit's old
+    algorithms (tools/winexe/internal/fakeunit) and runs each command through the test's stand-in head unit."""
+    def setUp(self):
+        super().setUp()
+        exe_path()
+        unit = Path(_EXE[0]).parent / 'fakeunit'
+        if not unit.exists():
+            subprocess.run([shutil.which('go'), 'build', '-o', str(unit), './internal/fakeunit'], cwd=HERE / 'tools/winexe', check=True,
+                           capture_output=True, timeout=600)
+        self.logins = self.root / 'logins'
+        self.unit_bin, self.port = unit, None
+        self.home = self.root / 'home'
+        self.home.mkdir()
+
+    def start_unit(self, env):
+        # the head unit's environment (TEST_* switches of the stand-ins) is the server's: set when it starts
+        unit = subprocess.Popen([str(self.unit_bin), '-password', 'pw & for tests', '-exec', str(self.bin / 'ssh'), '-logins',
+                                 str(self.logins)], stdout=subprocess.PIPE, env=env)
+        self.addCleanup(unit.wait)
+        self.addCleanup(unit.kill)
+        self.port = unit.stdout.readline().decode().strip()
+
+    def exe(self, *args, rc=0, **env):
+        e = dict(self.env, HOME=str(self.home), CPA_SCRIPT=str(self.script), CPA_HOST_CMDS='nc', **{k: str(v) for k, v in env.items()})
+        if self.port is None:
+            self.start_unit(e)
+        e['CPA_SSH_OPTS'] = '-p ' + self.port
+        res = subprocess.run([exe_path(), *args, '--host', 'root@127.0.0.1'], env=e, capture_output=True, timeout=60)
+        out = res.stdout.decode() + res.stderr.decode()
+        self.assertEqual(res.returncode, rc, out)
+        return out
+
+    def test_install_status_uninstall(self):
+        out = self.exe('install')
+        self.assertIn('Uploaded plugin/', out)
+        self.assertIn('Done: CarPlay Advanced Settings is installed', out)
+        self.assert_plugin()
+        self.assertEqual(self.logins.read_text().splitlines(), ['login'])                 # one login for the whole run
+        self.assertIn('ssh-rsa ', (self.home / '.ssh/known_hosts').read_text())          # host key recorded (accept-new)
+        self.assertTrue(list((self.root / 'BACKUP').glob('*-install/installer-output.log')))
+        out = self.exe('status')
+        self.assertIn('Plugin', out)
+        out = self.exe('uninstall')
+        self.assertFalse(self.p['PLUGIN'].exists(), out)
+        self.assertEqual(len(self.logins.read_text().splitlines()), 3)
+
+    def test_unconfirmed_restart_is_a_note_not_an_error(self):
+        self.script.write_text(self.script.read_text().replace('REBOOT_CONFIRM_S=75', 'REBOOT_CONFIRM_S=2'))
+        t = time.time()
+        out = self.exe('install', '--restart-hmi', rc=3, TEST_RESTART_SILENT='1')
+        self.assertLess(time.time() - t, 25)                                              # the silent restart is given up on
+        self.assertIn('did not confirm the restart in 2 s', out)
+        self.assertNotIn('ERROR', out)
+
+    def test_restart_after_install(self):
+        out = self.exe('install', '--restart-hmi')
+        self.assertIn('The head unit is restarting', out)
+
+    def on_terminal(self, args, answers, **env):
+        """Runs the program on a pseudo-terminal (its controlling terminal: /dev/tty), answering each prompt once."""
+        import pty, fcntl, termios, select
+        e = dict(self.env, HOME=str(self.home), CPA_SCRIPT=str(self.script), CPA_HOST_CMDS='nc', **env)
+        self.start_unit(e)
+        e['CPA_SSH_OPTS'] = '-p ' + self.port
+        master, slave = pty.openpty()
+
+        def ctty():
+            os.setsid()
+            fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+        proc = subprocess.Popen([exe_path(), *args], env=e, stdin=slave, stdout=slave, stderr=slave, preexec_fn=ctty)
+        os.close(slave)
+        out, answered, t = b'', [], time.time()
+        while time.time() - t < 50:
+            r, _, _ = select.select([master], [], [], 0.5)
+            if r:
+                try:
+                    chunk = os.read(master, 65536)
+                except OSError:
+                    break
+                if not chunk:
+                    break
+                out += chunk
+            for q, a in answers:
+                if q.encode() in out and q not in answered:
+                    answered.append(q)
+                    os.write(master, a.encode())
+            if proc.poll() is not None and not r:
+                break
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait(timeout=10)
+        os.close(master)
+        return proc.returncode, out.decode(errors='replace'), answered
+
+    def test_questions_on_a_terminal(self):
+        """On a terminal: colours, and the questions read from /dev/tty (the console on Windows), each answer only once."""
+        rc, text, answered = self.on_terminal(['install', '--host', 'root@127.0.0.1'],
+                                              [('Proceed with the installation?', 'y\n'), ('Restart the head unit now?', 'n\n')])
+        self.assertEqual(rc, 0, text)
+        self.assertEqual(len(answered), 2, text)
+        self.assertIn('\x1b[1m', text)                                                   # colours on a terminal
+        self.assertIn('Done: CarPlay Advanced Settings is installed', text)
+        self.assertIn('Not restarted. Later: carplay-advanced.exe restart', text)
+        self.assert_plugin()
+
+    def test_double_click_menu(self):
+        """Started from Explorer (no arguments, its own console): a menu, then Enter to close the window."""
+        self.script.write_text(self.script.read_text().replace('SSH_HOST=root@169.254.199.99', 'SSH_HOST=root@127.0.0.1'))
+        rc, text, answered = self.on_terminal([], [('Choose 1-8:', '3\n'), ('Press Enter to close', '\n')], CPA_DOUBLE_CLICK='1')
+        self.assertEqual(rc, 0, text)
+        self.assertIn('(status, root@127.0.0.1)', text)
+        self.assertEqual(len(answered), 2, text)
+
+    def test_wrong_password(self):
+        self.script.write_text(self.script.read_text().replace("SSH_PASSWORD='pw & for tests'", "SSH_PASSWORD='nope'"))
+        out = self.exe('status', rc=1)
+        self.assertIn('Cannot connect to root@127.0.0.1', out)
+
+
+_EXE = []
+
+
+def exe_path():
+    """tools/winexe built for this computer (once per test run), or the test is skipped without Go."""
+    if not _EXE:
+        go = shutil.which('go')
+        if not go:
+            raise unittest.SkipTest('no Go: carplay-advanced.exe is not built')
+        out = Path(tempfile.mkdtemp(prefix='cpa-exe-')) / 'carplay-advanced'
+        subprocess.run([go, 'build', '-o', str(out), '.'], cwd=HERE / 'tools/winexe', check=True, capture_output=True, timeout=600)
+        _EXE.append(str(out))
+    return _EXE[0]
+
+
 def per_shell(cls):
     """One test class per shell (/bin/sh and ksh)."""
     out = {}
@@ -1956,6 +2173,9 @@ def per_shell(cls):
 globals().update(per_shell(InstallTest))
 globals().update(per_shell(UninstallStatusTest))
 globals().update(per_shell(FromComputerTest))
+# the computer side through the Windows program's interpreter (the head unit side stays /bin/sh)
+FromComputerExeTest = type('FromComputerExeTest', (FromComputerTest, unittest.TestCase), {'EXE': True, 'RUN_AS': 'carplay-advanced.exe'})
+HmiScanExeTest = type('HmiScanExeTest', (HmiScanTest,), {'EXE': True})
 globals().update(per_shell(ClusterTest))
 globals().update(per_shell(ServiceTest))
 del InstallTest, UninstallStatusTest, FromComputerTest, ClusterTest, ServiceTest

@@ -15,6 +15,7 @@ char *getenv(const char *);
 int open(const char *, int, ...);
 long read(int, void *, unsigned long);
 long write(int, const void *, unsigned long);
+long lseek(int, long, int);
 int rename(const char *, const char *);
 int unlink(const char *);
 void _exit(int);
@@ -48,10 +49,21 @@ __attribute__((visibility("hidden"))) void __aeabi_memclr(void *p, __SIZE_TYPE__
 }
 
 namespace {
+// /dev/shmem is RAM and the player logs every 50 pictures and every 30 s (~120 KB an hour, IDEmu soak 2026-12-11): past 256 KB the
+// log starts over, as clusterhud's own log does
+const long kLogMax = 256 * 1024;
 void logLine(const char *s) {
   int fd = open("/dev/shmem/cppip.log", 0x109 /* O_WRONLY | O_CREAT | O_APPEND */, 0666);
   if (fd < 0)
     return;
+  if (lseek(fd, 0, 2 /* SEEK_END */) > kLogMax) {
+    close(fd);
+    fd = open("/dev/shmem/cppip.log", 0x301 /* O_WRONLY | O_CREAT | O_TRUNC */, 0666);
+    if (fd < 0)
+      return;
+    static const char kOver[] = "(cppip.log started over at 256 KB)\n";
+    write(fd, kOver, sizeof kOver - 1);
+  }
   unsigned long n = 0;
   while (s[n])
     n++;
@@ -100,7 +112,8 @@ void switchText(const char *name, char *out, unsigned cap) {
 }
 // the HUD video's side of the plugin's test channel (hud.h runCmds): the batch beside the command file, then renamed into place (the
 // plugin never sees it half written); the plugin deletes the command file when it takes a batch and writes <file>.done after it
-const char kHvCmd[] = "/dev/shmem/carplaymenu-hudcmd", kHvTmp[] = "/dev/shmem/carplaymenu-hudcmd.hv", kHvDone[] = "/dev/shmem/carplaymenu-hudcmd.done";
+const char kHvCmd[] = "/dev/shmem/carplaymenu-hudcmd", kHvTmp[] = "/dev/shmem/carplaymenu-hudcmd.hv",
+           kHvDone[] = "/dev/shmem/carplaymenu-hudcmd.done";
 bool exists(const char *p) {
   int fd = open(p, 0);
   if (fd < 0)
@@ -162,6 +175,81 @@ bool g_chsClaimed, g_chsExt;
 unsigned char g_chsDisplay = CHS_DISPLAY_HUD;  // hud_video's 10th number: 1 = the cluster (G30 / Supra picture-in-picture)
 unsigned g_chsRefusedLogged;
 unsigned long long g_chsPoll;
+// For a tester's log: every 30 s what became of the pictures (taken by the service, busy, refused) and their size
+unsigned long g_chsTaken, g_chsBusy, g_chsBad, g_chsW, g_chsH;
+unsigned long long g_chsSumNext;
+// the map area's box when the pictures asked are larger (chs_bitmap_probe after the claim): the player shrinks to it
+unsigned g_chsFitW, g_chsFitH;
+// the cluster's map box as clusterhud reports it, kept on the disk (carplaymenu/map_area "w h"): the menu's "Map in cluster" asks the
+// iPhone for this size from the next start on (cpm.cpp mapApply, applyAtStart), not the G30 picture-in-picture's 800 x 480
+void mapAreaSave(unsigned w, unsigned h) {
+  char b[24], n[12];
+  unsigned k = 0;
+  pip::fmtU(n, "", w);
+  for (const char *s = n; *s; s++)
+    b[k++] = *s;
+  b[k++] = ' ';
+  pip::fmtU(n, "", h);
+  for (const char *s = n; *s; s++)
+    b[k++] = *s;
+  b[k++] = '\n';
+  int fd = open("/var/opt/hmi/data/rw/carplaymenu/map_area", 0x301 /* O_WRONLY | O_CREAT | O_TRUNC */, 0666);
+  if (fd < 0)
+    return;
+  write(fd, b, k);
+  close(fd);
+  logLine("hud video: the cluster's map box saved to map_area: \"Map in cluster\" uses it after the next restart");
+}
+// map_area already holds w x h (so it is written only when the cluster's box changed, not at every start)
+bool mapAreaIs(unsigned w, unsigned h) {
+  char b[32];
+  int fd = open("/var/opt/hmi/data/rw/carplaymenu/map_area", 0);
+  if (fd < 0)
+    return false;
+  long n = read(fd, b, sizeof b - 1);
+  close(fd);
+  unsigned v[2] = { 0, 0 }, k = 0;
+  for (long i = 0; i < n && k < 2; i++) {
+    if (b[i] >= '0' && b[i] <= '9')
+      v[k] = v[k] * 10 + (unsigned)(b[i] - '0');
+    else if (i && b[i - 1] >= '0' && b[i - 1] <= '9')
+      k++;
+  }
+  return v[0] == w && v[1] == h;
+}
+bool g_chsProbed, g_chsTest, g_chsHold;
+unsigned long long g_chsTestNext, g_chsGuideNext;
+unsigned long long g_chsProbeNext;
+unsigned g_chsAskW, g_chsAskH, g_chsGuessLogged;  // the box hud_video asked for (the picture's size before any fit)
+void chsAppend(char *m, unsigned &k, unsigned cap, const char *s) {
+  for (; *s && k + 1 < cap; s++)
+    m[k++] = *s;
+  m[k] = 0;
+}
+void chsSummary() {
+  unsigned long long now = g_api.now_us();
+  if (g_chsSumNext && now < g_chsSumNext)
+    return;
+  g_chsSumNext = now + 30000000ull;
+  if (!g_chs)
+    return;
+  char m[200], t[32];
+  unsigned k = 0;
+  chsAppend(m, k, sizeof m,
+            g_chsDisplay == CHS_DISPLAY_CLUSTER ? "hud video: 30 s, cluster map area: " : "hud video: 30 s, HUD map area: ");
+  pip::fmtU(t, "pictures taken ", g_chsTaken);
+  chsAppend(m, k, sizeof m, t);
+  pip::fmtU(t, ", busy ", g_chsBusy);
+  chsAppend(m, k, sizeof m, t);
+  pip::fmtU(t, ", refused ", g_chsBad);
+  chsAppend(m, k, sizeof m, t);
+  pip::fmtU(t, ", last ", g_chsW);
+  chsAppend(m, k, sizeof m, t);
+  pip::fmtU(t, "x", g_chsH);
+  chsAppend(m, k, sizeof m, t);
+  chsAppend(m, k, sizeof m, g_chsClaimed ? ", claimed" : ", not claimed");
+  logLine(m);
+}
 void chsLog(const char *pre, int code, const char *post) {
   char m[160], t[24];
   unsigned k = 0;
@@ -178,6 +266,7 @@ void chsLog(const char *pre, int code, const char *post) {
 void chsIdle() {
   if (!g_chs)
     return;
+  chsSummary();
   struct chs_event ev;
   int r;
   while ((r = chs_poll(g_chs, &ev)) == 1) {
@@ -198,6 +287,10 @@ void chsIdle() {
     if (ev.type == CHS_EV_RESTARTED || ev.type == CHS_EV_CAPS_CHANGED ||
         (ev.type == CHS_EV_REFUSED && ev.app[0] == 'c' && ev.app[1] == 'l'))
       g_chsClaimed = false;
+    // the area's size asked again: the first answer may have come before the service measured the unit (2.0.0-beta.6, MINI digital:
+    // a guessed box sometimes saved to map_area, the iPhone then asked for the wrong size and the picture cropped)
+    if (ev.type == CHS_EV_RESTARTED || ev.type == CHS_EV_CAPS_CHANGED)
+      g_chsProbed = false;
     if (ev.type == CHS_EV_REFUSED && g_chsRefusedLogged < 20) {
       g_chsRefusedLogged++;
       chsLog("  detail ", ev.detail, ev.app[0] == 'c' && ev.app[1] == 'l' ? " (claim)" : " (bitmap)");
@@ -212,6 +305,30 @@ void chsIdle() {
     }
   }
 }
+#include "cptest.h"
+// librghook's guidance file: route_state 1, 5 or 6 = a route is being guided
+bool chsGuiding() {
+  char b[512];
+  int fd = open("/dev/shmem/carplaymenu-routeguidance", 0);
+  if (fd < 0)
+    return false;
+  long n = read(fd, b, sizeof b - 1);
+  close(fd);
+  if (n <= 0)
+    return false;
+  b[n] = 0;
+  static const char kKey[] = "route_state:n:";
+  for (long i = 0; i + (long)sizeof kKey - 1 < n; i++) {
+    long k = 0;
+    while (kKey[k] && b[i + k] == kKey[k])
+      k++;
+    if (!kKey[k]) {
+      char c = b[i + k];
+      return c == '1' || c == '5' || c == '6';
+    }
+  }
+  return false;
+}
 int chsPicture(const unsigned char *bgra, unsigned w, unsigned h, int x, int y) {
   if (!g_chs) {
     g_chs = chs_open("carplay-video", CHS_ABI);
@@ -221,6 +338,39 @@ int chsPicture(const unsigned char *bgra, unsigned w, unsigned h, int x, int y) 
     }
     logLine("hud video: clusterhud session opened (carplay-video)");
   }
+  // Tester options > Size probe / Sample video (cptest.h, a process of its own) holds the area while its file is there: let it go
+  if (g_api.now_us() >= g_chsTestNext) {
+    g_chsTestNext = g_api.now_us() + 500000ull;
+    bool was = g_chsTest;
+    g_chsTest = cpt::runUntil() > (unsigned)(g_api.now_us() >> 20);
+    if (g_chsTest != was)
+      logLine(g_chsTest ? "hud video: a tester picture runs: the map area let go" : "hud video: the tester picture ended: the map again");
+    if (g_chsTest && g_chsClaimed) {
+      chs_release(g_chs, g_chsDisplay, CHS_AREA_MAP);
+      g_chsClaimed = false;
+    }
+  }
+  if (g_chsTest)
+    return 0;
+  // Map only while guiding (switch hud_video_guided, 2.0.0-beta.7): the area let go while the iPhone guides no route. The guidance is
+  // librghook's file in mm-ipod (route_state of iAP2 RouteGuidanceUpdate: 1 route set, 5 rerouting, 6 proceed to route); apps that
+  // send no route guidance (Waze may not) show no map with the switch on. Both read every second.
+  if (g_api.now_us() >= g_chsGuideNext) {
+    g_chsGuideNext = g_api.now_us() + 1000000ull;
+    bool was = g_chsHold;
+    g_chsHold = switchOn("hud_video_guided") && !chsGuiding();
+    if (g_chsHold != was)
+      logLine(g_chsHold ? "hud video: no route guidance: the map hidden (Map only while guiding)" : "hud video: route guidance: the map shown");
+    if (g_chsHold && g_chsClaimed) {
+      struct chs_bitmap e;
+      memset(&e, 0, sizeof e);
+      chs_bitmap(g_chs, g_chsDisplay, CHS_AREA_MAP, &e);  // pixels 0: the picture removed
+      chs_release(g_chs, g_chsDisplay, CHS_AREA_MAP);
+      g_chsClaimed = false;
+    }
+  }
+  if (g_chsHold)
+    return 0;
   if (!g_chsClaimed) {
     g_chsExt = x < 0 || y < 0;
     int r = chs_claim(g_chs, g_chsDisplay, CHS_AREA_MAP, CHS_KIND_BITMAP, g_chsExt ? CHS_CLAIM_EXTENDED : 0);
@@ -229,6 +379,65 @@ int chsPicture(const unsigned char *bgra, unsigned w, unsigned h, int x, int y) 
       return -1;
     g_chsClaimed = true;
   }
+  // The area's size: a picture larger than its box is fitted inside it, whole (aspect kept, width a multiple of 4; never cropped).
+  // Only once the service knows the unit's family (below): until then the box is asked again every second and neither fitted to nor
+  // saved, so map_area (the size the iPhone is asked for from the next start) is the unit's own. Asked again after
+  // CHS_EV_CAPS_CHANGED / RESTARTED (chsIdle).
+  if (!g_chsProbed && g_api.now_us() >= g_chsProbeNext) {
+    g_chsProbeNext = g_api.now_us() + 1000000ull;
+    struct chs_bitmap_info bi;
+    memset(&bi, 0, sizeof bi);
+    int pr = chs_bitmap_probe(g_chs, g_chsDisplay, CHS_AREA_MAP, &bi);
+    // the family known: found on the unit, kept from an earlier start or set by switch (display source not GUESSED). Before that
+    // the service runs on its generic profile and the box is another family's. The box itself may stay the profile's: the MINI
+    // digital cluster refuses ImageGetSize, so its 356 x 144 is never "measured", and is right.
+    struct chs_caps caps;
+    memset(&caps, 0, sizeof caps);
+    unsigned char fam = chs_caps(g_chs, &caps) == CHS_OK && g_chsDisplay < CHS_DISPLAYS ? caps.display[g_chsDisplay].source : 0;
+    bool known = bi.source == CHS_SRC_MEASURED || fam == CHS_SRC_MEASURED || fam == CHS_SRC_PROFILE;
+    if (pr >= 0 && bi.supported && known) {
+      g_chsProbed = true;
+      unsigned bw = g_chsExt && bi.extended.w ? bi.extended.w : bi.nominal.w, bh = g_chsExt && bi.extended.h ? bi.extended.h : bi.nominal.h;
+      {
+        char m[64];
+        unsigned k = 0;
+        chsAppend(m, k, sizeof m, "hud video: cluster family ");
+        chsAppend(m, k, sizeof m, caps.family[0] ? caps.family : "(not named)");
+        logLine(m);
+      }
+      chsLog("hud video: the map area of the family above, width ", (int)bw, "");
+      chsLog("  height ", (int)bh, "");
+      unsigned fw = g_chsAskW, fh = g_chsAskH;  // back to the asked box when it fits now
+      if (bw && bh && g_chsDisplay == CHS_DISPLAY_CLUSTER) {
+        // The cluster (2.0.0-beta.10): the picture always has the box's shape; one of another aspect (the iPhone told another size
+        // at this start: Connectivity reads alt_screen once) is cropped in its middle (g_hud.cover), never fitted whole into a
+        // smaller picture (up to beta.9 the MINI digital's 800 x 480 became a 240 x 144 one). The MINI digital's box (356 x 144)
+        // is 112 rows high with "Map size" Normal (cpm.cpp mapBox: above the mileage row), whole with Full HUD (cluster_map_full).
+        if (!mapAreaIs(bw & ~3u, bh))
+          mapAreaSave(bw & ~3u, bh);
+        unsigned tw = bw & ~3u, th = bh;
+        if (tw == 356 && th == 144 && !switchOn("cluster_map_full"))
+          th = 112;
+        fw = tw < g_chsAskW ? tw : g_chsAskW, fh = th < g_chsAskH ? th : g_chsAskH;
+        if ((fw & ~3u) != w || fh != h) {
+          chsLog("hud video: the cluster's map box, width ", (int)(fw & ~3u), "");
+          chsLog("  height ", (int)fh, "");
+        }
+      } else if (bw && bh && (g_chsAskW > bw || g_chsAskH > bh)) {
+        fw = bw, fh = pip::hvDiv(g_chsAskH * bw, g_chsAskW);  // fit by width, else by height
+        if (fh > bh)
+          fh = bh, fw = pip::hvDiv(g_chsAskW * bh, g_chsAskH);
+        chsLog("hud video: the map area is smaller than the picture, fitted whole to width ", (int)(fw & ~3u), "");
+        chsLog("  height ", (int)fh, "");
+      }
+      if ((fw & ~3u) != w || fh != h) {
+        g_chsFitW = fw & ~3u, g_chsFitH = fh;
+        return 0;
+      }
+    } else if (pr >= 0 && bi.supported && g_chsGuessLogged++ < 3) {
+      chsLog("hud video: the cluster's family not known yet (source ", fam, "): the map area asked again in 1 s");
+    }
+  }
   struct chs_bitmap b;
   memset(&b, 0, sizeof b);
   b.x = (short)x, b.y = (short)y, b.w = (unsigned short)w, b.h = (unsigned short)h;
@@ -236,10 +445,17 @@ int chsPicture(const unsigned char *bgra, unsigned w, unsigned h, int x, int y) 
   b.flags = g_chsExt ? CHS_BMP_EXTENDED : 0;
   b.pixels = bgra;
   int r = chs_bitmap(g_chs, g_chsDisplay, CHS_AREA_MAP, &b);
-  if (r == 0)
+  g_chsW = w;
+  g_chsH = h;
+  if (r == 0) {
+    g_chsTaken++;
     return 1;
-  if (r == CHS_E_BUSY || r == CHS_E_PENDING)
+  }
+  if (r == CHS_E_BUSY || r == CHS_E_PENDING) {
+    g_chsBusy++;
     return 0;
+  }
+  g_chsBad++;
   chsLog("hud video: chs_bitmap: ", r, "");
   if (r == CHS_E_TOO_BIG) {
     struct chs_limit l;
@@ -272,10 +488,58 @@ pip::HudVideo<pip::UnitApi> g_hud;
 }  // namespace
 
 __attribute__((constructor)) void cpPip() {
+#ifdef CPPIP_CHS
+  // Tester options > Size probe / Sample video (cptest.h): CPM_TEST=size|video, started by the menu plugin
+  if (const char *t = getenv("CPM_TEST")) {
+    pip::g_log = logLine;
+    memset(&g_api, 0, sizeof g_api);
+    if (!g_api.load())
+      _exit(0);
+    pip::HvConfig hc;
+    hc.defaults();
+    char s[64];
+    switchText("hud_video", s, sizeof s);
+    hc.parse(s);
+    if (cpt::runUntil() > (unsigned)(g_api.now_us() >> 20)) {
+      logLine("test: another size probe or sample video is still running");
+      _exit(0);
+    }
+    cpt::runWrite((unsigned)(g_api.now_us() >> 20) + (t[0] == 's' ? 43u : 24u));  // size: 13 steps of 2 s and the set-up; video 15 s
+    cpt::Test<pip::UnitApi> tt;
+    tt.api = &g_api;
+    if (tt.open(hc.display == 1 ? CHS_DISPLAY_CLUSTER : CHS_DISPLAY_HUD)) {
+      if (t[0] == 's')
+        tt.size();
+      else
+        tt.video();
+      tt.close();
+    }
+    unlink(cpt::kRun);
+    _exit(0);
+  }
+#endif
   const char *port = getenv("CPM_PIP_PORT");
   if (!port)
     return;  // preloaded without the probe: nothing
   pip::g_log = logLine;
+  {
+    // spawnle from the stream-111 thread in mm-ipod: the player inherits that thread's priority (above the HMI's 10), and OpenH264
+    // with the colour cut is CPU-bound. Down to 9 before any thread starts (QNX threads inherit it), so the decoder never starves
+    // the HMI or the CarPlay stack while the main screen comes back (reason-248 drops: the stock main-screen SETUP waits 10 s).
+    // Switch `pip_prio` keeps the inherited priority (A/B). getprio / setprio looked up at run time, as rghook's rg_lower_priority.
+    void *lc = dlopen("libc.so.3", 2);
+    int (*gp)(int) = lc ? (int (*)(int))dlsym(lc, "getprio") : 0;
+    int (*sp)(int, int) = lc ? (int (*)(int, int))dlsym(lc, "setprio") : 0;
+    int was = gp ? gp(0) : -1;
+    char pm[64];
+    if (switchOn("pip_prio") || !sp || was <= 9)
+      pip::fmtU(pm, "player: priority kept at ", (unsigned long)(was < 0 ? 0 : was));
+    else {
+      sp(0, 9);
+      pip::fmtU(pm, "player: priority 9, inherited ", (unsigned long)was);
+    }
+    logLine(pm);
+  }
   unsigned p = 0;
   for (const char *s = port; *s >= '0' && *s <= '9'; s++)
     p = p * 10 + (unsigned)(*s - '0');
@@ -288,8 +552,54 @@ __attribute__((constructor)) void cpPip() {
     char s[64];
     switchText("hud_video", s, sizeof s);
     hc.parse(s);
+    hc.hw = switchOn("hud_video_hw");
+    if (switchOn("hud_video_black")) {  // "[max] [tol]", default 80 14: the dark grey ground to black (the HUD shows black as nothing)
+      char b[32];
+      switchText("hud_video_black", b, sizeof b);
+      unsigned v[2] = { 80, 14 }, k = 0;
+      for (const char *q = b; *q && k < 2;) {
+        while (*q && (*q < '0' || *q > '9'))
+          q++;
+        if (!*q)
+          break;
+        unsigned a = 0;
+        while (*q >= '0' && *q <= '9')
+          a = a * 10 + (unsigned)(*q++ - '0');
+        v[k++] = a > 255 ? 255 : a;
+      }
+      hc.blackMax = v[0], hc.blackTol = v[1];
+      logLine("hud video: hud_video_black on: dark grey drawn black");
+    }
+    {  // "Guidance in HUD" / "in cluster" (hud_map_mode 2 / 3) and its "Guidance settings" (hud_guidance_mode): 1 Apple Maps mode, 2 Waze mode
+      char m[8] = { 0 }, g[8] = { 0 };
+      switchText("hud_map_mode", m, sizeof m);
+      switchText("hud_guidance_mode", g, sizeof g);
+      if ((m[0] == '2' || m[0] == '3') && g[0] == '1' && !hc.blackMax) {
+        hc.blackMax = 80, hc.blackTol = 14;
+        logLine("hud video: guidance, Apple Maps mode: the card's grey drawn transparent");
+      } else if ((m[0] == '2' || m[0] == '3') && g[0] == '2') {
+        hc.bar = true;
+        logLine("hud video: guidance, Waze mode: only the top turn bar, the map under it cleared");
+      }
+    }
+    hc.fps = switchOn("hud_video_fps");
+    if (hc.fps)
+      logLine("hud video: hud_video_fps: a picture number 1-100 in the top left corner");
+    hc.eager = switchOn("hud_video_eager");
+    if (hc.eager)
+      logLine("hud video: hud_video_eager: the newest picture as soon as clusterhud is free (no 20 ms gate)");
+    hc.bench = switchOn("hud_video_bench");
+    if (hc.bench)
+      logLine("hud video: hud_video_bench: the last picture again whenever clusterhud is free; pictures every 10 s in this log");
+    logLine(hc.hw ? "hud video: hud_video_hw on: the hardware decoder (a second renderer context), OpenH264 if it fails"
+                  : "hud video: the software decoder (OpenH264)");
 #ifdef CPPIP_CHS
     g_chsDisplay = hc.display == 1 ? CHS_DISPLAY_CLUSTER : CHS_DISPLAY_HUD;
+    if (hc.sender != 1) {  // 2.0.0-beta.7: no MOST sender of this app's own; the old test channel (sender 0) is gone
+      logLine("hud video: sender 0 in hud_video: clusterhud (sender 1) instead");
+      hc.sender = 1;
+    }
+    g_chsAskW = hc.w, g_chsAskH = hc.h;
     pip::HvIo io = { hvPut, hvPending, hvDone, hvClearDone, hvDump, chsPicture, chsIdle, chsEnd, hvNeedKey };
 #else
     pip::HvIo io = { hvPut, hvPending, hvDone, hvClearDone, hvDump, 0, 0, 0, hvNeedKey };
@@ -313,10 +623,26 @@ __attribute__((constructor)) void cpPip() {
     }
     m[k] = 0;
     logLine(m);
-    if (!g_hud.init(&g_api, hc, io) || !g_hud.connectFeed((unsigned short)p))
+    bool ok = g_hud.init(&g_api, hc, io);
+#ifdef CPPIP_CHS
+    if (g_chsDisplay == CHS_DISPLAY_CLUSTER) {  // the cluster's box keeps its shape whatever size the iPhone sends (above)
+      char mm[8] = { 0 };
+      switchText("hud_map_mode", mm, sizeof mm);
+      g_hud.cover = true;
+      g_hud.coverTop = mm[0] == '3';  // Guidance in cluster: the turn card or bar is at the top
+    }
+#endif
+    if (!ok || !g_hud.connectFeed((unsigned short)p))
       logLine("hud video: no feed from the probe");
     else
       while (g_hud.step()) {
+#ifdef CPPIP_CHS
+        if (g_chsFitW) {
+          if (!g_hud.shrink(g_chsFitW, g_chsFitH, g_hud.cover))
+            logLine("hud video: could not shrink the picture to the map area");
+          g_chsFitW = g_chsFitH = 0;
+        }
+#endif
       }
     g_hud.stop();
     _exit(0);

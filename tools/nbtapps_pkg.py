@@ -11,7 +11,7 @@ not kept here) builds, signs and verifies the archive, and its spec/ is the mani
 `cryptography` for a key. The signing key is the author's own (`nbtpkg.py keygen NAME`): keep NAME.key out of every repo; its public
 half is `author.pub` in the package's folder of tom-pryor/nbtapps-packages.
 
-The package holds the plugin files of the HUD-only install (build.sh's plugin/, FILES_HUD of the installer), the installer, and two
+The package holds the plugin files (build.sh's plugin/, FILES of the installer: one set for both modes), the installer, and two
 hooks (nbtapps/hooks/): postInstall runs `carplay-advanced.sh install --mode hud`, preRemove runs `uninstall`. The same input gives
 the same bytes. `record` writes nbtpkg-record.json for the release: the archive and this file are the two assets that the
 catalogue's bot (nbtapps-packages, tools/propose.py) proposes a new version from.
@@ -51,11 +51,11 @@ def installer_value(name):
 
 
 def hud_files():
-    """The plugin files of the HUD-only install, from the installer's own list (FILES_HUD), so the two cannot differ."""
+    """The plugin files of the HUD-only install, from the installer's own list (FILES), so the two cannot differ."""
     with open(INSTALLER) as f:
         text = f.read()
     rghooks = re.search(r"^RGHOOKS='([^']*)'", text, re.M).group(1)
-    raw = re.search(r'^FILES_HUD="([^"]*)"', text, re.M).group(1)
+    raw = re.search(r'^FILES="([^"]*)"', text, re.M).group(1)
     return raw.replace("$RGHOOKS", rghooks).split()
 
 

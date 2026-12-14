@@ -25,6 +25,7 @@ LAYOUTS = Path(os.environ['CPA_LAYOUTS']) if os.environ.get('CPA_LAYOUTS') else 
 HARNESS = r'''
 #include <cstdio>
 #include <cstring>
+#include <cstdlib>
 #include "pbwpatch.h"
 #include "iniwide.h"
 static unsigned char b[1 << 21], o[(1 << 21) + 4096];
@@ -38,11 +39,16 @@ int main(int argc, char **argv) {  // mode in out
   else if (!strcmp(k, "mini1703")) m = pbw::patchFixed(b, n, o);
   else if (!strcmp(k, "bmw1703")) m = pbw::patchCommon1703(b, n, o);
   else if (!strcmp(k, "bmw1607")) m = pbw::patchCommon1607(b, n, o);
+  else if (!strcmp(k, "bmwref")) m = pbw::patchCommonRef(b, n, o);
   else if (!strcmp(k, "bmw006")) return pbw::hasFullscreen006(b, n) ? 0 : 3;
   else if (!strcmp(k, "bmwnamed")) return pbw::hasFullscreenNamed(b, n) ? 0 : 3;
   else if (!strcmp(k, "ini")) m = ini::patch(b, n, o, true, false);
   else if (!strcmp(k, "inibmw")) m = ini::patch(b, n, o, true, false, true);
   else if (!strcmp(k, "conn")) m = ini::patchConn(b, n, o, true, false, 0, false, 0, &w);
+  else if (!strcmp(k, "connbmw")) m = ini::patchConn(b, n, o, true, false, 0, false, 0, &w, 1);
+  else if (!strncmp(k, "connbmw", 7)) m = ini::patchConn(b, n, o, true, false, 0, false, 0, &w, 1, (unsigned)atoi(k + 7));
+  else if (!strcmp(k, "connmini")) m = ini::patchConn(b, n, o, true, false, 0, false, 0, &w, 0);
+  else if (!strcmp(k, "brand")) { printf("%d\n", ini::screenBrand(b, n)); return 0; }
   if (!m) return 3;
   f = fopen(argv[3], "wb");
   fwrite(o, 1, m, f);
@@ -62,6 +68,8 @@ KNOWN = {
     'bmwnamed': ('e860277a07c824355d31b7305c0be953994402372eab69819758458091383656', None),   # 1903-490 Build 41 (issue #10)
     'bmw1703': ('ba7989d773baaa87941e752a94c1d770b68a524cdb8ba0a4b3761fc4ea9cc196',
                 'b9ff4218ba4752286a39bba7e405e21fc1b3b91412c60cdb546fb64d9c487b29'),
+    'bmwref': ('f71d18d4798b85a066b4713d5bd44a024db45169b5f106a485224b8d32de1702',      # 1703-490-1650HA Build 79 (issue #40)
+               '1736eb5a5e6ef6fbd5133dfcf1a6d2b8bf47af67a68877f821161fe7acf973d0'),
     'bmw1607': ('ee50dd548e2e6b4fc2bd59a77863512ca4e76d4103c42298a753908f38372558',
                 '62ba4c592bba9472cf611eb556dffc4197ba8e90b6b8fc376947cc4ed6efe078'),
 }
@@ -181,6 +189,22 @@ def bmw_carplay_1607(slot_w=None, panel_x=None, slot_extra=None):
     return state_1607(ld(4, ld(1, ld(2, b'spec') + ld(2, slot + panel))))
 
 
+# HMI ID5_1703-490-1650HA Build 79 (BMW F22, issue #40): names as indices (as 1607), the CarPlay state shaped as 1703 Build 139's
+# (the slot's width the reference smallScreenW); the indices are Build 79's
+def bmw_carplay_ref(slot_w=None, panel_x=None, slot_h=None, id=26192, w=23606):
+    slot_w = nref(w) if slot_w is None else slot_w
+    panel_x = nref(w) if panel_x is None else panel_x
+    slot = vec3(slot_w, nref(21653), nref(4272, 1) if slot_h is None else slot_h)
+    size = vec3(nref(21546), nref(21653), nref(3499))           # the panel's size: no own (kind 1) height, not a slot
+    panel = vec3(panel_x, lit(0), nref(21540))
+    return state_1607(ld(4, ld(1, ld(2, b'spec') + ld(2, slot + size + panel))), id=id)
+
+
+def a4a_ref():                  # Build 79's A4A state: a literal 819 slot, its panel at another reference
+    body = vec3(lit(819.0), nref(21653), nref(3499)) + vec3(nref(21541), lit(0), nref(21540))
+    return state_1607(ld(4, ld(1, ld(2, b'spec') + ld(2, body))), id=26188)
+
+
 def other_state_1703():         # another state with the same side-panel position: only the CarPlay state may change
     panel = widget('ContentPreview', vec3(ref('contentPreviewW', 4), ref('defaultD', 4), ref('contentPreviewH', 4)),
                    vec3(ref('smallScreenW', 4), lit(0), ref('contentPreviewMB', 4)))
@@ -210,7 +234,7 @@ class Layout(unittest.TestCase):
         r = subprocess.run([str(self.exe), mode, str(src), str(out)], capture_output=True)
         self.assertIn(r.returncode, (0, 3), r.stderr)
         self.last_stdout = r.stdout.decode().strip()
-        if mode in ('bmw006', 'bmwnamed'):
+        if mode in ('bmw006', 'bmwnamed', 'brand'):
             return r.returncode == 0
         return out.read_bytes() if r.returncode == 0 else None
 
@@ -251,6 +275,31 @@ class Layout(unittest.TestCase):
         self.assertIsNone(self.run_h('bmw1607', bmw_carplay_1607(panel_x=nref(19002))))  # panel elsewhere
         self.assertIsNone(self.run_h('bmw1607', b'\x0a\x05abc'))                       # not protobuf
         self.assertIsNotNone(self.run_h('bmw1607', bmw_carplay_1607()))
+
+    def test_bmwref_synthetic(self):
+        other = state_1607(ld(2, vi(1, 8)), id=26193)
+        src = a4a_ref() + bmw_carplay_ref() + other
+        out = self.run_h('bmwref', src)
+        want = a4a_ref() + bmw_carplay_ref(slot_w=lit(1440.0), panel_x=lit(2000.0)) + other
+        self.assertEqual(out, want)
+        self.assertEqual(len(out), len(src) + 2)                            # two references (3-byte indices) -> literals
+        decodes_fully(self, out)
+        self.assertIsNone(self.run_h('bmwref', out))                        # already changed: refused
+        self.assertEqual(self.run_h('bmwref', bmw_carplay_ref(id=30001, w=300)),     # other indices: found by shape
+                         bmw_carplay_ref(slot_w=lit(1440.0), panel_x=lit(2000.0), id=30001, w=300))
+
+    def test_bmwref_refuses_unexpected(self):
+        self.assertIsNone(self.run_h('bmwref', a4a_ref()))                                   # no CarPlay state
+        self.assertIsNone(self.run_h('bmwref', bmw_carplay_ref() * 2))                       # two CarPlay states
+        self.assertIsNone(self.run_h('bmwref', bmw_carplay_ref(id=26192) + bmw_carplay_ref(id=26199, w=23607)))  # two slots
+        self.assertIsNone(self.run_h('bmwref', bmw_carplay_ref(panel_x=nref(23607))))        # panel at another reference
+        self.assertIsNone(self.run_h('bmwref', bmw_carplay_ref(slot_h=nref(4272, 4))))       # no own height: not the slot
+        self.assertIsNone(self.run_h('bmwref', bmw_carplay_ref(slot_w=lit(900.0))))          # 1607's literal slot
+        self.assertIsNone(self.run_h('bmwref', bmw_carplay_1607()))                          # 1607's layout: patchCommon1607's
+        self.assertIsNone(self.run_h('bmwref', bmw_carplay_1703()))                          # named (1703 Build 139): never
+        self.assertIsNone(self.run_h('bmwref', b'\x0a\x05abc'))                              # not protobuf
+        self.assertIsNone(self.run_h('bmw1607', bmw_carplay_ref()))                          # and the other patches leave it
+        self.assertIsNone(self.run_h('bmw1703', bmw_carplay_ref()))
 
     def test_bmw006_synthetic(self):
         def ix(i, kind):
@@ -301,6 +350,39 @@ class Layout(unittest.TestCase):
             self.assertIn('\nWidth=%d\nHeight=480\nPhysicalWidth=%d\n' % want, out)
             self.assertIn('dstw=%d&' % dst, out)
             self.assertEqual(self.last_stdout, 'Width=%d' % want[0])
+
+    def test_conn_by_layout(self):
+        """The HMI's layout decides the size: a BMW (common layout, whole screen at x 0) by the screen's height, whichever section
+        Connectivity picked; the MINI layout always 1184 / 1180."""
+        def conn(w, h):
+            return ('[General]\nName=x\n[Screen]\nUUID=1\nWidth=%d\nHeight=%d\nPhysicalWidth=100\n'
+                    'VideoURL=screen:/any?dstx=0&dstw=%d&dsth=%d\n[KnobInput]\nPrimaryInput=YES\n' % (w, h, w, h)).encode()
+        for w, h, want in ((900, 540, (1440, 242)), (800, 480, (1280, 208)), (750, 480, (1280, 208)),
+                           (711, 480, (1280, 208)), (1024, 540, (1440, 242))):
+            out = self.run_h('connbmw', conn(w, h)).decode()
+            self.assertIn('\nWidth=%d\nHeight=%d\nPhysicalWidth=%d\n' % (want[0], h, want[1]), out)
+            self.assertIn('dstx=0&dstw=%d&' % want[0], out)
+            self.assertEqual(self.last_stdout, 'Width=%d' % want[0])
+        # the display's own width (CID_DISPLAY_RES) wins over the section: an 8.8" coded 900_540 stays 1280, a 6.5" stays 800
+        for disp, w, h, want in ((1280, 900, 540, (1280, 208)), (1440, 800, 480, (1440, 242)), (800, 800, 480, (800, 131)),
+                                 (1920, 800, 480, (1280, 208))):
+            out = self.run_h('connbmw%d' % disp, conn(w, h)).decode()
+            self.assertIn('\nWidth=%d\n' % want[0], out)
+            self.assertIn('\nPhysicalWidth=%d\n' % want[1], out)
+            self.assertIn('dstx=0&dstw=%d&' % want[0], out)
+        for w, h in ((900, 540), (800, 480), (750, 480)):
+            out = self.run_h('connmini', conn(w, h)).decode()
+            self.assertIn('\nWidth=1184\nHeight=%d\nPhysicalWidth=194\n' % h, out)
+            self.assertIn('dstw=1180&', out)
+
+    def test_screen_brand(self):
+        def brand(w):
+            self.run_h('brand', ('[General]\nWidth=5\n[Screen]\r\nUUID=1\r\nWidth=%d\r\nHeight=480\r\n' % w).encode())
+            return int(self.last_stdout)
+        for w, want in ((900, 1), (800, 1), (1440, 1), (1280, 1), (750, 0), (711, 0), (1184, 0), (1024, -1)):
+            self.assertEqual(brand(w), want, w)
+        self.run_h('brand', b'[General]\nWidth=800\n')
+        self.assertEqual(int(self.last_stdout), -1)                         # no [Screen]
 
     # ---- real files (CPA_LAYOUTS) -----------------------------------------------------------------------------------------------------
     def find(self, build, tail):
@@ -386,6 +468,27 @@ class Layout(unittest.TestCase):
         self.assertIn(vec3(lit(2000), lit(0), ref('contentPreviewMB', 4)), st)
         self.assertIsNone(self.run_h('bmw1703', out))
         for mode in ('mini006', 'mini1703'):
+            self.assertIsNone(self.run_h(mode, src), mode)
+        self.assertFalse(self.run_h('bmw006', src))
+
+    def test_real_bmwref(self):
+        """<CPA_LAYOUTS>/1703-490-1650HA_Build_79/.../ro/common/widget/generated/Spec_State_Merged.pbw (BMW F22, issue #40)."""
+        src = self.find('1703-490-1650HA_Build_79', 'ro/common/widget/generated/Spec_State_Merged.pbw')
+        out = self.run_h('bmwref', src)
+        self.assertEqual(len(out), len(src) + 2)                            # two 3-byte references -> literals
+        decodes_fully(self, out)
+        self.check_known('bmwref', src, out)
+        a, b = parse(src), parse(out)
+        changed = [i for i, (x, y) in enumerate(zip(a, b)) if x != y]
+        self.assertEqual(len(a), len(b))
+        self.assertEqual(len(changed), 1)                                   # only the CarPlay state
+        if hashlib.sha256(src).hexdigest() == KNOWN['bmwref'][0]:
+            st = b[changed[0]][2]
+            self.assertEqual(st[:6], ld(1, vi(1, 26192)))                   # header: the CarPlay state (26192)
+            self.assertIn(vec3(lit(1440), nref(21653), nref(4272, 1)), st)
+            self.assertIn(vec3(lit(2000), lit(0), nref(21540)), st)
+        self.assertIsNone(self.run_h('bmwref', out))
+        for mode in ('bmw1703', 'bmw1607', 'mini006', 'mini1703'):
             self.assertIsNone(self.run_h(mode, src), mode)
         self.assertFalse(self.run_h('bmw006', src))
 

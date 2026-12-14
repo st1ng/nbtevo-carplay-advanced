@@ -63,6 +63,7 @@
 #define AS_TYPE_MAIN 110
 #define AS_TYPE_ALT  111
 #define AS_UUID      "4c50a7e2-91d3-4f0b-8e6a-2b7d5c19f304" /* made up for this probe */
+#define AS_UUID2     "4c50a7e2-91d3-4f0b-8e6a-2b7d5c19f305" /* the second alternate display (alt_screen2), made up too */
 #define AS_MAP_URL   "maps:/car/instrumentcluster/map"      /* LIVI's CLUSTER_MAP_URL */
 
 typedef void *(*as_prop_fn)(void *, u32, void *, void *, int *);
@@ -186,16 +187,18 @@ static int as_cf_load(void) {
   return 1;
 }
 
-/* the switch file alt_screen_url: its first word (printable, no spaces) into out (sizeof g_as_url); 1 if there was one */
-static int as_url_file(char *out) {
+/* a switch file's first word (printable, no spaces) into out (cap bytes); 1 if there was one */
+static int as_word_file(const char *name, char *out, unsigned long cap) {
   static const char *const dirs[2] = { "/var/opt/hmi/data/rw/carplaymenu/", "/fs/sda1/opt/hmi/data/ID5/carplaymenu/" };
   for (int i = 0; i < 2; i++) {
     char p[128], b[sizeof g_as_url];
-    snprintf(p, sizeof p, "%salt_screen_url", dirs[i]);
+    if (cap > sizeof b)
+      cap = sizeof b;
+    snprintf(p, sizeof p, "%s%s", dirs[i], name);
     int fd = open(p, 0);
     if (fd < 0)
       continue;
-    long n = read(fd, b, sizeof b - 1);
+    long n = read(fd, b, (long)cap - 1);
     close(fd);
     long a = 0, e;
     while (a < n && (b[a] == ' ' || b[a] == '\t' || b[a] == '\r' || b[a] == '\n'))
@@ -210,6 +213,10 @@ static int as_url_file(char *out) {
     return 0;
   }
   return 0;
+}
+/* the switch file alt_screen_url: its first word into out (sizeof g_as_url); 1 if there was one */
+static int as_url_file(char *out) {
+  return as_word_file("alt_screen_url", out, sizeof g_as_url);
 }
 /* the switch file alt_screen_url into g_as_url; absent or empty: the default stays */
 static void as_read_url(void) {
@@ -226,7 +233,7 @@ static int as_on(void) {
   if (flag_set("alt_screen")) {
     int v[10];
     int k = switch_numsn("alt_screen", v, 10);
-    if (k >= 2 && v[0] >= 64 && v[0] <= 3840 && v[1] >= 64 && v[1] <= 2160) {
+    if (k >= 2 && v[0] >= 64 && v[0] <= 3840 && v[1] >= 16 && v[1] <= 2160) { /* 16: strips like the 6WB cluster's 305 x 44 */
       g_as_w = v[0];
       g_as_h = v[1];
     }
@@ -299,6 +306,9 @@ static void as_log(const char *s) {
 
 static int as_is(const void *o, u32 type);
 static const char *as_text(const void *s, char *b, long n);
+static int as_eq(const char *a, const char *b);
+static int as_zoom_wanted(void);
+static void as_zoom_uuid(const void *displays);
 
 /* a CF object as text into o (cap bytes), depth-limited; strings quoted, data as its length */
 struct as_out {
@@ -441,19 +451,30 @@ static void *as_rect(int w, int h, int x, int y) {
   return r;
 }
 
+/* the main alternate display; as_alt_display_of: any size and uuid (alt_screen2's second one) */
+static void *as_alt_display_of(const char *uuid, int w, int h);
 static void *as_alt_display(void) {
+  return as_alt_display_of(AS_UUID, g_as_w, g_as_h);
+}
+/* "Force HUD black" on: the user's switch hud_black, or hud_black_forced, which the menu writes while Guidance in HUD runs in
+   Apple Maps or Waze mode (their grey card and black bar need the dark appearance to be cut out of the picture) */
+static int as_black_on(void) {
+  return flag_set("hud_black") || flag_set("hud_black_forced");
+}
+
+static void *as_alt_display_of(const char *uuid, int w, int h) {
   void *d = g_cf.dict_new(0, 0, g_cf.key_cb, g_cf.val_cb);
   if (!d)
     return 0;
-  void *u = g_cf.str(0, AS_UUID, AS_UTF8);
+  void *u = g_cf.str(0, uuid, AS_UTF8);
   as_set(d, "uuid", u);
   if (u)
     g_cf.release(u);
   as_set_int(d, "type", AS_TYPE_ALT);
-  as_set_int(d, "widthPixels", g_as_w);
-  as_set_int(d, "heightPixels", g_as_h);
-  as_set_int(d, "widthPhysical", udiv((u32)g_as_w * 254u, (u32)g_as_dpi * 10u)); /* g_as_dpi dots an inch, in mm */
-  as_set_int(d, "heightPhysical", udiv((u32)g_as_h * 254u, (u32)g_as_dpi * 10u));
+  as_set_int(d, "widthPixels", w);
+  as_set_int(d, "heightPixels", h);
+  as_set_int(d, "widthPhysical", udiv((u32)w * 254u, (u32)g_as_dpi * 10u)); /* g_as_dpi dots an inch, in mm */
+  as_set_int(d, "heightPhysical", udiv((u32)h * 254u, (u32)g_as_dpi * 10u));
   as_set_int(d, "maxFPS", g_as_fps ? g_as_fps : g_as_ext == 2 ? 60 : 30);
   as_set_int(d, "features", g_as_ext == 2 ? 10 : 0); /* LIVI: high-fidelity touch 0x08 | knobs 0x02 */
   if (g_as_ext == 2) {
@@ -463,10 +484,13 @@ static void *as_alt_display(void) {
     as_set(d, "adjacentViewAreas", adj);
     if (adj)
       g_cf.release(adj);
-    as_set_int(d, "uiAppearanceMode", 0);
-    as_set_int(d, "uiAppearanceSetting", 0);
-    as_set_int(d, "mapAppearanceMode", g_as_map_app < 0 ? 0 : g_as_map_app);
-    as_set_int(d, "mapAppearanceSetting", g_as_map_app < 0 ? 0 : g_as_map_app);
+    /* "Force HUD black" (hud_black): dark (mode 1), always (setting 2) from the start, as LIVI's info.rs describes a dark cluster;
+       as_black sends the same as commands after showUI */
+    int black = as_black_on();
+    as_set_int(d, "uiAppearanceMode", black);
+    as_set_int(d, "uiAppearanceSetting", black ? 2 : 0);
+    as_set_int(d, "mapAppearanceMode", black ? 1 : g_as_map_app < 0 ? 0 : g_as_map_app);
+    as_set_int(d, "mapAppearanceSetting", black ? 2 : g_as_map_app < 0 ? 0 : g_as_map_app);
   }
   if (g_as_show == 2) { /* LIVI's info.rs display(): initialURL in the display's entry */
     void *url = g_cf.str(0, g_as_url, AS_UTF8);
@@ -474,7 +498,7 @@ static void *as_alt_display(void) {
     if (url)
       g_cf.release(url);
   }
-  void *view = as_rect(g_as_w, g_as_h, 0, 0), *safe = as_rect(g_as_w, g_as_h, 0, 0);
+  void *view = as_rect(w, h, 0, 0), *safe = as_rect(w, h, 0, 0);
   void *views = g_cf.array_new(0, 0, g_cf.array_cb);
   if (view && safe && views) {
     as_set(view, "safeArea", safe);
@@ -483,6 +507,23 @@ static void *as_alt_display(void) {
       as_set(view, "viewAreaSupportsFocusTransfer", g_cf.no);
     }
     g_cf.append(views, view);
+    /* switch alt_view2 "<w> <h> <x> <y>": a second view area (its safe area the same), for updateViewArea {uuid, viewAreaIndex 1} */
+    int v2[4];
+    if (switch_numsn("alt_view2", v2, 4) == 4 && v2[0] > 0 && v2[1] > 0) {
+      void *view2 = as_rect(v2[0], v2[1], v2[2], v2[3]), *safe2 = as_rect(v2[0], v2[1], v2[2], v2[3]);
+      if (view2 && safe2) {
+        as_set(view2, "safeArea", safe2);
+        if (g_as_ext == 2) {
+          as_set(view2, "viewAreaTransitionControl", g_cf.no);
+          as_set(view2, "viewAreaSupportsFocusTransfer", g_cf.no);
+        }
+        g_cf.append(views, view2);
+      }
+      if (view2)
+        g_cf.release(view2);
+      if (safe2)
+        g_cf.release(safe2);
+    }
     as_set(d, "viewAreas", views);
     as_set_int(d, "initialViewArea", 0);
   }
@@ -505,6 +546,13 @@ static void *as_displays(void *r) {
   void *arr = g_cf.array_new(0, 0, g_cf.array_cb);
   void *main1 = g_cf.dict_copy(0, 0, main0);
   void *alt = as_alt_display();
+  /* Test switch alt_screen2 "w h": a second alternate display (does the iPhone set up two streams 111, e.g. the HUD and the 6WB
+     cluster's top strip at once? iDrive 8 lists two: KOMBI_DISPLAY and STAGE_DISPLAY). Probe only: a SETUP with two streams 111 is
+     refused whole by the take path (it takes one), so the alternate screen may stop; the SETUP request in the log is the answer. */
+  int v2[2], alt2w = 0, alt2h = 0;
+  if (switch_numsn("alt_screen2", v2, 2) == 2 && v2[0] >= 64 && v2[0] <= 3840 && v2[1] >= 16 && v2[1] <= 2160)
+    alt2w = v2[0], alt2h = v2[1];
+  void *alt2 = alt2w ? as_alt_display_of(AS_UUID2, alt2w, alt2h) : 0;
   if (!arr || !main1 || !alt) {
     if (arr)
       g_cf.release(arr);
@@ -512,6 +560,8 @@ static void *as_displays(void *r) {
       g_cf.release(main1);
     if (alt)
       g_cf.release(alt);
+    if (alt2)
+      g_cf.release(alt2);
     return r;
   }
   int err = 0;
@@ -522,17 +572,417 @@ static void *as_displays(void *r) {
   for (long i = 1; i < g_cf.count(r); i++) /* (the stock list has one) */
     g_cf.append(arr, g_cf.at(r, i));
   g_cf.append(arr, alt);
+  if (alt2)
+    g_cf.append(arr, alt2);
   g_cf.release(main1);
   g_cf.release(alt);
+  if (alt2)
+    g_cf.release(alt2);
   g_cf.release(r); /* main0 belonged to r: not used after this */
   if (as_due()) {
-    char b[128];
-    snprintf(b, sizeof b, "displays: main %dx%d, alternate %dx%d added (%d entries)", (int)w, (int)h, g_as_w, g_as_h,
+    char b[160], b2[48];
+    b2[0] = 0;  // not = "": that zeroes all 48 bytes through __aeabi_memclr8, which the unit's libc lacks
+    if (alt2)
+      snprintf(b2, sizeof b2, ", second alternate %dx%d (alt_screen2)", alt2w, alt2h);
+    snprintf(b, sizeof b, "displays: main %dx%d, alternate %dx%d added%s (%d entries)", (int)w, (int)h, g_as_w, g_as_h, b2,
              (int)g_cf.count(arr));
     as_log(b);
   }
   as_log_obj("displays as sent:", arr);
   return arr;
+}
+
+/* ---- corner masks (test switch corner_mask) -----------------------------------------------------------------------------------------
+ * Apple's receiver R16 (iDrive 8 450.14, IDC23 / IDCEVO 480.7.1) has a display feature cornerMasks. The receiver announces it with
+ * cornerMasks true in the display entry. The iPhone then puts topLeftCornerMask, a PNG of one corner (40 x 40 8-bit grayscale in BMW's
+ * samples: 0 = cut away, 255 = shown), in its SETUP request for the screen stream. The receiver applies that mask to the video's
+ * corners itself. Evidence: IDC23 libcarplay_plugin.so AirPlayReceiverSessionSetup 0x190740 (CFLDictionaryContainsKey /
+ * CFDictionaryCopyData of topLeftCornerMask on the stream's request entry, kept at stream + 0x50) -> AirPlayReceiverSessionScreen_
+ * SetCornerMask 0x1986cc -> BMW's ScreenStreamSetCornerMask -> onCornerMask -> the Java video surface (CornerMaskCallback, which
+ * caches it). It does not tell the iPhone about the screen's own corners: that is safeArea / viewAreas.
+ * iDrive 8 only reads /etc/cinemo/CornerMask.png (40 x 40, as IDC23's dummy_corner_mask.png) in its carplay daemon: whether it is ever
+ * sent the other way, to the iPhone, is not shown, so the switch can test both directions.
+ * Switch file corner_mask "[radius 0 | 8..200] [where 0|1|2]": the feature announced on the main display, and what the iPhone sends
+ * kept in /dev/shmem/corner_mask.png (nothing applies it: Connectivity draws the video unmasked). With a radius, also the other
+ * direction: our own topLeftCornerMask (a radius x radius anti-aliased quarter circle, PNG; or the settings folder's corner_mask.png,
+ * at most 64 KB) in the SETUP answer for stream 110: where 0 its stream-110 entry of "streams", 1 the answer's top level, 2 both.
+ * Works with or without the alt_screen probe; read once (Restart to apply). Log lines "corner: ...". */
+static int g_cm_state = -1, g_cm_r, g_cm_where;
+static u8 *g_cm_png;
+static u32 g_cm_len;
+static const u8 *(*g_cm_bytes)(const void *);
+static void *(*g_cm_data_new)(void *, long);
+static void (*g_cm_data_append)(void *, const u8 *, long);
+static u32 cm_crc(u32 c, const u8 *p, u32 n) {
+  static u32 t[256];
+  if (!t[1])
+    for (u32 i = 0; i < 256; i++) {
+      u32 v = i;
+      for (int k = 0; k < 8; k++)
+        v = v & 1 ? 0xedb88320u ^ (v >> 1) : v >> 1;
+      t[i] = v;
+    }
+  c = ~c;
+  for (u32 i = 0; i < n; i++)
+    c = t[(c ^ p[i]) & 255] ^ (c >> 8);
+  return ~c;
+}
+static void cm_be(u8 *o, u32 v) {
+  o[0] = (u8)(v >> 24), o[1] = (u8)(v >> 16), o[2] = (u8)(v >> 8), o[3] = (u8)v;
+}
+static u32 cm_chunk(u8 *o, const char *type, const u8 *d, u32 n) {
+  cm_be(o, n);
+  memcpy(o + 4, type, 4);
+  if (n)
+    memcpy(o + 8, d, n);
+  cm_be(o + 8 + n, cm_crc(0, o + 4, n + 4));
+  return n + 12;
+}
+/* the top-left quarter of a circle of radius r as a grayscale PNG (deflate "stored" blocks: no compressor needed); malloc'd */
+static u8 *cm_make_png(int r, u32 *len) {
+  u32 row = (u32)r + 1, raw_n = row * (u32)r;
+  u8 *raw = (u8 *)malloc(raw_n);
+  u32 blocks = (raw_n + 65534) / 65535, z_n = 2 + raw_n + blocks * 5 + 4;
+  u8 *z = (u8 *)malloc(z_n), *png = (u8 *)malloc(8 + 25 + 12 + z_n + 12);
+  if (!raw || !z || !png) {
+    free(raw), free(z), free(png);
+    return 0;
+  }
+  long long rr = (long long)r * r * 64; /* r^2 in 1/8-pixel units squared */
+  for (int y = 0; y < r; y++) {
+    raw[y * row] = 0; /* filter: none */
+    for (int x = 0; x < r; x++) {
+      int in = 0; /* 4 x 4 samples; the circle's centre is the corner's inner end (r, r) */
+      for (int sy = 0; sy < 4; sy++)
+        for (int sx = 0; sx < 4; sx++) {
+          long long dx = (long long)r * 8 - (x * 8 + 1 + sx * 2), dy = (long long)r * 8 - (y * 8 + 1 + sy * 2);
+          in += dx * dx + dy * dy <= rr;
+        }
+      raw[y * row + 1 + x] = (u8)(in * 255 / 16);
+    }
+  }
+  u32 a = 1, b = 0, w = 0;
+  for (u32 i = 0; i < raw_n; i++)
+    a = (a + raw[i]) % 65521, b = (b + a) % 65521;
+  z[w++] = 0x78, z[w++] = 0x01;
+  for (u32 i = 0; i < raw_n;) {
+    u32 n = raw_n - i > 65535 ? 65535 : raw_n - i;
+    z[w++] = i + n == raw_n;
+    z[w++] = (u8)n, z[w++] = (u8)(n >> 8), z[w++] = (u8)~n, z[w++] = (u8)(~n >> 8);
+    memcpy(z + w, raw + i, n);
+    w += n, i += n;
+  }
+  cm_be(z + w, (b << 16) | a);
+  w += 4;
+  static const u8 sig[8] = { 0x89, 'P', 'N', 'G', 13, 10, 26, 10 };
+  u8 ihdr[13];
+  cm_be(ihdr, (u32)r), cm_be(ihdr + 4, (u32)r);
+  ihdr[8] = 8, ihdr[9] = 0, ihdr[10] = 0, ihdr[11] = 0, ihdr[12] = 0; /* 8-bit grayscale */
+  u32 n = 0;
+  memcpy(png, sig, 8);
+  n = 8;
+  n += cm_chunk(png + n, "IHDR", ihdr, 13);
+  n += cm_chunk(png + n, "IDAT", z, w);
+  n += cm_chunk(png + n, "IEND", 0, 0);
+  free(raw), free(z);
+  *len = n;
+  return png;
+}
+/* corner_mask.png from the settings folder, if there is one (<= 64 KB, starts with the PNG signature) */
+static u8 *cm_file_png(u32 *len) {
+  static const char *const dirs[2] = { "/var/opt/hmi/data/rw/carplaymenu/", "/fs/sda1/opt/hmi/data/ID5/carplaymenu/" };
+  for (int i = 0; i < 2; i++) {
+    char p[128];
+    snprintf(p, sizeof p, "%scorner_mask.png", dirs[i]);
+    int fd = open(p, 0);
+    if (fd < 0)
+      continue;
+    u8 *b = (u8 *)malloc(65536 + 1);
+    long n = b ? read(fd, b, 65536 + 1) : -1;
+    close(fd);
+    if (n > 8 && n <= 65536 && b[0] == 0x89 && b[1] == 'P' && b[2] == 'N' && b[3] == 'G') {
+      *len = (u32)n;
+      return b;
+    }
+    free(b);
+    log_text("corner: corner_mask.png ignored (not a PNG, or over 64 KB): the generated mask is used");
+  }
+  return 0;
+}
+static int as_corner_wanted(void) {
+  if (g_cm_state < 0) {
+    g_cm_state = 0;
+    int v[2] = { 0, 0 }, k = switch_numsn("corner_mask", v, 2);
+    if (flag_set("corner_mask") && (g_cf.str || as_cf_load()) && g_cf.yes && g_cf.data_type && g_cf.data_len) {
+      void *h = dlopen("libconn_carplay.so", 2);
+      g_cm_bytes = h ? (const u8 *(*)(const void *))dlsym(h, "CFDataGetBytePtr") : 0;
+      g_cm_data_new = h ? (void *(*)(void *, long))dlsym(h, "CFDataCreateMutable") : 0;
+      g_cm_data_append = h ? (void (*)(void *, const u8 *, long))dlsym(h, "CFDataAppendBytes") : 0;
+      g_cm_state = g_cm_bytes ? 1 : 0;
+      char b[200];
+      if (g_cm_state && k >= 1 && v[0] >= 8 && v[0] <= 200) {
+        g_cm_r = v[0];
+        g_cm_where = k >= 2 && v[1] <= 2 ? v[1] : 0;
+        int file = 0;
+        if ((g_cm_png = cm_file_png(&g_cm_len)))
+          file = 1;
+        else
+          g_cm_png = cm_make_png(g_cm_r, &g_cm_len);
+        if (!g_cm_png || !g_cm_data_new || !g_cm_data_append)
+          g_cm_r = 0;
+        else {
+          snprintf(b, sizeof b, "corner: also sending ours: %s %u bytes in the SETUP answer's %s", file ? "corner_mask.png" : "generated",
+                   g_cm_len, g_cm_where == 0 ? "stream 110 entry" : g_cm_where == 1 ? "top level" : "stream 110 entry and top level");
+          log_text(b);
+        }
+      } else
+        g_cm_r = 0;
+      log_text(g_cm_state ? "corner: on: cornerMasks true on the main display; the iPhone's topLeftCornerMask goes to /dev/shmem/corner_mask.png"
+                          : "corner: off (CFDataGetBytePtr / CFDataGetLength or kCFLBooleanTrue not found)");
+    }
+  }
+  return g_cm_state == 1;
+}
+/* ---- main view area (test switch main_view) ------------------------------------------------------------------------------------
+ * A display entry may carry viewAreas: rectangles of the display the iPhone may draw into, each with a safeArea, the part where it
+ * keeps its controls (dock, buttons, status bar, text); the receiver picks one with initialViewArea and may switch at run time
+ * (updateViewArea {uuid, viewAreaIndex}). For a screen with rounded corners (the MINI's): one view area of the whole display and a
+ * safe area inset from the corners, so the map is drawn under them and the controls stay clear.
+ * Switch file main_view "<left> <right> [top] [bottom] [extendedFeatures 0|1]": the safe area's insets in pixels of the main display
+ * (its widthPixels / heightPixels as Connectivity says them: 1184 x 480 with the MINI's Full-screen, or what screen_size says); each
+ * inset less than a third of the side. Fifth number 1: "viewAreas" also added to /info's extendedFeatures (the alt_screen probe's
+ * third number 1 added it with altScreen, and the iPhone tore the session down after /info, car 2026-11-30; the alternate display's
+ * view areas have worked without it since). Works with or without the probe; read once (Restart to apply). Log lines "view: ...". */
+static int g_mv_state = -1, g_mv[6];
+static int as_view_wanted(void) {
+  if (g_mv_state < 0) {
+    g_mv_state = 0;
+    int k = switch_numsn("main_view", g_mv, 6);
+    if (k >= 2 && (g_cf.str || as_cf_load())) {
+      g_mv_state = 1;
+      char b[160];
+      snprintf(b, sizeof b, "view: on: main display safe area inset left %d right %d top %d bottom %d%s", g_mv[0], g_mv[1], g_mv[2], g_mv[3],
+               g_mv[4] == 1 ? ", viewAreas in extendedFeatures" : "");
+      log_text(b);
+    }
+  }
+  return g_mv_state == 1;
+}
+/* the main entry m (a mutable copy): one view area of its whole size, the safe area inset; 0 if the insets do not fit */
+static int as_view_set(void *m) {
+  int e = 0;
+  long long w = as_get_int(m, "widthPixels", &e), h = as_get_int(m, "heightPixels", &e);
+  char b[160];
+  if (e || w < 64 || h < 64 || g_mv[0] * 3 >= w || g_mv[1] * 3 >= w || g_mv[2] * 3 >= h || g_mv[3] * 3 >= h) {
+    snprintf(b, sizeof b, "view: main display %lldx%lld: insets %d %d %d %d do not fit (each under a third of the side): left as it was", w,
+             h, g_mv[0], g_mv[1], g_mv[2], g_mv[3]);
+    log_text(b);
+    return 0;
+  }
+  void *view = as_rect((int)w, (int)h, 0, 0), *safe = as_rect((int)w - g_mv[0] - g_mv[1], (int)h - g_mv[2] - g_mv[3], g_mv[0], g_mv[2]);
+  void *views = g_cf.array_new(0, 0, g_cf.array_cb);
+  int ok = view && safe && views;
+  if (ok) {
+    /* drawUIOutsideSafeArea (type 110 only, inside safeArea): the iPhone draws its content up to the view area's edges and keeps only
+       its controls in the safe area; without it the margins stay black (car 2026-12-11). Apple R16 480.7.1 in IDC23
+       libcarplay_plugin.so AirPlayScreenDictSetViewAreas 0x196b04; LIVI info.rs sets it true too. */
+    /* sixth number: 1 = drawUIOutsideSafeArea true (the iPhone leaves the margins transparent for the car's own UI: wallpaper to the
+       edges, the app in a rounded card), 2 = false, 0 / none = not sent (black margins) */
+    if (g_mv[5] == 1 || g_mv[5] == 2)
+      as_set(safe, "drawUIOutsideSafeArea", g_mv[5] == 1 ? g_cf.yes : g_cf.no);
+    as_set(view, "safeArea", safe);
+    /* the type-110 keys BMW's R16 receiver always puts on a main view area (IDC23 AirPlayScreenDictSetViewAreas 0x1969dc); without
+       them the iPhone ended sessions that had both a view area and corner masks (car 2026-12-11) */
+    if (g_cf.no) {
+      as_set(view, "viewAreaTransitionControl", g_cf.no);
+      as_set(view, "viewAreaSupportsFocusTransfer", g_cf.no);
+    }
+    g_cf.append(views, view);
+    as_set(m, "viewAreas", views);
+    as_set_int(m, "initialViewArea", 0);
+    static int logged;
+    if (!logged++) {
+      snprintf(b, sizeof b, "view: main display %lldx%lld: view area %lldx%lld at 0,0, safe area %lldx%lld at %d,%d", w, h, w, h,
+               w - g_mv[0] - g_mv[1], h - g_mv[2] - g_mv[3], g_mv[0], g_mv[2]);
+      log_text(b);
+    }
+  }
+  void *rel[] = { view, safe, views };
+  for (u32 i = 0; i < 3; i++)
+    if (rel[i])
+      g_cf.release(rel[i]);
+  return ok;
+}
+/* /info: "viewAreas" added to extendedFeatures (main_view's fifth number 1); info is released when replaced */
+static void *as_view_info(void *info) {
+  if (!as_view_wanted() || g_mv[4] != 1 || !as_is(info, g_cf.dict_type()))
+    return info;
+  const void *ext = as_get(info, "extendedFeatures");
+  char t[48];
+  if (as_is(ext, g_cf.array_type()))
+    for (long i = 0; i < g_cf.count(ext); i++)
+      if (as_eq(as_text(g_cf.at(ext, i), t, sizeof t), "viewAreas"))
+        return info;
+  void *copy = g_cf.dict_copy(0, 0, info), *arr = g_cf.array_new(0, 0, g_cf.array_cb), *s1 = g_cf.str(0, "viewAreas", AS_UTF8);
+  if (copy && arr && s1) {
+    if (as_is(ext, g_cf.array_type()))
+      for (long i = 0; i < g_cf.count(ext); i++)
+        g_cf.append(arr, g_cf.at(ext, i));
+    g_cf.append(arr, s1);
+    as_set(copy, "extendedFeatures", arr);
+    g_cf.release(info);
+    info = copy;
+    copy = 0;
+    log_text("view: info: viewAreas added to extendedFeatures");
+  }
+  void *rel[] = { copy, arr, s1 };
+  for (u32 i = 0; i < 3; i++)
+    if (rel[i])
+      g_cf.release(rel[i]);
+  return info;
+}
+
+/* "displays": a new array whose main entry (the first) has cornerMasks true (corner_mask) and / or the main view area (main_view);
+   r is released. Nothing to change, or anything fails: r as it was. */
+static void *as_main_displays(void *r, int corner, int view) {
+  if (!as_is(r, g_cf.array_type()) || g_cf.count(r) < 1 || !as_is(g_cf.at(r, 0), g_cf.dict_type()))
+    return r;
+  void *arr = g_cf.array_new(0, 0, g_cf.array_cb), *m = g_cf.dict_copy(0, 0, g_cf.at(r, 0));
+  if (!arr || !m) {
+    if (arr)
+      g_cf.release(arr);
+    if (m)
+      g_cf.release(m);
+    return r;
+  }
+  int changed = 0;
+  if (corner) {
+    as_set(m, "cornerMasks", g_cf.yes);
+    changed = 1;
+    static int logged;
+    if (!logged++)
+      log_text("corner: displays: cornerMasks true on the main display");
+  } else if (view && g_cf.no && flag_set("corner_mask_off")) {
+    /* test switch corner_mask_off (with main_view): cornerMasks false said outright, as BMW's receiver does for its alternate
+       display; does iOS then drop the rounded corners of its app card (drawUIOutsideSafeArea)? */
+    as_set(m, "cornerMasks", g_cf.no);
+    changed = 1;
+    static int logged_off;
+    if (!logged_off++)
+      log_text("corner: displays: cornerMasks false on the main display (corner_mask_off)");
+  }
+  if (view)
+    changed |= as_view_set(m);
+  if (!changed) {
+    g_cf.release(arr);
+    g_cf.release(m);
+    return r;
+  }
+  g_cf.append(arr, m);
+  for (long i = 1; i < g_cf.count(r); i++)
+    g_cf.append(arr, g_cf.at(r, i));
+  g_cf.release(m);
+  g_cf.release(r);
+  return arr;
+}
+/* a SETUP request: every stream entry's topLeftCornerMask (and one at the top level) is logged; the last is written to the file */
+static void as_corner_request(const void *request) {
+  if (!as_is(request, g_cf.dict_type()))
+    return;
+  const void *rs = as_get(request, "streams"), *found[9];
+  long types[9];
+  int n = 0, e = 0;
+  if (as_is(rs, g_cf.array_type()))
+    for (long i = 0; i < g_cf.count(rs) && n < 8; i++) {
+      const void *s = g_cf.at(rs, i), *m = as_is(s, g_cf.dict_type()) ? as_get(s, "topLeftCornerMask") : 0;
+      if (m)
+        types[n] = as_get_int(s, "type", &e), found[n++] = m;
+    }
+  const void *top = as_get(request, "topLeftCornerMask");
+  if (top)
+    types[n] = -1, found[n++] = top;
+  for (int i = 0; i < n; i++) {
+    char b[160];
+    if (!as_is(found[i], g_cf.data_type())) {
+      snprintf(b, sizeof b, "corner: SETUP request: topLeftCornerMask in %s%ld, not data (type id %u)", types[i] < 0 ? "the top level" : "stream ",
+               types[i] < 0 ? 0L : types[i], g_cf.type_of(found[i]));
+      log_text(b);
+      continue;
+    }
+    long len = g_cf.data_len(found[i]);
+    const u8 *p = g_cm_bytes(found[i]);
+    int fd = p && len > 0 ? open("/dev/shmem/corner_mask.png", 0x301, 0644) : -1; /* QNX O_WRONLY | O_CREAT | O_TRUNC */
+    long w = fd >= 0 ? write(fd, p, (unsigned long)len) : -1;
+    if (fd >= 0)
+      close(fd);
+    snprintf(b, sizeof b, "corner: SETUP request: topLeftCornerMask in %s%ld, %ld bytes%s%s", types[i] < 0 ? "the top level" : "stream ",
+             types[i] < 0 ? 0L : types[i], len, len >= 4 && p && p[1] == 'P' && p[2] == 'N' && p[3] == 'G' ? " (PNG)" : "",
+             w == len ? ", written to /dev/shmem/corner_mask.png" : ", not written");
+    log_text(b);
+  }
+}
+
+static void *cm_data(void) {
+  void *d = g_cm_data_new(0, 0);
+  if (d)
+    g_cm_data_append(d, g_cm_png, (long)g_cm_len);
+  return d;
+}
+/* a successful SETUP whose request has stream 110: topLeftCornerMask into its answer (where: g_cm_where); *response replaced */
+static void as_corner_setup(const void *request, void **response) {
+  const void *rs = as_is(request, g_cf.dict_type()) ? as_get(request, "streams") : 0;
+  int main = 0, e = 0;
+  if (as_is(rs, g_cf.array_type()))
+    for (long i = 0; i < g_cf.count(rs); i++)
+      main |= as_is(g_cf.at(rs, i), g_cf.dict_type()) && as_get_int(g_cf.at(rs, i), "type", &e) == AS_TYPE_MAIN;
+  if (!main || !response || !as_is(*response, g_cf.dict_type()))
+    return;
+  void *copy = g_cf.dict_copy(0, 0, *response);
+  if (!copy)
+    return;
+  int put = 0;
+  if (g_cm_where != 1) {
+    const void *ss = as_get(*response, "streams");
+    void *arr = as_is(ss, g_cf.array_type()) ? g_cf.array_new(0, 0, g_cf.array_cb) : 0;
+    if (arr) {
+      for (long i = 0; i < g_cf.count(ss); i++) {
+        const void *s = g_cf.at(ss, i);
+        void *d = 0;
+        if (as_is(s, g_cf.dict_type()) && as_get_int(s, "type", &e) == AS_TYPE_MAIN && (d = g_cf.dict_copy(0, 0, s))) {
+          void *m = cm_data();
+          if (m) {
+            as_set(d, "topLeftCornerMask", m);
+            g_cf.release(m);
+            put |= 1;
+          }
+          g_cf.append(arr, d);
+          g_cf.release(d);
+        } else
+          g_cf.append(arr, s);
+      }
+      as_set(copy, "streams", arr);
+      g_cf.release(arr);
+    }
+  }
+  if (g_cm_where != 0) {
+    void *m = cm_data();
+    if (m) {
+      as_set(copy, "topLeftCornerMask", m);
+      g_cf.release(m);
+      put |= 2;
+    }
+  }
+  if (!put) {
+    g_cf.release(copy);
+    log_text("corner: SETUP 110 answered, but no place for topLeftCornerMask (no stream 110 entry in the answer)");
+    return;
+  }
+  g_cf.release(*response);
+  *response = copy;
+  char b[120];
+  snprintf(b, sizeof b, "corner: SETUP 110: topLeftCornerMask (%u bytes) in the %s", g_cm_len,
+           put == 1 ? "stream 110 entry" : put == 2 ? "top level" : "stream 110 entry and top level");
+  log_text(b);
 }
 
 void *AirPlayReceiverSessionPlatformCopyProperty(void *session, u32 flags, void *key, void *qualifier, int *err) {
@@ -546,6 +996,21 @@ void *AirPlayReceiverSessionPlatformCopyProperty(void *session, u32 flags, void 
     return 0;
   }
   void *r = orig(session, flags, key, qualifier, err);
+  if (as_zoom_wanted()) {
+    char z[48];
+    as_text(key, z, sizeof z);
+    if (as_eq(z, "displays"))
+      as_zoom_uuid(r);
+  }
+  if (r && (!err || !*err)) {
+    int corner = as_corner_wanted(), view = as_view_wanted();
+    if (corner || view) {
+      char c[48];
+      as_text(key, c, sizeof c);
+      if (as_eq(c, "displays"))
+        r = as_main_displays(r, corner, view);
+    }
+  }
   if (!as_on())
     return r;
   char k[48];
@@ -644,11 +1109,35 @@ void *AirPlayCopyServerInfo(void *a, void *b, void *c, int *err) {
       *err = -6735;
     return 0;
   }
-  void *info = orig(a, b, c, err);
+  void *info = as_view_info(orig(a, b, c, err));
   if (!as_on() || !as_is(info, g_cf.dict_type()))
     return info;
   char line[256], t[48];
   int e = 0;
+  /* CarPlay Ultra check (test switch cp_source_version, e.g. "950.7.1", LIVI's): the receiver's version in /info replaced, so the
+   * iPhone may offer what it offers newer receivers (Ultra: vehicleState, uiSync, themes as type-130 data streams in SETUP
+   * "features"). Only digits and dots, up to 15 characters; anything else is ignored. The SETUP requests show the answer. */
+  {
+    char v[16];
+    int ok = as_word_file("cp_source_version", v, sizeof v);
+    for (int i = 0; ok && v[i]; i++)
+      if (!((v[i] >= '0' && v[i] <= '9') || v[i] == '.'))
+        ok = 0;
+    void *copy = ok ? g_cf.dict_copy(0, 0, info) : 0, *sv = copy ? g_cf.str(0, v, AS_UTF8) : 0;
+    if (copy && sv) {
+      snprintf(line, sizeof line, "info: sourceVersion %s -> %s (cp_source_version: CarPlay Ultra check)",
+               as_text(as_get(info, "sourceVersion"), t, sizeof t), v);
+      as_set(copy, "sourceVersion", sv);
+      g_cf.release(info);
+      info = copy;
+      copy = 0;
+      as_log(line);
+    }
+    if (sv)
+      g_cf.release(sv);
+    if (copy)
+      g_cf.release(copy);
+  }
   long long features = as_get_int(info, "features", &e);
   int n = snprintf(line, sizeof line, "info: features 0x%08x%08x sourceVersion %s extendedFeatures", (u32)(features >> 32),
                    (u32)features, as_text(as_get(info, "sourceVersion"), t, sizeof t));
@@ -777,6 +1266,70 @@ static volatile int g_as_lfd = -1;
 static u8 g_as_key[32];
 static volatile int g_as_key_ok;
 
+/* ---- the main-screen lock (reason-248 drops) ----
+ * Car 2026-12-09 / -11, four drops alike: after the screen came back from a car screen, the stock AirPlayReceiverSessionSetup of
+ * the main screen 110 stayed in libconn_carplay.so for 10.0 s and returned 248; the iPhone gave up 6.5 s in (TEARDOWN reason 248)
+ * and the session fell. Seen only with the HUD map (stream 111 taken, the player running); the player at priority 9 (2.0.0-beta.4)
+ * made the drops rarer, not gone. Our SETUP hook wraps that call, so it knows the critical part exactly: from the stock call's
+ * start to its return. For that time nothing of ours runs: the player process is stopped (SIGSTOP; SIGCONT after the call, also
+ * when it failed), the take thread only counts stream 111's messages (the nonce counter goes on, nothing decrypted, written or
+ * fed; after it the feed waits for a keyframe, which showUI asks for once 110 is up), and commands of ours (showUI, the URL
+ * watch's forceKeyFrame, the knob's zoom, commands by hand) wait. Test switch `no_main_lock`: the old way (A/B). */
+static volatile int g_as_player_pid; /* the running player's pid (spawnle's answer), 0 none */
+static volatile int g_as_take_running; /* the take thread reads stream 111 */
+static volatile int g_as_quiet;      /* inside the stock SETUP of stream 110 while stream 111 is taken */
+static volatile u32 g_as_quiet_skip; /* stream-111 messages counted, not decrypted, in the windows so far */
+#define AS_SIGSTOP 23 /* QNX <signal.h> */
+#define AS_SIGCONT 25
+static int as_signal(int pid, int sig) {
+  int (*test)(int, int) = (int (*)(int, int))dlsym(dlopen(0, 2), "cppip_signal_test"); /* the Mac tests only */
+  if (test)
+    return test(pid, sig);
+  static int (*k)(int, int);
+  if (!k)
+    k = (int (*)(int, int))dlsym(dlopen("libc.so.3", 2), "kill");
+  return k ? k(pid, sig) : -1;
+}
+/* called around the stock SETUP of a request with stream 110; begin's answer goes to end */
+static int as_quiet_begin(void) {
+  if (g_as_lfd < 0 && !g_as_player_pid && !g_as_take_running)
+    return 0; /* no stream 111 taken: nothing of ours to hold */
+  if (flag_set("no_main_lock")) {
+    as_log("main-screen lock: off (no_main_lock)");
+    return 0;
+  }
+  g_as_quiet = 1;
+  int pid = g_as_player_pid, r = pid > 0 ? as_signal(pid, AS_SIGSTOP) : -1;
+  char b[120];
+  snprintf(b, sizeof b, pid > 0 ? "main-screen lock: SETUP 110, player %d stopped (%d), stream 111 held"
+                                : "main-screen lock: SETUP 110, no player, stream 111 held",
+           pid, r);
+  as_log(b);
+  return 1;
+}
+static void as_quiet_end(int held, int result, u32 began) {
+  if (!held)
+    return;
+  int pid = g_as_player_pid, r = pid > 0 ? as_signal(pid, AS_SIGCONT) : -1;
+  g_as_quiet = 0;
+  char b[160];
+  snprintf(b, sizeof b, "main-screen lock: SETUP 110 -> %d after %u ms; player %d continued (%d), %u stream-111 messages passed by",
+           result, now_ms() - began, pid, r, g_as_quiet_skip);
+  as_log(b);
+}
+/* the calling thread's priority down to at most max (QNX getprio / setprio of pid 0, looked up at run time); the old one or -1 */
+static int as_lower_priority(int max) {
+  void *h = dlopen("libc.so.3", 2);
+  int (*gp)(int) = h ? (int (*)(int))dlsym(h, "getprio") : 0;
+  int (*sp)(int, int) = h ? (int (*)(int, int))dlsym(h, "setprio") : 0;
+  int was = gp ? gp(0) : -1;
+  if (sp && was > max)
+    sp(0, max);
+  return was;
+}
+/* a command of ours on the session's event queue, not while the stock SETUP of 110 runs (at most 12 s) */
+static int as_send_now(void *ses, const void *req, void (*done)(int, const void *, void *), void *ctx);
+
 /* ---- the plain stream: /dev/shmem/cluster.h264 = the parameter sets + every picture since the last keyframe (Annex-B) ---- */
 #include "chachapoly.h"
 #define AS_MSG_MAX (1u << 20) /* a larger message is skipped */
@@ -794,6 +1347,7 @@ struct as_plain {
   u32 aun;
   u32 fed;
   u32 filen; /* bytes in cluster.h264 since its keyframe (AS_PLAIN_CAP) */
+  int resync; /* frames passed by in a main-screen lock: the file and the feed wait for the next keyframe */
 };
 /* cluster.h264 lives in RAM and the iPhone sends few keyframes: past this the file waits for the next one (the feed goes on) */
 #define AS_PLAIN_CAP (16u << 20)
@@ -925,6 +1479,11 @@ static void as_plain_frame(struct as_plain *st, const u8 *f, u32 n) {
   st->aun = 0;
   g_as_frames_seen++;
   g_as_bytes_seen += n;
+  if (st->resync) {
+    if (!key)
+      return;
+    st->resync = 0;
+  }
   if (key) {
     st->keys++;
     g_as_keys_seen++;
@@ -988,7 +1547,11 @@ static void as_plain_feed(struct as_plain *st, const u8 *d, u32 n) {
       u8 *h = st->acc, *b = st->acc + 128;
       if (op == 1)
         as_plain_config(st, b, body);
-      else if (op == 0 && g_as_key_ok && body >= 16) {
+      else if (op == 0 && g_as_key_ok && body >= 16 && g_as_quiet) { /* main-screen lock: counted, not decrypted */
+        st->counter++;
+        st->resync = 1;
+        g_as_quiet_skip++;
+      } else if (op == 0 && g_as_key_ok && body >= 16) {
         u8 nonce[12] = { 0 };
         cp_put32(nonce + 4, (u32)st->counter);
         cp_put32(nonce + 8, (u32)(st->counter >> 32));
@@ -1043,6 +1606,7 @@ static int as_pip_start(void) {
     if (sp)
       r = sp(3 /* P_NOWAITO */, "/bin/cat", "cat", (char *)0, envp);
   }
+  g_as_player_pid = r > 0 ? r : 0; /* P_NOWAITO answers the child's pid: the main-screen lock stops it */
   if (r == -1) {
     as_log("pip: the player could not be started");
     close(lfd);
@@ -1061,8 +1625,15 @@ static void *as_take_thread(void *arg) {
   int lfd = (int)(long)arg;
   struct as_sin peer;
   int pl = sizeof peer;
+  /* made on the SETUP handler's thread and inheriting its priority: down to the HMI's 10, so decrypting and feeding never run
+     ahead of Connectivity's own threads (the player, a process of its own, goes to 9) */
+  int was = as_lower_priority(10);
   int fd = g_net.accept(lfd, &peer, &pl);
   char b[160];
+  if (was >= 0) {
+    snprintf(b, sizeof b, "stream 111: take thread priority %d, inherited %d", was > 10 ? 10 : was, was);
+    as_log(b);
+  }
   snprintf(b, sizeof b, "stream 111: accept -> fd %d from %u.%u.%u.%u", fd, peer.addr & 255, peer.addr >> 8 & 255,
            peer.addr >> 16 & 255, peer.addr >> 24);
   as_log(b);
@@ -1071,6 +1642,7 @@ static void *as_take_thread(void *arg) {
     g_as_lfd = -1;
   if (fd < 0)
     return 0;
+  g_as_take_running = 1;
   int out = open("/dev/shmem/altscreen.raw", 0x309 /* O_WRONLY|O_CREAT|O_APPEND|O_TRUNC */, 0666);
   static u8 buf[16384];
   static struct as_plain st;
@@ -1105,7 +1677,7 @@ static void *as_take_thread(void *arg) {
     total += (u32)k;
     if (st.acc)
       as_plain_feed(&st, buf, (u32)k);
-    if (out >= 0 && kept < (u32)g_as_keep_mb << 20) {
+    if (out >= 0 && kept < (u32)g_as_keep_mb << 20 && !g_as_quiet) {
       u32 w = (u32)k > ((u32)g_as_keep_mb << 20) - kept ? ((u32)g_as_keep_mb << 20) - kept : (u32)k;
       write(out, buf, w);
       kept += w;
@@ -1128,6 +1700,10 @@ static void *as_take_thread(void *arg) {
     as_log(b);
     close(st.feed); /* the player ends its session when the feed closes */
   }
+  if (g_as_player_pid > 0 && g_as_quiet) /* never leave it stopped */
+    as_signal(g_as_player_pid, AS_SIGCONT);
+  g_as_player_pid = 0;
+  g_as_take_running = 0;
   if (st.au)
     free(st.au);
   close(fd);
@@ -1241,6 +1817,11 @@ static void *as_take_response(int port) {
 typedef void (*as_done_fn)(int, const void *, void *); /* (status, response or 0, context): the car copy's completion trampoline */
 typedef int (*as_send_fn)(void *, const void *, as_done_fn, void *);
 static as_send_fn g_as_send;
+static int as_send_now(void *ses, const void *req, void (*done)(int, const void *, void *), void *ctx) {
+  for (int i = 0; g_as_quiet && i < 240; i++)
+    usleep(50000);
+  return g_as_send(ses, req, done, ctx);
+}
 static const void *(*g_as_retain)(const void *);
 /* sessions only compared, never used through these: 111 taken in, 110 set up in, the showUI thread started for */
 static void *volatile g_as_take_sess, *volatile g_as_main_sess, *volatile g_as_ui_sess;
@@ -1267,7 +1848,7 @@ static int as_ui_send(void *ses, const char *type, const char *url, int attempt)
       as_set(p, "url", l);
     as_set(d, "type", t);
     as_set(d, "params", p);
-    r = g_as_send(ses, d, as_ui_done, (void *)type); /* the request is turned into a binary plist before this returns */
+    r = as_send_now(ses, d, as_ui_done, (void *)type); /* the request is turned into a binary plist before this returns */
   }
   void *rel[] = { d, p, t, u, l };
   for (u32 i = 0; i < 5; i++)
@@ -1277,6 +1858,237 @@ static int as_ui_send(void *ses, const char *type, const char *url, int attempt)
   snprintf(b, sizeof b, "%s%s%s -> %d (attempt %d)", type, url ? " " : "", url ? url : "", r, attempt);
   as_log(b);
   return r;
+}
+/* changeMapZoomLevel ("Enable rotation as zoom", switch knob_zoom; zoom_pinch = the old pinch instead): CarPlay's semantic zoom of the
+   map on a display; the iPhone
+   forwards it to the navigation app (LIVI's livi-cp events.rs change_map_zoom, upstream 2026-11-24; luka-dev/mib2q-carplay-rgi
+   ALTSCREEN_INPUT_COMMANDS.md: the steering-wheel roller, 50 ms apart, at most 8 pending). {type: changeMapZoomLevel, params:
+   {zoomDirection: 0 in / 1 out, uuid: the MAIN display}}: the CarPlay screen's map (both references send it for their cluster
+   display; the main screen is our choice, car-untested). Works without the alternate-screen probe: the CF functions are loaded for it
+   alone, the main display's uuid is read from the stock `displays` property (as_zoom_uuid), and a thread of its own holds the
+   session (retained at its first SETUP, released at a TEARDOWN of the whole session) and sends the steps pinch.c's knob hook counts
+   (g_as_zin / g_as_zout): a send from the knob's thread or a completion would wait on the session's queue. */
+static volatile int g_as_zin, g_as_zout, g_as_watching; /* g_as_watching: the zoom thread runs (pinch.c takes the rotation then) */
+static char g_as_main_uuid[80];
+static void *volatile g_as_zoom_sess;
+static volatile u32 g_as_zoom_gen;
+/* the session thread: for the knob's zoom, or for commands by hand (switch cp_cmds, below) */
+static int as_zoom_wanted(void) {
+  static int cf = -1;
+  if (!(flag_set("knob_zoom") && !flag_set("zoom_pinch")) && !flag_set("cp_cmds"))
+    return 0;
+  if (cf < 0)
+    cf = g_cf.str ? 1 : as_cf_load();
+  return cf;
+}
+static int as_zoom_send(void *ses, int dir) {
+  void *d = g_cf.dict_new(0, 0, g_cf.key_cb, g_cf.val_cb), *p = g_cf.dict_new(0, 0, g_cf.key_cb, g_cf.val_cb);
+  void *t = g_cf.str(0, "changeMapZoomLevel", AS_UTF8), *u = g_cf.str(0, g_as_main_uuid, AS_UTF8);
+  int r = -6728; /* kNoMemoryErr */
+  if (d && p && t && u) {
+    as_set(p, "uuid", u);
+    as_set_int(p, "zoomDirection", dir);
+    as_set(d, "type", t);
+    as_set(d, "params", p);
+    r = as_send_now(ses, d, as_ui_done, (void *)"changeMapZoomLevel");
+  }
+  void *rel[] = { d, p, t, u };
+  for (u32 i = 0; i < 4; i++)
+    if (rel[i])
+      g_cf.release(rel[i]);
+  return r;
+}
+/* Commands by hand (switch cp_cmds; tools/car_session.py cpcmd): each line of /dev/shmem/cppinch.cmd, read once a second by the
+   session thread and removed, is sent as {type: <first word>, params: {...}}:
+     <type> [@main | @alt | @<uuid>] [key=value ...]
+   @main = the main display's uuid, @alt = the alternate one's (AS_UUID); a value of digits (optionally -) is a number, true / false a
+   boolean, anything else a string. For car tests of mapAppearanceUpdate / uiAppearanceUpdate / setNightMode / updateViewArea /
+   setLimitedUI and the like; each send and its completion are logged. */
+static int as_cmd_send(void *ses, char *line) {
+  char *w[16];
+  int n = 0;
+  for (char *p = line; *p && n < 16;) {
+    while (*p == ' ' || *p == '\t')
+      *p++ = 0;
+    if (!*p)
+      break;
+    w[n++] = p;
+    while (*p && *p != ' ' && *p != '\t')
+      p++;
+  }
+  if (!n)
+    return 0;
+  void *d = g_cf.dict_new(0, 0, g_cf.key_cb, g_cf.val_cb), *p = g_cf.dict_new(0, 0, g_cf.key_cb, g_cf.val_cb);
+  void *t = g_cf.str(0, w[0], AS_UTF8);
+  int r = -6728;
+  if (d && p && t) {
+    for (int i = 1; i < n; i++) {
+      char *k = w[i], *v = 0;
+      if (k[0] == '@') {
+        const char *u = as_eq(k + 1, "main") ? g_as_main_uuid : as_eq(k + 1, "alt") ? AS_UUID : k + 1;
+        void *us = g_cf.str(0, u, AS_UTF8);
+        as_set(p, "uuid", us);
+        if (us)
+          g_cf.release(us);
+        continue;
+      }
+      for (char *q = k; *q; q++)
+        if (*q == '=') {
+          *q = 0;
+          v = q + 1;
+          break;
+        }
+      if (!v)
+        continue;
+      int num = *v != 0;
+      for (const char *q = (*v == '-') ? v + 1 : v; *q; q++)
+        num &= *q >= '0' && *q <= '9';
+      if (num && !(*v == '-' && !v[1])) {
+        long long x = 0;
+        for (const char *q = (*v == '-') ? v + 1 : v; *q; q++)
+          x = x * 10 + (*q - '0');
+        as_set_int(p, k, *v == '-' ? -x : x);
+      } else if (as_eq(v, "true") || as_eq(v, "false")) {
+        if (g_cf.yes && g_cf.no)
+          as_set(p, k, as_eq(v, "true") ? g_cf.yes : g_cf.no);
+        else
+          as_set_int(p, k, as_eq(v, "true")); /* no CF booleans exported: 1 / 0 */
+      } else {
+        void *vs = g_cf.str(0, v, AS_UTF8);
+        as_set(p, k, vs);
+        if (vs)
+          g_cf.release(vs);
+      }
+    }
+    as_set(d, "type", t);
+    as_set(d, "params", p);
+    r = as_send_now(ses, d, as_ui_done, (void *)"cp_cmds");
+  }
+  void *rel[] = { d, p, t };
+  for (u32 i = 0; i < 3; i++)
+    if (rel[i])
+      g_cf.release(rel[i]);
+  return r;
+}
+static void as_cmd_file(void *ses) {
+  int fd = open("/dev/shmem/cppinch.cmd", 0);
+  if (fd < 0)
+    return;
+  static char b[1024];
+  long n = read(fd, b, sizeof b - 1);
+  close(fd);
+  unlink("/dev/shmem/cppinch.cmd");
+  if (n <= 0)
+    return;
+  b[n] = 0;
+  for (char *l = b; *l;) {
+    char *e = l;
+    while (*e && *e != '\n' && *e != '\r')
+      e++;
+    int last = !*e;
+    *e = 0;
+    char copy[256], m[320];
+    u32 i = 0;
+    for (; l[i] && i + 1 < sizeof copy; i++)
+      copy[i] = l[i];
+    copy[i] = 0;
+    if (l[0]) {
+      int r = as_cmd_send(ses, l);
+      snprintf(m, sizeof m, "cmd: %s -> %d", copy, r);
+      as_log(m);
+    }
+    if (last)
+      break;
+    l = e + 1;
+  }
+}
+struct as_zoom_arg {
+  void *session; /* retained by as_zoom_start, released by the thread */
+  u32 gen;
+};
+static void *as_zoom_thread(void *arg) {
+  struct as_zoom_arg *a = (struct as_zoom_arg *)arg;
+  void *ses = a->session;
+  u32 gen = a->gen, sent = 0;
+  free(a);
+  int zin = g_as_zin, zout = g_as_zout;
+  char b[200];
+  snprintf(b, sizeof b, "zoom: session thread ready (main display %s)%s", g_as_main_uuid[0] ? g_as_main_uuid : "uuid not known yet",
+           flag_set("cp_cmds") ? ", commands from /dev/shmem/cppinch.cmd" : "");
+  as_log(b);
+  g_as_watching = 1;
+  u32 tick = 0;
+  int cmds = flag_set("cp_cmds");
+  while (g_as_zoom_gen == gen) {
+    usleep(50000);
+    if (cmds && ++tick % 20 == 0)
+      as_cmd_file(ses);
+    /* one step a tick (50 ms), at most 8 waiting (more are dropped); a reversal drops the old direction's rest */
+    int ni = g_as_zin - zin, no = g_as_zout - zout;
+    if (ni > 8)
+      zin = g_as_zin - 8, ni = 8;
+    if (no > 8)
+      zout = g_as_zout - 8, no = 8;
+    if ((ni <= 0 && no <= 0) || !g_as_main_uuid[0])
+      continue;
+    int dir = ni > 0 ? 0 : 1;
+    if (dir == 0)
+      zin++;
+    else
+      zout++;
+    int r = as_zoom_send(ses, dir);
+    if (sent++ < 20 || sent % 100 == 0) {
+      snprintf(b, sizeof b, "zoom: changeMapZoomLevel %s for %s -> %d (%u)", dir ? "out" : "in", g_as_main_uuid, r, sent);
+      as_log(b);
+    }
+  }
+  g_as_watching = 0;
+  as_log("zoom: session torn down: stopped");
+  g_cf.release(ses);
+  return 0;
+}
+/* the session's first SETUP: its zoom thread (called from the SETUP hook, where the session is alive) */
+static void as_zoom_start(void *ses) {
+  if (!ses || g_as_zoom_sess == ses || !as_zoom_wanted())
+    return;
+  if (!g_as_send || !g_as_retain) {
+    void *h = dlopen("libconn_carplay.so", 2);
+    g_as_send = h ? (as_send_fn)dlsym(h, "AirPlayReceiverSessionSendCommand") : 0;
+    g_as_retain = h ? (const void *(*)(const void *))dlsym(h, "CFRetain") : 0;
+  }
+  if (!g_as_send || !g_as_retain) {
+    as_log("zoom: AirPlayReceiverSessionSendCommand or CFRetain not found: rotation stays the list's");
+    return;
+  }
+  struct as_zoom_arg *a = (struct as_zoom_arg *)malloc(sizeof *a);
+  if (!a)
+    return;
+  g_as_zoom_gen++; /* an older session's thread stops */
+  g_as_zoom_sess = ses;
+  a->session = ses;
+  a->gen = g_as_zoom_gen;
+  g_as_retain(ses);
+  long long tid;
+  if (pthread_create((int *)&tid, 0, as_zoom_thread, a)) {
+    g_cf.release(ses);
+    free(a);
+    g_as_zoom_sess = 0;
+    as_log("zoom: no thread");
+  }
+}
+/* the stock displays property (an array, the main display first): its uuid */
+static void as_zoom_uuid(const void *displays) {
+  if (!as_zoom_wanted() || !as_is(displays, g_cf.array_type()) || g_cf.count(displays) < 1)
+    return;
+  const void *m = g_cf.at(displays, 0);
+  const void *u = as_is(m, g_cf.dict_type()) ? as_get(m, "uuid") : 0;
+  char t[80];
+  if (!u || !as_text(u, t, sizeof t) || !t[0] || as_eq(t, g_as_main_uuid))
+    return;
+  memcpy(g_as_main_uuid, t, sizeof t);
+  char b[140];
+  snprintf(b, sizeof b, "zoom: main display uuid %s", t);
+  as_log(b);
 }
 /* ms in 50 ms steps; 0 as soon as the session (or stream 110 / 111) is torn down */
 static int as_ui_sleep(u32 gen, u32 ms) {
@@ -1299,12 +2111,33 @@ static void as_ui_stats(u32 gen, const char *url) {
     as_log(b);
   }
 }
+/* "Force HUD black" (switch hud_black, 1.6.0; car-untested): the alternate display's map and UI asked for the dark appearance,
+   always (LIVI's stack/events.rs: appearanceMode 1 = night, appearanceSetting 0 automatic / 1 user / 2 always), so the HUD picture
+   has a black ground (black = no light in the HUD). Sent after each showUI and, with alt_screen_url_live, when the switch changes
+   (off: appearanceMode 0, appearanceSetting 0 = back to automatic). The same as `cs cpcmd '<type> @alt appearanceMode=1
+   appearanceSetting=2'` by hand. */
+static void as_black(void *ses, int on) {
+  static const char *const types[2] = { "mapAppearanceUpdate", "uiAppearanceUpdate" };
+  for (int i = 0; i < 2; i++) {
+    char l[120], copy[120], m[200];
+    snprintf(l, sizeof l, "%s @alt appearanceMode=%d appearanceSetting=%d", types[i], on ? 1 : 0, on ? 2 : 0);
+    memcpy(copy, l, sizeof l);
+    int r = as_cmd_send(ses, l);
+    snprintf(m, sizeof m, "black: %s -> %d", copy, r);
+    as_log(m);
+  }
+}
 /* alt_screen_url_live: alt_screen_url every second while the session is up; a new URL: showUI with it + forceKeyFrame */
 static void as_ui_watch(void *ses, u32 gen) {
   as_log("showUI: watching alt_screen_url (every second)");
   char u[sizeof g_as_url], b[260];
   u32 keys = 0;
+  int black = as_black_on();
   while (as_ui_sleep(gen, 1000)) {
+    if (as_black_on() != black) {
+      black = !black;
+      as_black(ses, black);
+    }
     /* the HUD video player's keyframe request (hudvideo.h HvIo.needKey): its decoder gives nothing after a damaged picture until
        the next keyframe */
     int kf = open("/dev/shmem/cppip.needkey", 0);
@@ -1332,6 +2165,8 @@ static void as_ui_watch(void *ses, u32 gen) {
     as_log(b);
     int r1 = as_ui_send(ses, "showUI", g_as_url, 1);
     int r2 = as_ui_send(ses, "forceKeyFrame", 0, 1);
+    if (!r1 && black)
+      as_black(ses, 1);  /* a new scene: its appearance again */
     if (!r1 && !r2)
       as_ui_stats(gen, g_as_url);
   }
@@ -1369,6 +2204,8 @@ static void *as_ui_thread(void *arg) {
       snprintf(b, sizeof b, "showUI: no new keyframe within 3 s (keyframes %u, frames %u -> %u)", k0, f0, g_as_frames_seen);
     as_log(b);
   }
+  if (alive && as_black_on())
+    as_black(ses, 1);
   if (!alive)
     as_log("showUI: torn down: stopped");
   else if (!done)
@@ -1412,14 +2249,63 @@ static void as_ui_start(void *ses) {
   }
 }
 
+/* A session SETUP (no streams) response: name added to its enabledFeatures when the iPhone's request lists it in "features". Corner masks
+   are negotiated this way, as altScreen: IDC23's session SETUP handler (0x18b7b0) records cornerMasks from the request's features and
+   answers with enabledFeatures; announcing cornerMasks on the display alone made the iPhone end 1280-wide sessions (car 2026-12-11). */
+static void as_enable_feature(const void *request, void **response, const char *name) {
+  char t[48];
+  const void *f = as_is(request, g_cf.dict_type()) ? as_get(request, "features") : 0;
+  if (!response || !as_is(*response, g_cf.dict_type()) || !as_is(f, g_cf.array_type()) || as_get(request, "streams"))
+    return;
+  int asked = 0;
+  for (long i = 0; i < g_cf.count(f); i++)
+    asked |= as_eq(as_text(g_cf.at(f, i), t, sizeof t), name);
+  const void *had = as_get(*response, "enabledFeatures");
+  if (as_is(had, g_cf.array_type()))
+    for (long i = 0; i < g_cf.count(had); i++)
+      if (as_eq(as_text(g_cf.at(had, i), t, sizeof t), name))
+        return;
+  char b[96];
+  snprintf(b, sizeof b, "corner: SETUP session: %s %s", name, asked ? "asked for: added to enabledFeatures" : "not asked for by the iPhone");
+  log_text(b);
+  if (!asked)
+    return;
+  void *copy = g_cf.dict_copy(0, 0, *response), *arr = g_cf.array_new(0, 0, g_cf.array_cb), *s1 = g_cf.str(0, name, AS_UTF8);
+  if (copy && arr && s1) {
+    if (as_is(had, g_cf.array_type()))
+      for (long i = 0; i < g_cf.count(had); i++)
+        g_cf.append(arr, g_cf.at(had, i));
+    g_cf.append(arr, s1);
+    as_set(copy, "enabledFeatures", arr);
+    g_cf.release(*response);
+    *response = copy;
+    copy = 0;
+  }
+  void *rel[] = { copy, arr, s1 };
+  for (u32 i = 0; i < 3; i++)
+    if (rel[i])
+      g_cf.release(rel[i]);
+}
+
 int AirPlayReceiverSessionSetup(void *session, void *request, void **response) {
   static as_setup_fn orig;
   if (!orig)
     orig = (as_setup_fn)as_original("AirPlayReceiverSessionSetup", (void *)AirPlayReceiverSessionSetup);
   if (!orig)
     return -6735;
-  if (!as_on())
-    return orig(session, request, response);
+  if (!as_on()) {
+    if (as_corner_wanted())
+      as_corner_request(request);
+    void *before0 = response ? *response : 0;
+    int r0 = orig(session, request, response);
+    if (!r0 && response && *response != before0 && as_corner_wanted())
+      as_enable_feature(request, response, "cornerMasks");
+    if (!r0 && response && *response != before0 && g_cm_r)
+      as_corner_setup(request, response);
+    if (!r0)
+      as_zoom_start(session);
+    return r0;
+  }
   char line[160];
   int n = snprintf(line, sizeof line, "SETUP"), has_main = 0;
   const void *streams = as_is(request, g_cf.dict_type()) ? as_get(request, "streams") : 0;
@@ -1436,6 +2322,8 @@ int AirPlayReceiverSessionSetup(void *session, void *request, void **response) {
   } else
     n += snprintf(line + n, sizeof line - n, " session");
   as_log_obj("SETUP request:", request);
+  if (as_corner_wanted())
+    as_corner_request(request);
   if (g_as_refuse && as_is(streams, g_cf.array_type())) /* a SETUP that asks for the alternate screen: refused, nothing set up */
     for (long i = 0; i < g_cf.count(streams); i++) {
       const void *s = g_cf.at(streams, i);
@@ -1465,7 +2353,10 @@ int AirPlayReceiverSessionSetup(void *session, void *request, void **response) {
       }
     }
   void *before = response ? *response : 0; /* dumped only if the call set it: an unset out value may be anything */
+  u32 began = now_ms();
+  int held = has_main ? as_quiet_begin() : 0;
   int r = orig(session, request, response);
+  as_quiet_end(held, r, began);
   snprintf(line + n, sizeof line - n, " -> %d", r);
   if (as_due())
     as_log(line);
@@ -1490,8 +2381,14 @@ int AirPlayReceiverSessionSetup(void *session, void *request, void **response) {
         if (rel[i])
           g_cf.release(rel[i]);
     }
+    if (as_corner_wanted())
+      as_enable_feature(request, response, "cornerMasks");
+    if (g_cm_r && as_corner_wanted())
+      as_corner_setup(request, response);
     as_log_obj("SETUP response:", *response);
   }
+  if (!r)
+    as_zoom_start(session);
   if (!r && has_main && session) { /* the main screen is set up: with 111 taken, time to ask for the cluster map */
     g_as_main_sess = session;
     if (g_as_take_sess == session)
@@ -1506,6 +2403,13 @@ void AirPlayReceiverSessionTearDown(void *session, void *request, int reason, u8
     orig = (as_teardown_fn)as_original("AirPlayReceiverSessionTearDown", (void *)AirPlayReceiverSessionTearDown);
   if (!orig)
     return;
+  if (session && session == g_as_zoom_sess && as_zoom_wanted()) {
+    const void *zs = as_is(request, g_cf.dict_type()) ? as_get(request, "streams") : 0;
+    if (!as_is(zs, g_cf.array_type())) { /* the whole session */
+      g_as_zoom_gen++;
+      g_as_zoom_sess = 0;
+    }
+  }
   if (as_on()) {
     char h[64];
     snprintf(h, sizeof h, "TEARDOWN reason %d, request:", reason);

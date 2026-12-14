@@ -41,7 +41,7 @@ class Roundabout(unittest.TestCase):
         if pps.exists():
             pps.unlink()
         args = [str(self.exe), '5202', m.hex(), '5201', current(1).hex()]
-        subprocess.run(args, check=True, env=dict(os.environ, RGHOOK_PPS=str(pps)))
+        subprocess.run(args, check=True, env=dict(os.environ, RGHOOK_PPS=str(pps), RGHOOK_NO_WATCH="1"))
         out = dict(l.split(':', 2)[0::2] for l in pps.read_text().split('\0')[0].splitlines() if l.count(':') >= 2)
         return int(out['maneuver_exit_angle']), out.get('maneuver_exit_angle_from')
 

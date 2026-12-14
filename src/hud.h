@@ -3,7 +3,7 @@
 // A plugin thread (inside HmiMain3D) becomes a client of its own of the head unit's MOST service (DSI MOSTSubSystem.DSYSMOSTServer 4.5,
 // the same one the HMI uses) and draws on the cluster's HUDTerminal (FBlock 0x82, instance 0), as the factory navigation does:
 //   * where it comes from: the guidance the iPhone sends to CarPlay, decoded by librghook.so in mm-ipod into
-//     /dev/shmem/carplaymenu-routeguidance (src/rghook.c; in RAM since 1.4.4, before on the disk as /var/iap/pps/routeguidance);
+//     /var/iap/pps/routeguidance (src/rghook.c; a session alias to complete RAM snapshots);
 //   * protocol, DSI client and cluster layout: found by the NBT-AAD project (github.com/Sq00ky/Supra-iDrive6-Android-Auto, milestone-7
 //     src/most, src/cluster/hudterm.hpp, hud6wa_profile.hpp), verified by them on an F20 ("6WA" cluster); the code here is ours.
 //     Every call is a StartResultAck method (op 6) to the owner of 0x82/00 in the registry; the cluster answers ResultAck (op 0xD).
@@ -32,6 +32,7 @@ void *dlopen(const char *, int);
 void *dlsym(void *, const char *);
 int pthread_create(int *, const void *, void *(*)(void *), void *);
 int usleep(unsigned);
+long readlink(const char *, char *, unsigned long);
 int sched_yield(void);
 void *calloc(__SIZE_TYPE__, __SIZE_TYPE__);
 struct hud_timespec {
@@ -41,6 +42,7 @@ struct hud_timespec {
 int clock_gettime(int, struct hud_timespec *);
 }
 #include "hudhandles.h"
+#include "c05code.h"
 
 // the switch files (the tests point this at a folder of their own)
 #ifndef HUD_SWITCHES
@@ -63,7 +65,7 @@ bool verbose() {
   return g_hudDebug || (g_debug && g_debug());
 }
 #ifndef HUD_PPS
-#define HUD_PPS "/dev/shmem/carplaymenu-routeguidance"
+#define HUD_PPS "/var/iap/pps/routeguidance"
 #endif
 const char *const kPps = HUD_PPS;  // librghook's file (tests: -DHUD_PPS)
 
@@ -223,6 +225,7 @@ template <u32 kCap> struct BufT {
 typedef BufT<512> Buf;
 // a long call (the test channel's C05 of up to 2012 bytes, one MOST High block with tx 1): the message header and the call
 typedef BufT<2112> BigBuf;
+typedef BufT<65600> HugeBuf;  // the size probe's one C05 call of up to 64 kB (hud.h sizeProbe)
 const u32 kShortCall = 440;  // longer calls are built in send()'s one static BigBuf, not on the worker's stack
 
 template <u32 kCap> bool request(u32 id, const BufT<kCap> &p) {  // only with the client connected; serialised by g_lock
@@ -306,6 +309,8 @@ bool isOurs(u16 fkt, const u8 *d, u32 n) {
   }
   return false;
 }
+
+#include "hudseen.h"  // factory signs for the clusterhud service (cluster "chs")
 
 // Debugging a cluster (F54 vs the 6WA profile): with debug_log, the first 300 HUDTerminal messages in both directions go to the log
 // with their first data bytes (answers and errors to our calls, and the BMW navigation's own drawing commands when it guides).
@@ -446,9 +451,12 @@ void onData(void *, void *is) {
     u32 an = len >= 32 ? rd32(p + 28) : 0;
     if (32 + an > len)
       an = 0;
+    seenFlush(false);  // cluster "chs": factory signs still waiting go out
     // day / night, for the effect colour (see g_night): the HMI tells Connectivity CarPlay's night mode (a method: sender handle, then
     // the value, last byte non-zero = night; read from the HMI's MOST map, not seen in a car yet). The first sightings are logged.
     if ((fb == 0x24 && inst == 0x70 && fkt == 0xCD7) || (fb == 0x05 && fkt == 0xC31)) {
+      if (fb == 0x24 && src != g_self && rd32(p + 4) == 2 && !(rd32(p + 8) >= 4 && rd32(p + 8) <= 9))
+        seenNote(src, dst, fb, inst, op, fkt, p + 32, an);  // the service's day / night colours too
       if (g_dnLogged < 12) {
         g_dnLogged++;
         dbgLine(fb == 5 ? "day/night Vehicle C31" : "day/night CarPlaySetNightMode", fkt, op, p + 32, an, true);
@@ -532,6 +540,7 @@ void onData(void *, void *is) {
     const u8 *dd = p + 32;
     if (32 + dn > len)
       dn = 0;
+    seenHud(src, dst, inst, fkt, op, normal, dd, dn);  // cluster "chs": what the clusterhud service's own client never gets
     // the navigation's set-up answers (the cluster's ResultAck to another client: we create nothing), per terminal
     int slot = slotOf(inst);
     if (op == kOpResultAck && src != g_self && dst != g_self && normal && slot >= 0 && (fkt == 0x200 || fkt == 0x22B)) {
@@ -1006,15 +1015,28 @@ bool compactNativeBars();
 template <class B>
 bool sendIn(B &p, u16 dst, u8 fb, u8 inst, u16 fkt, u8 op, const u8 *d, u32 n, u32 tx, bool ownHud);
 bool send(u16 dst, u8 fb, u8 inst, u16 fkt, u8 op, const u8 *d, u32 n, u32 tx = 0, bool ownHud = false) {
+#ifdef HUD_NO_MOST
+  // 2.0.0-beta.7 (the plugin and libcpprobe.so): nothing goes out on MOST from here; the cluster and HUD get everything through the
+  // clusterhud service. This client only listens (hudseen.h).
+  (void)dst, (void)fb, (void)inst, (void)fkt, (void)op, (void)d, (void)n, (void)tx, (void)ownHud;
+  return false;
+#endif
   if (!g_registered || !dst)
     return false;
   if (n <= kShortCall) {
     Buf p;
     return sendIn(p, dst, fb, inst, fkt, op, d, n, tx, ownHud);
   }
-  static BigBuf big;  // long calls come only from the test channel's one thread (runCmds)
-  big.n = 0;
-  return sendIn(big, dst, fb, inst, fkt, op, d, n, tx, ownHud);
+  if (n + 64 <= sizeof(BigBuf().b)) {
+    static BigBuf big;  // long calls come only from the test channel's one thread (runCmds)
+    big.n = 0;
+    return sendIn(big, dst, fb, inst, fkt, op, d, n, tx, ownHud);
+  }
+  if (n + 64 > sizeof(HugeBuf().b))
+    return false;
+  static HugeBuf huge;  // calls past one MOST High block: only the size probe's thread sends them
+  huge.n = 0;
+  return sendIn(huge, dst, fb, inst, fkt, op, d, n, tx, ownHud);
 }
 template <class B>
 bool sendIn(B &p, u16 dst, u8 fb, u8 inst, u16 fkt, u8 op, const u8 *d, u32 n, u32 tx, bool ownHud) {
@@ -1470,6 +1492,27 @@ bool setText(u16 h, const char *s) {
     g_wideMs = nowMs() ? nowMs() : 1;
   return call(kSetText, d, n);
 }
+// Issue #46 (MINI F56, digital 6WB-style cluster: blank and restarted, "COLD" then "OK", on the first lane picture). Found in the HMIEmu
+// emulation of that cluster's software (6690 version 008): its HMI stops drawing for good on a filled polygon whose first point lies
+// inside a vertical edge that the ring runs upward, in a clockwise ring (screen coordinates), with convex corners at the last and the
+// second point. The turn arrow of IMG-1221 (bench) starts so; a 5-point square that starts so stops it too. Points on the line of their
+// neighbours add nothing to a shape, so all of them go, until none is left (dropping one can straighten a neighbour of a spike).
+u32 dropStraight(Pt *q, u32 k) {
+  for (bool again = true; again && k >= 3;) {
+    again = false;
+    for (u32 i = 0; i < k; i++) {
+      const Pt &a = q[i ? i - 1 : k - 1], &b = q[i], &c = q[i + 1 < k ? i + 1 : 0];
+      if ((b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x))
+        continue;
+      for (u32 j = i; j + 1 < k; j++)
+        q[j] = q[j + 1];
+      k--;
+      again = true;
+      break;
+    }
+  }
+  return k;
+}
 // filled (type 3). Convex pieces of up to kPiecePts points, or with whole (a whole polygon, up to kPolyPts: not hulled)
 bool polygon(u16 h, u16 idx, const Pt *p, u32 k, bool whole = false) {
   static Pt q[kPolyPts];
@@ -1487,6 +1530,9 @@ bool polygon(u16 h, u16 idx, const Pt *p, u32 k, bool whole = false) {
     if (k < 3)
       return true;
   }
+  k = dropStraight(q, k);
+  if (k < 3)
+    return true;
   static u8 d[6 + 4 * kPolyPts];
   be16(d, h);
   be16(d + 2, idx);
@@ -1563,11 +1609,39 @@ void copyS(char *d, u32 cap, const char *s) {
 }
 bool g_noFile;  // no file: no iPhone session with guidance
 bool readGuide(Guide &g) {
+  static bool lookupFailed;
+  static u32 lookupFailedAt;
   memset(&g, 0, sizeof g);
   int fd = open(kPps, 0);
+  // A fresh lookup can race replacement of the session symlink and retirement of its old RAM snapshot.
+  for (unsigned retry = 0; fd < 0 && retry < 2; retry++) {
+    usleep(1000);
+    fd = open(kPps, 0);
+  }
   g_noFile = fd < 0;
-  if (fd < 0)
+  if (fd < 0) {
+    u32 now = nowMs();
+    if (!lookupFailed) {
+      lookupFailed = true;
+      lookupFailedAt = now;
+    }
+    if (now - lookupFailedAt >= 1000)
+      return false;
+    // The private alias survives rotations; limit the hold too, in case its RAM target is permanently missing.
+    char session[256], snapshot[256];
+    long n = readlink(kPps, session, sizeof session);
+    if (n > 0 && n < (long)sizeof session && session[0] == '/') {
+      session[n] = 0;
+      n = readlink(session, snapshot, sizeof snapshot);
+      if (n > 0 && n < (long)sizeof snapshot && snapshot[0] == '/') {
+        g_noFile = false;
+        g.hold = true;
+        return true;
+      }
+    }
     return false;
+  }
+  lookupFailed = false;
   char b[2048];
   long n = read(fd, b, sizeof b - 1);
   close(fd);
@@ -1961,7 +2035,7 @@ void runCmds() {
   u32 pt = nowMs();
   g_probeMs = pt ? pt : 1;
   u32 ran = 0, tx = g_drawTx;
-  u32 gapMs = 20, ackMs = 0, answered = 0, timeouts = 0, retries = 0;  // "#pace"
+  u32 gapMs = 20, ackMs = 0, answered = 0, timeouts = 0, retries = 0, refused = 0;  // "#pace"; refused: answered with an error
   u8 inst = 0;                                                         // "@2": the following calls go to 82/02
   static u8 d[kCmdData];
   for (char *l = b; *l;) {
@@ -2037,6 +2111,8 @@ void runCmds() {
               usleep(10000);
               continue;
             }
+            if (g_tcAckOp == 0xF || g_tcAckOp == 9)
+              refused++;
             break;
           }
         ran++;
@@ -2054,11 +2130,12 @@ void runCmds() {
       g_log(m);
   } else
     logf1("CarPlayMenu: HUD: test channel ran %u calls", ran);
-  // done: "<calls> <answered> <timed out> <ms>" for a writer that sends the next batch only after this one (the HUD video player)
+  // done: "<calls> <answered> <timed out> <ms> <refused>" for a writer that sends the next batch only after this one (the HUD video
+  // player, the size probe)
   int df = open(HUD_CMD_FILE ".done", 0x301 /* O_WRONLY|O_CREAT|O_TRUNC */, 0666);
   if (df >= 0) {
     char m[64];
-    int k = snprintf(m, sizeof m, "%u %u %u %u\n", ran, answered, timeouts, nowMs() - pt);
+    int k = snprintf(m, sizeof m, "%u %u %u %u %u\n", ran, answered, timeouts, nowMs() - pt, refused);
     if (k > 0)
       write(df, m, (u32)k);
     close(df);
@@ -2069,6 +2146,9 @@ void runCmds() {
 // Ethernet KOMBI and nothing is drawn here, even on a car that also has a MOST HUDTerminal; "chs": librghook-chs.so hands them to the
 // clusterhud service, which is then the one MOST sender, so nothing is drawn here either; "most", "both" or no file: drawn here as before.
 bool kombiOnly() {
+#ifdef HUD_NO_MOST
+  return true;  // 2.0.0-beta.7: never drawn here (send() above)
+#endif
   int fd = open("/var/opt/hmi/data/rw/carplaymenu/cluster", 0);
   if (fd < 0)
     return false;
@@ -2555,6 +2635,10 @@ void *worker(void *) {
   const u32 kGuideGapMs = 8000;
   if (kombi && g_log)
     g_log("CarPlayMenu: HUD: cluster 'kombi' or 'chs': the directions go out from the librghook in mm-ipod, nothing drawn on MOST");
+  g_seenOn = seenWanted();
+  u32 seenLogMs = nowMs(), seenLogged = 0;
+  if (g_seenOn && g_log)
+    g_log("CarPlayMenu: HUD: cluster 'chs': other clients' HUD calls (BMW's own output) go to clusterhud as factory signs");
   for (;;) {
     // without a route every 1 s (the file only exists in a session with guidance); 300 ms while an effect runs (the blink's 600 ms phase)
     usleep(g_noFile && !g_shown ? 1000000 : g_shown && (g_fillOn || g_blinkOn) ? 300000 : 500000);
@@ -2571,6 +2655,13 @@ void *worker(void *) {
       continue;
     }
     runCmds();
+    seenFlush(true);
+    if (g_seenOn && nowMs() - seenLogMs >= 60000 && g_seenRecs != seenLogged && g_log) {  // a line a minute while some go
+      seenLogMs = nowMs();
+      seenLogged = g_seenRecs;
+      logf1("CarPlayMenu: HUD: factory signs to clusterhud: %u datagrams, %u messages, %u left out", g_seenDgrams, g_seenRecs,
+            g_seenLostTotal);
+    }
     if (kombi)
       continue;
     if (!probed) {
@@ -2796,6 +2887,7 @@ void start() {
   if (pthread_create(&t, 0, worker, 0) != 0 && g_log)
     g_log("CarPlayMenu: HUD: worker thread failed");
 }
+// Tester options > Size probe and Sample video: since 2.0.0-beta.7 through clusterhud (src/cptest.h in libcppip.so), not from here.
 // Switches the drawing on/off; off only makes the thread clear the HUD.
 void enable(bool on) {
   g_enabled = on ? 1 : 0;

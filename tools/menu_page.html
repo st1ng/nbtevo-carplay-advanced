@@ -1,0 +1,342 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>CarPlay Advanced Settings - menu</title>
+<!-- Made by tools/menu_json.py html: the menu JSON is embedded below (MENU). Preview on the left (click, or arrows / Enter /
+     Backspace like the controller), page tree and editor on the right; "Download JSON" gives a file for menu_json.py from-json. -->
+<style>
+  :root { --bg:#0d1117; --panel:#161b22; --line:#30363d; --fg:#e6edf3; --dim:#8b949e; --acc:#2f81f7; --new:#3fb950; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:14px/1.4 -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
+  header { display:flex; gap:8px; align-items:center; padding:10px 16px; border-bottom:1px solid var(--line); flex-wrap:wrap; }
+  header h1 { font-size:15px; margin:0 12px 0 0; font-weight:600; }
+  button, select, input { font:inherit; color:var(--fg); background:#21262d; border:1px solid var(--line); border-radius:6px; padding:4px 10px; }
+  button:hover { border-color:var(--dim); cursor:pointer; }
+  label.sw { display:flex; gap:6px; align-items:center; color:var(--dim); }
+  main { display:grid; grid-template-columns:minmax(0, 820px) minmax(340px, 1fr); gap:16px; padding:16px; }
+  @media (max-width: 1000px) { main { grid-template-columns:1fr; } }
+  /* the head unit screen */
+  .screen { aspect-ratio: 1280 / 640; background:linear-gradient(#1a2330, #0b0f15); border-radius:10px; border:6px solid #000;
+            box-shadow:0 0 0 1px var(--line); overflow:hidden; display:flex; flex-direction:column; outline:none; }
+  .screen:focus { box-shadow:0 0 0 2px var(--acc); }
+  .bar { height:13%; display:flex; align-items:center; padding:0 4%; font-size:clamp(14px, 2.2vw, 22px); color:#cfd8e3;
+         border-bottom:1px solid #2a3442; gap:12px; }
+  .bar .crumbs { color:#6e7c8c; font-size:.7em; margin-left:auto; }
+  .list { flex:1; overflow:auto; padding:1% 0; }
+  .row { display:flex; align-items:center; gap:14px; height:clamp(34px, 5.6vw, 52px); padding:0 4% 0 5%; font-size:clamp(13px, 1.9vw, 19px);
+         color:#d6dee8; border-left:4px solid transparent; cursor:pointer; user-select:none; }
+  .row.focus { background:linear-gradient(90deg, #2c5d97, #1c3a5e 70%, transparent); border-left-color:#7fb3ff; color:#fff; }
+  .row .ic { width:1.1em; height:1.1em; flex:none; border:2px solid #9fb0c3; border-radius:3px; display:grid; place-items:center; font-size:.8em; }
+  .row .ic.radio { border-radius:50%; }
+  .row .ic.on::after { content:"\2713"; color:#fff; }
+  .row .ic.radio.on::after { content:""; width:.5em; height:.5em; border-radius:50%; background:#fff; }
+  .row .ic.none { border:0; }
+  .row .arrow { margin-left:auto; color:#9fb0c3; }
+  .row.new { color:var(--new); }
+  .row .k { font-size:.6em; color:#6e7c8c; margin-left:8px; font-family:ui-monospace, Menlo, monospace; }
+  .empty { color:#6e7c8c; padding:4% 5%; }
+  .body { flex:1; display:flex; min-height:0; }
+  .body .list { flex:0 0 60%; }
+  .desc { flex:1; padding:2% 3%; color:#c9a35b; font-size:clamp(12px, 1.7vw, 17px); white-space:pre-line; overflow:hidden; }
+  .desc .pv { border:1px dashed #44505e; border-radius:6px; height:70%; display:grid; place-items:center; color:#6e7c8c; }
+  .desc { display:flex; flex-direction:column; gap:4%; }
+  .desc .tx { flex:none; }
+  .desc img { flex:1; min-height:0; max-width:100%; object-fit:contain; object-position:left top; }
+  .bar img { height:60%; }
+  .sep { height:1px; background:#3a4553; margin:.6% 5% .6% 5%; }
+  .row.lbl { color:#8d9aab; cursor:default; }
+  .row .ic.img { border:0; }
+  .row .ic.img img { width:100%; height:100%; object-fit:contain; }
+  .row .ic.img { width:1.5em; height:1.3em; }
+  .ed img.thumb { height:28px; vertical-align:middle; margin-left:8px; background:#000; border-radius:3px; }
+  .help { color:var(--dim); font-size:12px; margin-top:8px; }
+  /* right side */
+  .side { display:flex; flex-direction:column; gap:16px; min-width:0; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:12px; }
+  .card h2 { font-size:13px; margin:0 0 8px; color:var(--dim); text-transform:uppercase; letter-spacing:.04em; font-weight:600; }
+  .tree ul { list-style:none; margin:0; padding-left:16px; }
+  .tree > ul { padding-left:0; }
+  .tree li { margin:1px 0; }
+  .tree .t { cursor:pointer; padding:1px 4px; border-radius:4px; }
+  .tree .t:hover { background:#21262d; }
+  .tree .t.cur { background:#1f3a5f; }
+  .tree .k { color:var(--dim); font-size:11px; margin-left:6px; font-family:ui-monospace, Menlo, monospace; }
+  .tag { font-size:10px; border:1px solid; border-radius:4px; padding:0 4px; margin-left:6px; }
+  .tag.new { color:var(--new); }
+  .ed { display:grid; grid-template-columns:90px 1fr; gap:6px 10px; align-items:center; }
+  .ed .ids { grid-column:1 / -1; font-family:ui-monospace, Menlo, monospace; font-size:12px; color:var(--dim); }
+  .ed input, .ed select { width:100%; }
+  .btns { display:flex; gap:6px; flex-wrap:wrap; margin-top:10px; }
+  .warn { color:#f85149; font-size:12px; }
+  pre { margin:0; max-height:260px; overflow:auto; font-size:11px; color:var(--dim); }
+</style>
+</head>
+<body>
+<header>
+  <h1>CarPlay Advanced Settings - menu</h1>
+  <label class="sw"><input type="checkbox" id="showIds"> ids</label>
+  <span style="flex:1"></span>
+  <button id="load">Load JSON...</button><input type="file" id="file" accept=".json,application/json" hidden>
+  <button id="save">Download JSON</button>
+</header>
+<main>
+  <div>
+    <div class="screen" id="screen" tabindex="0">
+      <div class="bar"><span id="entryIcon"></span><span id="title"></span><span class="crumbs" id="crumbs"></span></div>
+      <div class="body"><div class="list" id="list"></div><div class="desc" id="desc"></div></div>
+    </div>
+    <div class="help">Click a row to focus it, click again (or Enter) to tick or open; Backspace / Esc is BACK. Arrow keys move like the
+      controller. The ticks are only this preview's.</div>
+  </div>
+  <div class="side">
+    <div class="card"><h2>Row</h2><div id="editor"></div></div>
+    <div class="card tree"><h2>Pages</h2><div id="tree"></div></div>
+    <div class="card"><h2>Ids</h2><div id="ids"></div></div>
+  </div>
+</main>
+<script>
+const MENU = /*MENU_JSON*/null;
+const IMAGES = /*IMAGES_JSON*/{};    // imageId -> data URL (texts.py IMAGES), put in by menu_json.py html
+const ICONS = Object.keys(IMAGES).map(Number).filter(i => i > 56001 && i < 56100);      // row icons (63 x 54)
+const PICTURES = Object.keys(IMAGES).map(Number).filter(i => i >= 56100);              // description pictures
+let menu = MENU || { app:{}, entry:{ label:'Menu' }, root:1, pages:[{ id:1, title:'Menu', rows:[] }], events:[], otherModels:[] };
+const ticks = {};                    // preview-only tick state, by row object
+let stack = [menu.root], focus = 0, newId = -1;   // new pages get negative ids here; menu_json.py from-json gives them real ones
+const $ = id => document.getElementById(id);
+const page = id => menu.pages.find(p => p.id === id);
+const isSub = r => r.type === 'button' && !r.command;
+const isNew = r => r.id === undefined || r.id === null;
+const focusable = r => r.type !== 'separator' && r.type !== 'raw' && r.type !== 'image' && !(r.properties && r.properties['2'] === 'false');
+function img(id, cls) { const i = document.createElement('img'); if (IMAGES[id]) i.src = IMAGES[id]; i.alt = 'image ' + id; if (cls) i.className = cls; return i; }
+function previewOf(r) {
+  if (r.description) return { text: r.description, picture: r.picture };
+  if (r.previewModel === undefined) return null;
+  const m = (menu.otherModels || []).find(m => +m.id === r.previewModel);
+  const st = m && page(+m.previewState);
+  const lab = st && st.rows.find(x => x.type === 'label' && x.label);
+  return lab ? { text: lab.label } : { pic: 'preview of page ' + (m ? m.previewState : '?') + (st && st.rows.some(x => x.type === 'image') ? ' (picture)' : '') };
+}
+
+function rowsOf(p) { return p.rows; }
+function cur() { return page(stack[stack.length - 1]); }
+
+function render() {
+  const p = cur();
+  if (!p) { stack = [menu.root]; return render(); }
+  $('title').textContent = p.title + ($('showIds').checked && p.id > 0 ? '  [' + p.id + ']' : '');
+  $('entryIcon').replaceChildren(...(menu.entry.imageId && IMAGES[menu.entry.imageId] ? [img(menu.entry.imageId)] : []));
+  $('crumbs').textContent = stack.slice(0, -1).map(id => page(id)?.title).join(' › ');
+  const list = $('list'); list.innerHTML = '';
+  const rows = rowsOf(p);
+  focus = Math.max(0, Math.min(focus, rows.length - 1));
+  if (!rows.length) list.innerHTML = '<div class="empty">(no rows: add one on the right)</div>';
+  rows.forEach((r, i) => {
+    if (r.type === 'separator') { const sp = document.createElement('div'); sp.className = 'sep'; list.append(sp); return; }
+    const d = document.createElement('div');
+    d.className = 'row' + (i === focus ? ' focus' : '') + (focusable(r) ? '' : ' lbl') + (isNew(r) ? ' new' : '');
+    const ic = document.createElement('span');
+    ic.className = 'ic' + (r.icon !== undefined ? ' img' : r.type === 'radiobutton' ? ' radio' : r.type === 'checkbox' ? '' : ' none') + (ticks[key(p, r)] ? ' on' : '');
+    if (r.icon !== undefined) ic.append(img(r.icon));
+    d.append(ic, document.createTextNode(r.label || (r.type === 'label' ? '(text set by the plugin)' : r.type === 'raw' ? '(' + r.xml.slice(1, r.xml.indexOf(' ')) + ')' : r.type === 'image' ? '(image)' : '(no label)')));
+    if ($('showIds').checked && !isNew(r)) {
+      const k = document.createElement('span'); k.className = 'k';
+      k.textContent = 'a' + r.action + ' m' + r.model + (r.textModel ? ' t' + r.textModel : '') + ' txt' + r.textId; d.append(k);
+    }
+    if (isSub(r)) { const a = document.createElement('span'); a.className = 'arrow'; a.textContent = '›'; d.append(a); }
+    d.onclick = () => { if (!focusable(r)) return; if (focus === i) activate(); else { focus = i; render(); } $('screen').focus(); };
+    list.append(d);
+  });
+  list.querySelector('.focus')?.scrollIntoView({ block:'nearest' });
+  const pv = rows[focus] && previewOf(rows[focus]), dd = $('desc'); dd.innerHTML = '';
+  if (pv && pv.text) {
+    const t = document.createElement('div'); t.className = 'tx'; t.textContent = pv.text; dd.append(t);
+    if (pv.picture !== undefined) dd.append(img(pv.picture));
+  }
+  else if (pv) { const b = document.createElement('div'); b.className = 'pv'; b.textContent = pv.pic; dd.append(b); }
+  renderEditor(); renderTree(); renderIds();
+}
+function key(p, r) { return p.id + ':' + p.rows.indexOf(r); }
+
+function activate() {
+  const p = cur(), r = p.rows[focus];
+  if (!r) return;
+  if (isSub(r)) { if (page(r.target)) { stack.push(r.target); focus = 0; } }
+  else if (r.type === 'checkbox') ticks[key(p, r)] = !ticks[key(p, r)];
+  else if (r.type === 'radiobutton') p.rows.forEach(o => { if (o.type === 'radiobutton') ticks[key(p, o)] = o === r; });
+  render();
+}
+function back() { if (stack.length > 1) { const from = stack.pop(); focus = Math.max(0, cur().rows.findIndex(r => r.target === from)); render(); } }
+
+$('screen').addEventListener('keydown', e => {
+  const n = cur().rows.length;
+  const step = d => { let j = focus + d; while (j >= 0 && j < n && !focusable(cur().rows[j])) j += d; if (j >= 0 && j < n) focus = j; };
+  if (e.key === 'ArrowDown') step(1);
+  else if (e.key === 'ArrowUp') step(-1);
+  else if (e.key === 'Enter' || e.key === 'ArrowRight' || e.key === ' ') return e.preventDefault(), activate();
+  else if (e.key === 'Backspace' || e.key === 'Escape' || e.key === 'ArrowLeft') return e.preventDefault(), back();
+  else return;
+  e.preventDefault(); render();
+});
+
+function field(lbl, el) { const l = document.createElement('label'); l.textContent = lbl; return [l, el]; }
+function input(v, on) { const i = document.createElement('input'); i.value = v ?? ''; i.oninput = () => on(i.value); return i; }
+function select(opts, v, on) {
+  const s = document.createElement('select');
+  opts.forEach(([val, txt]) => { const o = document.createElement('option'); o.value = val; o.textContent = txt; s.append(o); });
+  s.value = String(v); s.onchange = () => on(s.value); return s;
+}
+function button(txt, on) { const b = document.createElement('button'); b.textContent = txt; b.onclick = on; return b; }
+
+function renderEditor() {
+  const ed = $('editor'); ed.innerHTML = '';
+  const p = cur(), r = p.rows[focus];
+  const g = document.createElement('div'); g.className = 'ed';
+  g.append(...field('Page title', input(p.title, v => { p.title = v; $('title').textContent = v; renderTree(); })));
+  if (r) {
+    if ('label' in r || ['checkbox', 'radiobutton', 'button'].includes(r.type) || (r.type === 'label' && isNew(r)))
+      g.append(...field('Label', input(r.label, v => { r.label = v; const el = $('list').querySelector('.focus'); if (el) el.childNodes[1].textContent = v; renderTree(); })));
+    if (['checkbox', 'radiobutton', 'button'].includes(r.type)) {
+      const t = document.createElement('textarea'); t.rows = 3; t.value = r.description || ''; t.style.width = '100%';
+      t.placeholder = r.previewModel !== undefined ? 'has a hand-made preview (previewModel ' + r.previewModel + ')' : 'text on the right while this row has the focus';
+      t.oninput = () => { if (t.value) r.description = t.value; else delete r.description; const dd = $('desc'); const tx = dd.querySelector('.tx');
+                          if (tx) tx.textContent = t.value; else render(); };
+      g.append(...field('Description', t));
+    }
+    if (['checkbox', 'radiobutton', 'button'].includes(r.type)) g.append(...field('Type', select([['checkbox', 'checkbox'], ['radiobutton', 'radio button'], ['sub', 'submenu button'], ['cmd', 'command button']],
+      r.type === 'button' ? (r.command ? 'cmd' : 'sub') : r.type, v => setType(r, v))));
+    if (r.type === 'button') {
+      const w = document.createElement('span');
+      w.append(select([['', 'none']].concat(ICONS.map(i => [i, String(i)])), r.icon ?? '', v => { if (v) r.icon = +v; else { delete r.icon; delete r.iconModel; } render(); }));
+      if (r.icon !== undefined) w.append(img(r.icon, 'thumb'));
+      w.firstChild.style.width = 'auto';
+      g.append(...field('Icon', w));
+    }
+    if (['checkbox', 'radiobutton', 'button'].includes(r.type) && r.previewModel === undefined) {
+      const w = document.createElement('span');
+      w.append(select([['', 'none']].concat(PICTURES.map(i => [i, String(i)])), r.picture ?? '', v => { if (v) r.picture = +v; else delete r.picture; render(); }));
+      if (r.picture !== undefined) w.append(img(r.picture, 'thumb'));
+      w.firstChild.style.width = 'auto';
+      g.append(...field('Picture', w));
+    }
+    if (isSub(r))
+      g.append(...field('Opens', select(menu.pages.map(q => [q.id, q.title + (q.id > 0 ? ' (' + q.id + ')' : ' (new)')]), r.target,
+        v => { r.target = +v; render(); })));
+    const ids = document.createElement('div'); ids.className = 'ids';
+    ids.textContent = isNew(r) ? 'new row: ids are given by menu_json.py from-json' :
+      ['component ' + r.id, r.action !== undefined && 'action ' + r.action, r.model !== undefined && 'model ' + r.model, r.textModel ? 'textModel ' + r.textModel : '',
+       r.textId !== undefined && 'textId ' + r.textId, r.previewModel !== undefined && 'previewModel ' + r.previewModel,
+       r.icon !== undefined && 'icon ' + r.icon + (r.iconModel ? ' (model ' + r.iconModel + ')' : ''), r.picture !== undefined && 'picture ' + r.picture,
+       r.properties && 'properties ' + JSON.stringify(r.properties)]
+        .filter(Boolean).join('  ·  ');
+    const notes = [r.switch && 'switch file: ' + r.switch, r.value !== undefined && 'value: ' + r.value].filter(Boolean);
+    if (notes.length) ids.textContent += '\n' + notes.join('  ·  ');
+    ids.style.whiteSpace = 'pre-line';
+    g.append(ids);
+  }
+  ed.append(g);
+  const b = document.createElement('div'); b.className = 'btns';
+  b.append(button('+ checkbox', () => add({ type:'checkbox', label:'New option' })),
+           button('+ radio', () => add({ type:'radiobutton', label:'New choice' })),
+           button('+ submenu', () => { const id = newId--; menu.pages.push({ id, title:'New page', rows:[] });
+                                       add({ type:'button', label:'New page', target:id }); }),
+           button('+ command', () => add({ type:'button', label:'New command', command:true })),
+           button('+ label', () => add({ type:'label', label:'New text', properties:{ '2':'false' } })),
+           button('+ separator', () => add({ type:'separator' })));
+  if (r) b.append(button('↑', () => move(-1)), button('↓', () => move(1)), button('Delete', del));
+  ed.append(b);
+  if (r && !isNew(r)) {
+    const w = document.createElement('div'); w.className = 'help';
+    w.textContent = 'Changing the type of an existing row keeps its ids; cpm.cpp must agree (check_menu.py).';
+    ed.append(w);
+  }
+}
+function setType(r, v) {
+  if (v === 'sub' || v === 'cmd') {
+    r.type = 'button'; delete r.textModel;
+    if (v === 'cmd') { r.command = true; delete r.target; }
+    else { delete r.command; if (r.target === undefined) r.target = menu.pages[0].id; }
+  } else { r.type = v; delete r.command; delete r.target; }
+  if (!isNew(r)) { delete r.action; delete r.model; delete r.textModel; delete r.id; }   // a new kind of row needs new ids
+  render();
+}
+function add(r) { const p = cur(); p.rows.splice(focus + 1, 0, r); focus = p.rows.length === 1 ? 0 : focus + 1; render(); }
+function move(d) {
+  const rows = cur().rows, j = focus + d;
+  if (j < 0 || j >= rows.length) return;
+  [rows[focus], rows[j]] = [rows[j], rows[focus]]; focus = j; render();
+}
+function del() {
+  const p = cur(), r = p.rows[focus];
+  if (!r || !confirm('Delete "' + r.label + '"?')) return;
+  p.rows.splice(focus, 1);
+  if (isSub(r) && !menu.pages.some(q => q.rows.some(o => o.target === r.target)) && r.target !== menu.root) {
+    const q = page(r.target);
+    if (q && confirm('No row opens "' + q.title + '" any more. Delete that page too?')) menu.pages = menu.pages.filter(x => x !== q);
+  }
+  render();
+}
+
+function renderTree() {
+  const t = $('tree'); t.innerHTML = '';
+  const seen = new Set();
+  const ul = document.createElement('ul');
+  function walk(pid, into, path) {
+    const p = page(pid); if (!p) return;
+    const li = document.createElement('li');
+    const s = document.createElement('span'); s.className = 't' + (pid === stack[stack.length - 1] ? ' cur' : '');
+    s.textContent = p.title; s.onclick = () => { stack = path.concat(pid); focus = 0; render(); };
+    li.append(s);
+    if (pid > 0) { const k = document.createElement('span'); k.className = 'k'; k.textContent = '#' + pid + ' · ' + p.rows.length + ' rows'; li.append(k); }
+    else { const k = document.createElement('span'); k.className = 'tag new'; k.textContent = 'new'; li.append(k); }
+    into.append(li);
+    if (seen.has(pid)) return; seen.add(pid);
+    const sub = document.createElement('ul');
+    p.rows.filter(isSub).forEach(r => walk(r.target, sub, path.concat(pid)));
+    if (sub.children.length) li.append(sub);
+  }
+  walk(menu.root, ul, []);
+  const orphans = menu.pages.filter(p => !seen.has(p.id));
+  orphans.forEach(p => walk(p.id, ul, []));
+  t.append(ul);
+  if (orphans.length) { const w = document.createElement('div'); w.className = 'warn'; w.textContent = 'Not reachable: ' + orphans.map(p => p.title).join(', '); t.append(w); }
+}
+
+function renderIds() {
+  const used = new Map();
+  const note = (i, what) => { if (i === undefined || i === null) return; if (!used.has(i)) used.set(i, []); used.get(i).push(what); };
+  const e = menu.entry;
+  ['id', 'action', 'raAction', 'hmiAction', 'model', 'imageModel'].forEach(k => note(e[k], 'entry ' + k));
+  menu.pages.forEach(p => { if (p.id > 0) note(p.id, 'page'); note(p.textModel, 'title'); p.rows.forEach(r => {
+    note(r.id, 'component'); note(r.action, 'action'); if (!isSub(r) || r.model !== page(r.target)?.textModel) note(r.model, 'model'); note(r.textModel, 'textModel'); note(r.iconModel, 'icon model'); }); });
+  (menu.events || []).forEach(ev => note(ev.id, 'event'));
+  (menu.otherModels || []).forEach(m => note(+m.id, 'model'));
+  const dup = [...used].filter(([i, w]) => w.length > 1 && !(w.length === 2 && w.includes('title') && (w.includes('model') || w.includes('entry model'))));
+  const max = Math.max(0, ...used.keys());
+  const texts = new Set(); menu.pages.forEach(p => { texts.add(p.textId); p.rows.forEach(r => texts.add(r.textId)); });
+  const newRows = menu.pages.reduce((n, p) => n + p.rows.filter(isNew).length, 0);
+  $('ids').innerHTML = '';
+  const d = document.createElement('div');
+  d.textContent = used.size + ' ids in use, free from ' + (max + 1) + '; text ids up to ' + Math.max(0, ...[...texts].filter(Boolean)) +
+    '. ' + (newRows ? newRows + ' new row(s) waiting for ids.' : 'No new rows.');
+  $('ids').append(d);
+  if (dup.length) { const w = document.createElement('div'); w.className = 'warn';
+    w.textContent = 'Shared ids: ' + dup.map(([i, w]) => i + ' (' + w.join(', ') + ')').join('; '); $('ids').append(w); }
+  const pre = document.createElement('details'); const s = document.createElement('summary'); s.textContent = 'JSON';
+  const code = document.createElement('pre'); code.textContent = JSON.stringify(menu, null, 1);
+  pre.append(s, code); $('ids').append(pre);
+}
+
+$('showIds').onchange = render;
+$('save').onclick = () => {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(menu, null, 1) + '\n'], { type:'application/json' }));
+  a.download = 'menu.json'; a.click();
+};
+$('load').onclick = () => $('file').click();
+$('file').onchange = async () => { const f = $('file').files[0]; if (!f) return;
+  try { menu = JSON.parse(await f.text()); stack = [menu.root]; focus = 0; render(); } catch (e) { alert('Not a menu JSON: ' + e.message); } };
+render();
+</script>
+</body>
+</html>

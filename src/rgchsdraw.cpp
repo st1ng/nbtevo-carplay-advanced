@@ -194,8 +194,8 @@ bool emit(chs_drawing *out, const Pt *p, u32 k, u32 tone, const rgd_look *l, con
   chs_draw_poly &d = out->poly[out->n_poly++];
   d.first = out->n_pt;
   d.n = (uint16_t)k;
-  d.tone = (uint8_t)(tone == 2 ? CHS_TONE_EFFECT : tone == 1 && !l->mono ? CHS_TONE_CONTEXT : CHS_TONE_ROUTE);
-  d.colour = tone == 2 ? l->fx_colour : 0;
+  d.tone = (uint8_t)(tone == 2 ? (l->fx_context ? CHS_TONE_CONTEXT : CHS_TONE_EFFECT) : tone == 1 && !l->mono ? CHS_TONE_CONTEXT : CHS_TONE_ROUTE);
+  d.colour = tone == 2 && !l->fx_context ? l->fx_colour : 0;
   d.flags = CHS_DRAW_FILLED;
   d.reserved = 0;
   for (u32 i = 0; i < k; i++) {

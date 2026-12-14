@@ -24,7 +24,8 @@ struct rgd_pic {
 struct rgd_look {
   unsigned char mono;      /* switch hud_mono: the context tone drawn in the route colour */
   unsigned char pieces;    /* switch hud_convex: the convex pieces instead of whole polygons */
-  unsigned char fx_colour; /* the effect tone's colour: 0 = the unit's own effect colour (Orange), else 1 + its palette index */
+  unsigned char fx_colour; /* the effect tone's colour: 0 = the unit's own effect colour (Automatic), else 1 + its palette index */
+  unsigned char fx_context; /* the effect drawn in the unit's context tone (menu Effect colour Grey, 2026-12-11) */
   unsigned char no_lanes;  /* leave the lane strip out */
   unsigned char outline;   /* hud_outline, only where the area offers CHS_POLY_OUTLINE: every polygon also as an outline */
 };

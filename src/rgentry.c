@@ -26,6 +26,7 @@
 extern void *dlopen(const char *, int);
 extern void *dlsym(void *, const char *);
 extern int atoi(const char *);
+extern int setenv(const char *, const char *, int);
 extern int pthread_create(int *, const void *, void *(*)(void *), void *);
 extern int socket(int, int, int);
 extern int connect(int, const void *, unsigned);
@@ -165,6 +166,16 @@ static void *rge_feed(void *a) {
 __attribute__((constructor)) static void rge_init(void) {
   if (inited)
     return;
+#ifdef RGE_CINEMO
+  /* Entry Evo: the Linux defaults for the log and the route record, FIRST of all. rgc_safety() sets them too, but it runs
+     after this constructor (and only in CARPLAY), while rg_clear() below already needs RGHOOK_PPS: since release-2.0.0-beta
+     rg_clear() CLAIMS the session (symlink + rename) and log_text() opens the log once - with the QNX defaults it tried
+     /var/iap/... (ENOENT on this unit), the claim failed and the log stayed closed (bench, 2026-12-14). */
+  if (!getenv("RGHOOK_LOG"))
+    setenv("RGHOOK_LOG", "/dev/shm/carplay-advanced-rghook.log", 1);
+  if (!getenv("RGHOOK_PPS"))
+    setenv("RGHOOK_PPS", "/dev/shm/carplay-advanced-routeguidance", 1);
+#endif
   void *c = dlopen("libc.so.6", 2);
   if (!c)
     return;
@@ -181,9 +192,31 @@ __attribute__((constructor)) static void rge_init(void) {
   r_open = rge_open;
   r_close = (int (*)(int))dlsym(c, "close");
   r_unlink = (int (*)(const char *))dlsym(c, "unlink");
+  r_rename = (int (*)(const char *, const char *))dlsym(c, "rename"); /* rg_clear() renames the claim: NULL here was a SIGSEGV in the
+                                                                         constructor on the unit (entrynav2 + release-2.0.0-beta) */
   r_clock = rge_clock;
   inited = 1; /* rghook.c's QNX init() is not run */
   rg_start_ms = rg_now_ms();
+  /* Entry Evo: CARPLAY.service has PermissionsStartOnly=yes, so its ExecStartPre/Post commands (49 here, as root) inherit
+     LD_PRELOAD and load this library too. rg_clear() CLAIMS the session file (symlink + rename). Done by root first, CARPLAY
+     (user carplay) can neither replace it (EPERM on rename over a root file) nor write a log root created (bench 2026-12-14).
+     Outside CARPLAY (and outside the selftest) the library therefore does nothing at all here. */
+#ifdef RGE_CINEMO
+  {
+    /* is this process CARPLAY (or the selftest)? read /proc/self/comm with the pointers set above */
+    static char comm[32];
+    int n = -1, fd = l_open("/proc/self/comm", 0);
+    if (fd >= 0) {
+      n = (int)l_read(fd, comm, sizeof comm - 1);
+      if (n >= 0)
+        comm[n] = 0;
+      r_close(fd);
+    }
+    int active = (n > 0 && (!strcmp(comm, "CARPLAY\n") || !strcmp(comm, "CARPLAY"))) || getenv("RGCINEMO_SELFTEST");
+    if (!active)
+      return;
+  }
+#endif
   rg_clear();
   if (getenv("RGHOOK_NO_FEED"))
     return;

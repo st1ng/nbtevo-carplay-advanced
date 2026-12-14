@@ -31,10 +31,10 @@ static int W = 248, H = 116;
 struct Fake {
   int ctx, dsp[2], parentw, rwin, ev, pixmap, capBuf, conn, rend, outWin;
   unsigned char capPx[512 * 4 * 128];
-  std::string winid; int pendingWin = 0, reads = 0;
+  std::string winid; int pendingWin = 0, reads = 0, packets = 0; bool noRenderer = false;
   unsigned long long t = 1000000;
   pthread_t th; pthread_mutex_t m;
-  void *mmr_connect(const char *) { return &conn; }
+  void *mmr_connect(const char *) { return noRenderer ? 0 : &conn; }
   void mmr_disconnect(void *) {}
   void *mmr_context_create(void *, const char *, unsigned, unsigned) { return &rend; }
   void mmr_context_destroy(void *) {}
@@ -94,7 +94,7 @@ struct Fake {
       bool bar = (x + reads * 7) % 60 < 12;
       p[0] = bar ? 255 : (unsigned char)(x * 255 / W); p[1] = bar ? 255 : (unsigned char)(y * 255 / H); p[2] = bar ? 0 : 128; p[3] = 255; }
     return 0; }
-  int send_packet(int, unsigned, const void *, unsigned, const unsigned long long *) { return 0; }
+  int send_packet(int, unsigned, const void *, unsigned, const unsigned long long *) { packets++; return 0; }
   void *malloc_(unsigned long n) { return malloc(n); }
   void free_(void *p) { free(p); }
   void *mutex_new() { pthread_mutex_init(&m, 0); return &m; }
@@ -122,9 +122,11 @@ static bool done() { pthread_mutex_lock(&pm); tick(); bool r = doneMark; pthread
 static void clearDone() { pthread_mutex_lock(&pm); doneMark = false; pthread_mutex_unlock(&pm); }
 // the fake clusterhud service (sender 1): a picture is "going out" for 200 ms; chs_bitmap meanwhile says busy
 static unsigned long long chsFreeAt = 0;
-static int chsTaken = 0, chsBusy = 0, chsIdle = 0, chsEnd = 0, chsBadSize = 0;
+static int chsTaken = 0, chsBusy = 0, chsIdle = 0, chsEnd = 0, chsBadSize = 0, chsSmall = 0;
+static unsigned chsW = 248, chsH = 116;
 static int picture(const unsigned char *bgra, unsigned w, unsigned h, int x, int y) {
-  if (w != 248 || h != 116 || x != 0 || y != 0 || bgra[3] != 255) chsBadSize++;
+  if (w != chsW || h != chsH || x != 0 || y != 0 || bgra[3] != 255) chsBadSize++;
+  if ((w == 120 && h == 56) || (w == 200 && h == 40)) chsSmall++;
   unsigned long long n = nowUs();
   if (n < chsFreeAt) { chsBusy++; return 0; }
   chsFreeAt = n + 200000; chsTaken++; return 1; }
@@ -159,11 +161,17 @@ int main(int argc, char **argv) {
     printf("boxes %u\n", q.nBoxes); for (unsigned i = 0; i < w * h; i++) printf("%04x", px[i]); printf("\n"); return 0; }
   if (mode == "batch") {  // batch <x> <y> <show> <file of data>
     auto b = readAll(argv[5]); static char out[pip::kHvBatchMax + 1];
+    if (argc > 9) {  // batch <x> <y> <show> <file> <seg> <tx> <handle> <term>
+      unsigned n = pip::hvBatch(b.data(), (unsigned)b.size(), atoi(argv[2]), atoi(argv[3]), atoi(argv[4]) != 0, out, sizeof out - 1,
+                                atoi(argv[6]), atoi(argv[7]), atoi(argv[8]), atoi(argv[9]));
+      printf("%u\n%s", n, n ? out : ""); return 0; }
     unsigned n = argc > 7 ? pip::hvBatch(b.data(), (unsigned)b.size(), atoi(argv[2]), atoi(argv[3]), atoi(argv[4]) != 0, out, sizeof out - 1,
                                          atoi(argv[6]), atoi(argv[7]))
                          : pip::hvBatch(b.data(), (unsigned)b.size(), atoi(argv[2]), atoi(argv[3]), atoi(argv[4]) != 0, out, sizeof out - 1);
     printf("%u\n%s", n, n ? out : ""); return 0; }
   if (mode == "parse") { pip::HvConfig c; c.defaults(); c.parse(argv[2]); printf("%u %u %u %d %d %u %u %u\n", c.w, c.h, c.colours, c.x, c.y, c.seg, c.tx, c.sender); return 0; }
+  if (mode == "parse3") { pip::HvConfig c; c.defaults(); c.parse(argv[2]); printf("%u %d %u %u\n", c.handle, c.term, c.w, c.h); return 0; }
+  if (mode == "restore") { static char out[128]; unsigned n = pip::hvRestoreOther(atoi(argv[2]), atoi(argv[3]), out, sizeof out); printf("%u\n%s", n, out); return 0; }
   if (mode == "parse2") { pip::HvConfig c; c.defaults(); c.parse(argv[2]); printf("%u %u %u %u\n", c.colours, c.keep, c.display, c.w); return 0; }
   // loop <access units file>
   auFile = argv[2];
@@ -172,6 +180,11 @@ int main(int argc, char **argv) {
   pip::HvIo io = { put, pending, done, clearDone, 0, 0, 0, 0 };
   bool chs = argc > 3 && !strcmp(argv[3], "chs");
   if (chs) { c.parse("248 116 8 0 0 438 0 1"); io.picture = picture; io.idle = idle; io.end = end; }
+  if (argc > 4) c.parse(argv[4]);  // loop <file> cfg "<hud_video numbers>"
+  for (int i = 3; i < argc; i++) {  // hud_video_hw: "hw", "hwfail" (no renderer to connect to)
+    if (!strcmp(argv[i], "hw")) c.hw = true;
+    if (!strcmp(argv[i], "hwfail")) c.hw = A.noRenderer = true;
+  }
   feedListen = socket(AF_INET, SOCK_STREAM, 0);
   struct sockaddr_in a = {0}; a.sin_family = AF_INET; a.sin_addr.s_addr = htonl(0x7f000001);
   bind(feedListen, (struct sockaddr *)&a, sizeof a); listen(feedListen, 1);
@@ -179,12 +192,17 @@ int main(int argc, char **argv) {
   pthread_t ft; pthread_create(&ft, 0, feeder, 0);
   bool ok = V.init(&A, c, io) && V.connectFeed(ntohs(a.sin_port));
   printf("video %d\n", ok); fflush(stdout);
-  while (ok && V.step()) {}
+  bool shrink = argc > 3 && !strcmp(argv[argc - 1], "shrink"), cover = argc > 3 && !strcmp(argv[argc - 1], "cover");
+  while (ok && V.step()) {
+    if (shrink && chsTaken == 1 && chsW == 248) { chsW = 120, chsH = 56; printf("shrink %d\n", (int)V.shrink(120, 56)); }  // the map area is smaller (pipplayer.cpp)
+    // the cluster's box (cover): a wider box than the picture's aspect, filled from the middle rows
+    if (cover && chsTaken == 1 && chsW == 248) { chsW = 200, chsH = 40; printf("cover %d\n", (int)V.shrink(200, 40, true)); }
+  }
   unsigned taken = V.taken, dropped = V.dropped, drawn = V.drawn;
   V.stop();
   pthread_join(ft, 0);
-  printf("taken %u dropped %u drawn %u batches %zu overlap %d reads %d\n", taken, dropped, drawn, batches.size(), (int)overlap, A.reads);
-  if (chs) printf("chs taken %d busy %d idle %d end %d badsize %d\n", chsTaken, chsBusy, chsIdle, chsEnd, chsBadSize);
+  printf("taken %u dropped %u drawn %u batches %zu overlap %d reads %d packets %d\n", taken, dropped, drawn, batches.size(), (int)overlap, A.reads, A.packets);
+  if (chs) printf("chs taken %d busy %d idle %d end %d badsize %d small %d\n", chsTaken, chsBusy, chsIdle, chsEnd, chsBadSize, chsSmall);
   for (auto &s : batches) { printf("BATCH %zu ", s.size()); for (char ch : s) putchar(ch == '\n' ? '|' : ch); printf("\n"); }
   return 0;
 }
@@ -332,6 +350,29 @@ class HudVideo(unittest.TestCase):
         self.assertEqual(b''.join(bytes.fromhex(l[24:]) for l in c05), data)
         self.assertEqual(self.run_exe('batch', 0, 0, 0, f, 2003, 1), '0\n')      # more than one block: refused
 
+    def test_batch_other_handle_and_terminal(self):
+        """the 6WB cluster's top strip: Road_Icon_11_1 (0x18) on HUDTerminal 82/00, shown by its own SetVisibility"""
+        data = bytes(range(256)) * 4
+        f = self.d / 'data.bin'
+        f.write_bytes(data)
+        n, text = self.run_exe('batch', 0, 0, 1, f, 2002, 1, 0x18, 0).split('\n', 1)
+        lines = text.rstrip('\n').split('\n')
+        self.assertEqual(lines[:5], ['#v2', '#pace ack 300', '@0', 'tx 1', '220 0018'])
+        c05 = [l for l in lines if l.startswith('c05 ')]
+        self.assertEqual(c05[0][4:24], '0018000000008301' + '0100')
+        self.assertEqual(b''.join(bytes.fromhex(l[24:]) for l in c05), data)
+        self.assertEqual(lines[-2:], ['204 001801', '#end'])                    # no frame 1 / 3 switching
+        n, text = self.run_exe('batch', 0, 0, 0, f, 438, 0, 0x13, 2).split('\n', 1)
+        self.assertEqual(text.split('\n')[:4], ['#v2', '#pace ack 300', '@2', '220 0013'])
+        self.assertEqual(self.run_exe('batch', 0, 0, 0, f, 438, 0, 0, -1), '0\n')   # handle 0: refused
+        self.assertEqual(self.run_exe('restore', 0x18, 0), '35\n#v2\n#pace ack 300\n@0\n220 0018\n#end\n')
+
+    def test_parse_handle_and_terminal(self):
+        self.assertEqual(self.run_exe('parse3', ''), '19 -1 248 116\n')
+        self.assertEqual(self.run_exe('parse3', '304 44 16 0 0 2002 1 0 0 0 0x18 0'), '24 0 304 44\n')
+        self.assertEqual(self.run_exe('parse3', '304 44 16 0 0 2002 1 0 0 0 24 2'), '24 2 304 44\n')
+        self.assertEqual(self.run_exe('parse3', '248 116 8 0 0 438 0 0 0 0 0x100 1'), '19 -1 248 116\n')   # out of range: defaults
+
     def test_parse(self):
         self.assertEqual(self.run_exe('parse', ''), '248 116 8 0 0 438 0 0\n')
         self.assertEqual(self.run_exe('parse', '408 120 6 -158 0\n'), '408 120 6 -158 0 438 0 0\n')
@@ -357,6 +398,23 @@ class HudVideo(unittest.TestCase):
         self.assertGreater(idle, taken)                              # the heartbeat every turn
         self.assertEqual((end, bad), (1, 0), out)
         self.assertIn('to clusterhud', out)
+
+    def test_shrink_to_a_smaller_map_area(self):
+        # 2026-12-11: clusterhud's map area smaller than the picture (MINI digital cluster 356 x 144): the player goes on smaller
+        out = self.run_exe('loop', self.aus, 'chs', 'shrink')
+        self.assertIn('shrink 1', out)
+        chs = [l for l in out.splitlines() if l.startswith('chs ')][0].split()
+        self.assertEqual(int(chs[10]), 0, out)   # every picture the size asked at its time
+        self.assertGreaterEqual(int(chs[12]), 1, out)  # pictures at the smaller size after
+
+    def test_cover_fills_the_clusters_box(self):
+        # 2026-12-12: "Map in cluster" on the MINI digital: the junction view's 356 x 144 filled (the middle of the picture), not a
+        # letterboxed 240 x 144 at the box's left edge
+        out = self.run_exe('loop', self.aus, 'chs', 'cover')
+        self.assertIn('cover 1', out)
+        chs = [l for l in out.splitlines() if l.startswith('chs ')][0].split()
+        self.assertEqual(int(chs[10]), 0, out)
+        self.assertGreaterEqual(int(chs[12]), 1, out)
 
     def test_loop_one_batch_at_a_time_dropping_between(self):
         out = self.run_exe('loop', self.aus)
@@ -396,6 +454,82 @@ class HudVideo(unittest.TestCase):
         self.assertLess(right, base + 8, (right, base))
         self.assertLess(right, swapped)
 
+
+    def stats(self, out):
+        f = [l for l in out.splitlines() if l.startswith('taken ')][0].split()
+        return {f[i]: int(f[i + 1]) for i in range(0, len(f), 2)}
+
+    def test_hardware_decoder_switch(self):
+        """hud_video_hw: every access unit to the second renderer context, the pictures from Screen's read-back at the HUD size;
+        OpenH264 never opened, the renderer context closed at the end."""
+        out = self.run_exe('loop', self.aus, '-', '', 'hw')
+        self.assertIn('LOG hud video: hardware decoder ready (second renderer context), read back at 248 x 116', out)
+        self.assertNotIn('software decoder ready', out)
+        self.assertNotIn('hardware decoder closed', out)
+        st = self.stats(out)
+        self.assertEqual(st['packets'], 2 + 1 + self.naus)  # sync, format, the SPS / PPS once, then every access unit
+        self.assertGreater(st['reads'], 0)
+        self.assertGreaterEqual(st['drawn'], 3)
+        self.assertEqual(st['overlap'], 0)
+        pics = [l for l in out.splitlines() if l.startswith('BATCH ')][:-1]
+        self.assertTrue(all('|c05 0013000000008301' in b and b.endswith('#end|') for b in pics))
+        # the fake's read-back (a gradient with a moving bar, alpha 255) reaches the HUD, not the clip's picture
+        data = b''.join(bytes.fromhex(l[24:]) for l in pics[0][6:].split('|') if l.startswith('c05 '))
+        w, h, rows = hud_c05.unrle16(data)
+        self.assertEqual((w, h), (248, 116))
+        self.assertIn('LOG hud video: ended, ', out)
+
+    def test_hardware_decoder_switch_clusterhud(self):
+        out = self.run_exe('loop', self.aus, 'chs', '', 'hw')
+        self.assertIn('hardware decoder ready', out)
+        chs = [l for l in out.splitlines() if l.startswith('chs ')][0].split()
+        self.assertGreaterEqual(int(chs[2]), 3)   # pictures taken by the service
+        self.assertEqual(int(chs[10]), 0, out)    # every one 248 x 116 at 0, 0, opaque
+
+    def test_hardware_decoder_fails_open_software_goes_on(self):
+        """No renderer: logged, and OpenH264 decodes the same stream from its first access unit (the keyframe)."""
+        out = self.run_exe('loop', self.aus, '-', '', 'hwfail')
+        self.assertIn('LOG hud video: the hardware decoder could not be opened', out)
+        self.assertIn('LOG hud video: hardware decoder closed: the software decoder (OpenH264) goes on', out)
+        self.assertIn('LOG hud video: software decoder ready (OpenH264)', out)
+        self.assertNotIn('decode error', out)
+        st = self.stats(out)
+        self.assertEqual(st['taken'], self.naus)
+        self.assertGreaterEqual(st['drawn'], 3)
+        self.assertEqual(st['reads'], 0)
+
+    def test_bigger_screen_is_averaged_down(self):
+        """alt_screen twice hud_video's size ("Map detail" 2x): each HUD pixel is the mean of the 2 x 2 it covers, not one of them.
+        One-pixel black / white stripes: averaged they are grey, picked they are black or white."""
+        d = self.d
+        clip2 = d / 'stripes.h264'
+        subprocess.run(['ffmpeg', '-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'color=c=black:size=496x232:rate=25',
+                        '-vf', "geq=lum='255*mod(X,2)':cb=128:cr=128", '-frames:v', '5', '-c:v', 'libx264', '-profile:v', 'high',
+                        '-qp', '4', '-bf', '0', '-pix_fmt', 'yuvj420p', '-f', 'h264', str(clip2)], check=True)
+        data = clip2.read_bytes()
+        idx = [i for i in range(len(data) - 3) if data[i:i + 3] == b'\0\0\1']
+        aus, cur = [], b''
+        for k, s0 in enumerate(idx):
+            b0 = s0 - 1 if s0 > 0 and data[s0 - 1] == 0 else s0
+            e = (idx[k + 1] - 1 if data[idx[k + 1] - 1] == 0 else idx[k + 1]) if k + 1 < len(idx) else len(data)
+            nal = data[b0:e]
+            cur += nal
+            if nal[nal.index(b'\0\0\1') + 3] & 31 in (1, 5):
+                aus.append(cur)
+                cur = b''
+        f = d / 'stripes.bin'
+        f.write_bytes(b''.join(len(a).to_bytes(4, 'big') + a for a in aus))
+        out = self.run_exe('loop', f, 'cfg', '248 116 0 0 0 2002 1 0')  # no colour cut
+        self.assertIn('first picture decoded on the unit, 496 x 232', out)
+        pic = [l for l in out.splitlines() if l.startswith('BATCH ')][0]
+        raw = b''.join(bytes.fromhex(l[24:]) for l in pic[6:].split('|') if l.startswith('c05 '))
+        w, h, rows = hud_c05.unrle16(raw)
+        self.assertEqual((w, h), (248, 116))
+        g = [hud_c05.rgb16(v)[1] for r in rows for v in r]
+        mean = sum(g) / len(g)
+        far = sum(1 for v in g if abs(v - 128) > 40)
+        self.assertLess(abs(mean - 128), 16, mean)
+        self.assertLess(far, len(g) // 20, (far, mean))  # nearly every pixel grey, none picked black or white
 
 if __name__ == '__main__':
     unittest.main()

@@ -2,14 +2,15 @@
 """Checks that the menu's three halves agree: plugin/CarPlayMenu.xml (RHMI description), src/texts.py (text ids) and src/cpm.cpp
 (handlers and models). Prints the menu tree and every problem; exit status 1 if there is one.
 
-    python3 .claude/skills/hmi-menu/check_menu.py           # the full menu, plugin/CarPlayMenu.xml
-    python3 .claude/skills/hmi-menu/check_menu.py --hud     # the HUD-only menu, plugin/CarPlayMenu-hud.xml (made by build.sh)
+    python3 .claude/skills/hmi-menu/check_menu.py           # plugin/CarPlayMenu.xml (one menu for both installs since 1.6.0)
 
 Checks: ids unique across actions, models, states and components; every component's action / model / textModel exists and has the
 right kind (checkbox and radiobutton: raAction + raBoolModel; button: hmiAction to an existing hmiState, or raAction); every
-textIdModel's textId is in texts.py; every raAction has a handler in cpm.cpp (g_options, kSens, kColours, kActRestart, or the entry button's
+textIdModel's textId is in texts.py; separator, label and image rows (no action) and the optional previewModel (a raPreviewModel whose
+previewState exists; that page counts as reachable), imageModel (an imageIdModel in IMAGES) and selectAction; every raAction has a handler in cpm.cpp (g_options, kSens, kColours, kActRestart, or the entry button's
 combined action) and every raBoolModel is set by cpm.cpp; every hmiState is reachable from the entry button; every event's targetModel
-exists and every event is fired by cpm.cpp (a kEvt... constant, triggerEvent)."""
+exists and every event is fired by cpm.cpp (a kEvt... constant, triggerEvent); every component cpm.cpp hides, shows or greys
+(kRows... / k...Gated tables) is in the XML."""
 import ast
 import re
 import sys
@@ -21,8 +22,7 @@ ROOT = Path(__file__).resolve().parents[3]
 
 def main():
     problems = []
-    hud = '--hud' in sys.argv[1:]
-    app = ET.parse(ROOT / 'plugin' / ('CarPlayMenu-hud.xml' if hud else 'CarPlayMenu.xml')).getroot().find('pluginApp')
+    app = ET.parse(ROOT / 'plugin' / 'CarPlayMenu.xml').getroot().find('pluginApp')
     actions, models, states, ids = {}, {}, {}, {}
 
     def note(kind, el):
@@ -49,13 +49,21 @@ def main():
 
     src = (ROOT / 'src' / 'texts.py').read_text()
     texts = ast.literal_eval(re.search(r'TEXTS = (\{.*?\n\})', src, re.S).group(1))
+    m = re.search(r'IMAGES = (\{[^}]*\})', src)
+    images = ast.literal_eval(m.group(1)) if m else {}
     cpp = (ROOT / 'src' / 'cpm.cpp').read_text()
+    comps = {int(c.get('id')) for st in app.find('hmiStates') for c in st.find('components')}
+    for name, body in re.findall(r'const unsigned (kRows\w+|k\w+Gated)\[\] = \{([^}]*)\}', cpp):
+        for i in map(int, re.findall(r'\d+', body)):
+            if i not in comps:
+                problems.append('cpm.cpp %s: %d is not a component in the XML' % (name, i))
     opt = [(int(a), int(m), f) for f, a, m in re.findall(r'\{ "(\w+)", (\d+), (\d+), "[^"]*", false \}', cpp)]
     sens = [(int(a), int(m)) for a, m in re.findall(r'\{ (\d+), (\d+), \d+, "\w+"(?:, 0)? \}', cpp)]  # kSens, kColours
     sens += [(int(a), int(m)) for a, m in re.findall(r'\{ (\d+), (\d+), "\w+", "[^"]*" \}', cpp)]  # kCars (hud_car words)
     commands = {int(a) for a in re.findall(r'kAct\w* = (\d+)', cpp)}  # command buttons: kActRestart, kActRestartCarPlay, ...
     handled = {a for a, _, _ in opt} | {a for a, _ in sens} | commands
     set_models = {m for _, m, _ in opt} | {m for _, m in sens}
+    set_models |= {int(m) for m in re.findall(r'kMdl\w* = (\d+)', cpp)}  # models set by name: kMdlMapUse, ...
     fired = {int(e) for e in re.findall(r'kEvt\w* = (\d+)', cpp)}  # events the plugin fires (triggerEvent)
     for eid, e in events.items():
         if int(e.get('targetModel')) not in models:
@@ -83,8 +91,6 @@ def main():
         if a.tag == 'raAction' and aid not in handled and aid not in combined:
             problems.append('raAction %d has no handler in cpm.cpp' % aid)
     for a, m, f in opt:
-        if hud and a not in actions and m not in models:
-            continue  # an option the HUD-only menu does not show
         if a not in actions or actions[a].tag != 'raAction':
             problems.append('cpm.cpp option %s: action %d is not an raAction in the XML' % (f, a))
         if m not in models or models[m].tag != 'raBoolModel':
@@ -99,7 +105,28 @@ def main():
 
     tree = []
 
-    def walk(sid, depth):
+    def check_extras(sid, c):
+        """previewModel (the page drawn on the right while the row has the focus), imageModel (row icon), selectAction."""
+        where = 'state %s: %s %s' % (sid, c.tag, c.get('id'))
+        if c.get('previewModel'):
+            pm = models.get(int(c.get('previewModel')))
+            if pm is None or pm.tag != 'raPreviewModel':
+                problems.append('%s: previewModel %s is not a raPreviewModel' % (where, c.get('previewModel')))
+            elif int(pm.get('previewState', -1)) not in states:
+                problems.append('%s: raPreviewModel %s shows state %s, which does not exist' % (where, c.get('previewModel'), pm.get('previewState')))
+            else:
+                return int(pm.get('previewState'))
+        if c.get('imageModel'):
+            im = models.get(int(c.get('imageModel')))
+            if im is None or im.tag not in ('imageIdModel', 'raImageModel'):
+                problems.append('%s: imageModel %s is not an imageIdModel' % (where, c.get('imageModel')))
+            elif im.tag == 'imageIdModel' and int(im.get('imageId')) not in images:
+                problems.append('%s: imageId %s is not in IMAGES (texts.py)' % (where, im.get('imageId')))
+        if c.get('selectAction') and int(c.get('selectAction')) not in actions:
+            problems.append('%s: selectAction %s missing' % (where, c.get('selectAction')))
+        return None
+
+    def walk(sid, depth, preview=False):
         if sid in reach:
             return
         reach.add(sid)
@@ -107,12 +134,35 @@ def main():
         if st is None:
             problems.append('hmiAction target %d is not an hmiState' % sid)
             return
-        tree.append('%s[%d] %s' % ('  ' * depth, sid, text_of(int(st.get('textModel', -1))) or st.get('text')))
+        tree.append('%s%s[%d] %s' % ('  ' * depth, '~ preview ' if preview else '', sid,
+                                       text_of(int(st.get('textModel', -1))) or st.get('text')))
         for c in st.find('components'):
+            pv = check_extras(sid, c)
+            row(sid, depth, c)
+            if pv is not None:                        # the page drawn on the right while the row has the focus
+                walk(pv, depth + 2, preview=True)
+
+    def row(sid, depth, c):
+        if True:
+            if c.tag == 'separator':
+                tree.append('%s----' % ('  ' * (depth + 1)))
+                return
+            if c.tag in ('label', 'image'):
+                m = int(c.get('model', -1))
+                want = ('textIdModel', 'raDataModel', 'raListModel', 'formatDataModel') if c.tag == 'label' else ('imageIdModel', 'raImageModel')
+                if models.get(m) is None or models[m].tag not in want:
+                    problems.append('state %d: %s %s: model %s is not one of %s' % (sid, c.tag, c.get('id'), c.get('model'), '/'.join(want)))
+                elif models[m].tag == 'imageIdModel' and int(models[m].get('imageId')) not in images:
+                    problems.append('state %d: image %s: imageId %s is not in IMAGES (texts.py)' % (sid, c.get('id'), models[m].get('imageId')))
+                if c.tag == 'image' and models.get(m) is not None and models[m].tag == 'imageIdModel':
+                    tree.append('%simage %s' % ('  ' * (depth + 1), models[m].get('imageId')))
+                else:
+                    tree.append('%s%s %s' % ('  ' * (depth + 1), c.tag, text_of(m) or '(model %d)' % m))
+                return
             a, m, tm = actions.get(int(c.get('action', -1))), int(c.get('model', -1)), c.get('textModel')
             if a is None:
                 problems.append('state %d: %s %s: action %s missing' % (sid, c.tag, c.get('id'), c.get('action')))
-                continue
+                return
             if m not in models:
                 problems.append('state %d: %s %s: model %d missing' % (sid, c.tag, c.get('id'), m))
             if c.tag in ('checkbox', 'radiobutton'):
@@ -133,8 +183,11 @@ def main():
             else:
                 problems.append('state %d: unknown component %s' % (sid, c.tag))
 
+    pv = check_extras('entry', entry)
     for t in todo:
         walk(t, 0)
+    if pv is not None:
+        walk(pv, 0, preview=True)
     for sid in states:
         if sid not in reach:
             problems.append('hmiState %d is not reachable from the entry button' % sid)

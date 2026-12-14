@@ -17,7 +17,7 @@ the tables).
 |---|---|
 | 4 | the route: every picture's main colour (`kFill`, as the BMW navigation does) |
 | 3 | the context tone: the roads you do not take at a junction or roundabout (`g_fillDim`; `hud_mono` makes it 4) |
-| 5 / 3 / 9 | the effect colour for **Fill toward the turn** and **Blink near the turn** (menu HUD effects > Effect colour: Orange / Grey / Black, file `hud_colour`; default 5). On a 6WB, Orange is sent as 11 (1.5.2, `fxColour`), and to the 6WB's HUD (82/02) as 6 at night and while the HMI has not said day or night (`hudFill`) |
+| 5 / 3 / 9 | the effect colour for **Fill toward the turn** and **Blink near the turn** (menu Turn arrows > Effect colour: Automatic / Grey / Black, "Orange" up to 2026-12-11, file `hud_colour`; default 5; through clusterhud Automatic is the unit's effect tone and Grey its context tone). On a 6WB, Orange is sent as 11 (1.5.2, `fxColour`), and to the 6WB's HUD (82/02) as 6 at night and while the HMI has not said day or night (`hudFill`) |
 
 Up to 1.5.1 the third option was White (4). That is the route's own index on every unit, so the effect drew the route colour over
 the route and never showed. A `hud_colour` of 4 left from then counts as Black (9).

@@ -14,9 +14,9 @@ SHELLS = [s for s in ('/bin/sh', shutil.which('ksh')) if s]
 class Package(unittest.TestCase):
     def test_files_are_the_installers_hud_files(self):
         files = pkg.hud_files()
-        self.assertIn('libCarPlayMenu-hud.so', files)
-        self.assertIn('CarPlayMenu-hud.xml', files)
-        self.assertNotIn('libCarPlayMenu.so', files)          # the full plugin is not in this package
+        self.assertIn('libCarPlayMenu.so', files)             # one plugin for both modes (1.6.0): hud_only makes it HUD-only
+        self.assertIn('CarPlayMenu.xml', files)
+        self.assertNotIn('libCarPlayMenu-hud.so', files)
         for name in files:
             self.assertTrue((HERE / 'plugin' / name).is_file(), name)
         dests = [f['dest'] for f in pkg.manifest('1.0.0')['install']['files']]
