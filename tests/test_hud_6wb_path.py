@@ -12,8 +12,11 @@ fake cluster answering the calls:
   * our own calls, coming back with the head unit's address, are recognised among the last 256 (a 6WB picture is more than 32);
   * 1.5.2 (issue #54): on a 6WB the polygons go filled only, line width 0; the outlines of up to 1.5.1 only with hud_outline;
     the effect colour Orange (5) is sent as 11 on a 6WB (6 to its HUD at night), and an old White (4) setting counts as Black (9);
-  * 1.5.4 (issue #73): the 6WB's street line is fitted by width (textfit.h), as the field cuts a wide name off at its left edge;
-    the test switch hud_street_format sends the six bytes of KOMBITextareaSetFormat (0x211) before the street instead."""
+  * 1.5.4 (issue #73): the 6WB's street line is fitted by width (textfit.h); the test switch hud_street_format sends the six bytes
+    of KOMBITextareaSetFormat (0x211) before the street instead;
+  * 1.5.5 (issues #73, #81): on a 6WB with the NBT instances (street 0x1A) both road-icon slots 0x18 / 0x19 are hidden before the
+    street text, on both terminals: the cluster's graphics unit then writes it into the full-width field, not into the narrow
+    right-aligned one that cut a long name off at its left edge; the width fitting is for that full width (9800)."""
 import shutil
 import subprocess
 import tempfile
@@ -146,6 +149,12 @@ int main() {
     else if (!strcmp(cmd, "fixed")) { g_mirrorFixed = 1; g_mirror = 0; }   // hud_inst "0"
     else if (!strcmp(cmd, "layout6wb")) { use6wb("switch file hud_layout"); layoutLine(); }
     else if (!strcmp(cmd, "setup1f")) { hudh::Map m = { 0x17, 0x1a, 0x1b, 0x1c, 0x1f, 0x20, 0x35 }; useMap(m, "test"); }  // a 6WB set-up
+    else if (!strcmp(cmd, "setupmap")) {  // "setupmap <frame street distance unit pictureA pictureB bar>" (hex): another set-up's map
+      unsigned v[7] = { 0, 0, 0, 0, 0, 0, 0 };
+      sscanf(line + 9, "%x %x %x %x %x %x %x", v, v + 1, v + 2, v + 3, v + 4, v + 5, v + 6);
+      hudh::Map m = { (u16)v[0], (u16)v[1], (u16)v[2], (u16)v[3], (u16)v[4], (u16)v[5], (u16)v[6] };
+      useMap(m, "test");
+    }
     else if (!strcmp(cmd, "detect")) { detectLayout(); layoutLine(); }
     else if (!strcmp(cmd, "retry")) { printf("SWITCHED %d\n", layoutRetry(nowMs())); layoutLine(); }
     else if (!strcmp(cmd, "refused")) { printf("SWITCHED %d\n", refusedSwitch()); layoutLine(); }
@@ -390,8 +399,8 @@ class Hud6wbPath(unittest.TestCase):
         out = self.run_h('clock 1000', 'street 中山路')
         self.assertEqual(self.texts(out), [bytes([0, 2, 0]) + '中山路'.encode('utf-16-be') + b'\x00\x00'])
 
-    # 1.5.4, issue #73: the 6WB's street line is right-aligned and cuts the beginning off a name wider than its field
-    # (about 13 letters: "aalsesteenweg" was shown whole, "Paalsesteenweg" came out as "aalsesteenweg")
+    # 1.5.4 / 1.5.5, issue #73: the 6WB's street line is fitted to its full-width field (with a road icon shown it was a narrow
+    # right-aligned one: "aalsesteenweg" was shown whole, "Paalsesteenweg" came out as "aalsesteenweg")
     def street_text(self, out):
         t = self.texts(out)
         self.assertEqual(len(t), 1)
@@ -403,24 +412,26 @@ class Hud6wbPath(unittest.TestCase):
 
     def test_6wb_wide_street_keeps_its_beginning(self):
         out = self.run_h('clock 1000', 'layout6wb', 'street Paalsesteenweg')
+        self.assertEqual(self.street_text(out), 'Paalsesteenweg')       # 1.5.5: fits the full width
+        out = self.run_h('clock 1000', 'layout6wb', 'street Sint-Pieters-Leeuwsesteenweg')
         s = self.street_text(out)
-        self.assertTrue(s.startswith('Paalsesteenw'), s)
-        self.assertLess(len(s), len('Paalsesteenweg'))
+        self.assertTrue(s.startswith('Sint-Pieters-L'), s)
+        self.assertLess(len(s), len('Sint-Pieters-Leeuwsesteenweg'))
 
     def test_6wb_long_street_is_shortened_by_words(self):
         out = self.run_h('clock 1000', 'layout6wb', 'street Pennsylvania Avenue Northwest')
-        self.assertEqual(self.street_text(out), 'Pennsylvania')   # Avenue AVE, Northwest NW do not fit either: trailing words dropped
-        out = self.run_h('clock 1000', 'layout6wb', 'street Main Street North')
-        self.assertEqual(self.street_text(out), 'Main ST N')
+        self.assertEqual(self.street_text(out), 'Pennsylvania AVE')   # Avenue AVE, Northwest NW does not fit: the trailing word dropped
+        out = self.run_h('clock 1000', 'layout6wb', 'street Martin Luther King Junior Boulevard North')
+        self.assertEqual(self.street_text(out), 'Martin Luther King')
 
     def test_6wb_street_width_switch(self):
-        Path(self.tmp.name, 'hud_street_width').write_text('9000\n')
+        Path(self.tmp.name, 'hud_street_width').write_text('6800\n')     # 1.5.4's width, the narrow field's
         try:
             out = self.run_h('clock 1000', 'switches', 'layout6wb', 'street Paalsesteenweg')
         finally:
             Path(self.tmp.name, 'hud_street_width').unlink()
-        self.assertEqual(self.street_text(out), 'Paalsesteenweg')
-        self.assertTrue([l for l in out if 'fitted to 9000 (switch hud_street_width)' in l])
+        self.assertEqual(self.street_text(out), 'Paalsesteenwe')
+        self.assertTrue([l for l in out if 'fitted to 6800 (switch hud_street_width)' in l])
 
     def test_6wb_street_format_switch(self):
         Path(self.tmp.name, 'hud_street_format').write_text('0 1 5 0 2 0\n')
@@ -450,6 +461,44 @@ class Hud6wbPath(unittest.TestCase):
         finally:
             Path(self.tmp.name, 'hud_street_format').unlink()
         self.assertFalse([1 for _, _, f, d in self.calls(out) if f == 0x211])
+
+    # 1.5.5, issues #73 / #81: the road-icon slots 0x18 / 0x19 choose the street field's widget in the 6WB's graphics unit; hidden,
+    # the street goes into the full-width one
+
+    def icon_hides(self, out, inst=None):
+        """per drawn picture: the order of the road-icon hides and the street text, on one terminal"""
+        seq = []
+        for _, i, f, d in self.calls(out):
+            if inst is not None and i != inst:
+                continue
+            if f == 0x204 and d[:2] in (bytes([0, 0x18]), bytes([0, 0x19])):
+                seq.append(('hide' if d[2:] == b'\x00' else 'show', d[1]))
+            elif f == 0x210 and d[:2] == bytes([0, 0x1a]):
+                seq.append(('street', 0x1a))
+        return seq
+
+    def test_6wb_road_icons_hidden_before_the_street(self):
+        out = self.run_h('model 2', 'detect', 'draw', 'draw')
+        self.assertEqual(self.icon_hides(out, 0), [('hide', 0x18), ('hide', 0x19), ('street', 0x1a)] * 2)   # every maneuver
+        self.assertEqual(len([l for l in out if 'road icons 0x18 / 0x19 hidden' in l]), 1)                    # said once
+
+    def test_6wb_road_icons_hidden_on_the_copy_to_82_02_too(self):
+        out = self.run_h('model 2', 'two', 'detect', 'draw')
+        self.assertEqual(self.icon_hides(out, 2), [('hide', 0x18), ('hide', 0x19), ('street', 0x1a)])
+
+    def test_6wa_road_icons_not_touched(self):
+        out = self.run_h('model 0', 'refuse 0', 'detect', 'draw')
+        self.assertTrue(self.line(out, 'LAYOUT')[-1].startswith('LAYOUT 6wa'))
+        self.assertFalse([1 for _, _, f, d in self.calls(out) if f == 0x204 and d[:2] in (bytes([0, 0x18]), bytes([0, 0x19]))])
+
+    def test_6wb_set_up_map_with_the_nbt_street_hides_them(self):
+        out = self.run_h('model 2', 'detect', 'setup1f', 'draw')    # the set-up's map: the street on 0x1a, the NBT instances
+        self.assertEqual(self.icon_hides(out, 0), [('hide', 0x18), ('hide', 0x19), ('street', 0x1a)])
+
+    def test_6wb_with_another_street_handle_road_icons_not_touched(self):
+        out = self.run_h('model 2', 'detect', 'setupmap 21 24 25 26 1f 20 35', 'draw')   # another instance set: its icons unknown
+        self.assertTrue([1 for _, _, f, d in self.calls(out) if f == 0x210 and d[:2] == bytes([0, 0x24])])
+        self.assertFalse([1 for _, _, f, d in self.calls(out) if f == 0x204 and d[:2] in (bytes([0, 0x18]), bytes([0, 0x19]))])
 
     # 1.5.4, issues #73 / #81: the BMW navigation's own text format on the street handle, noted, kept and sent before our streets
 
@@ -505,12 +554,13 @@ class Hud6wbPath(unittest.TestCase):
         self.assertEqual(fmt, [bytes([0, 0x1a, 0, 1, 5, 0, 2, 0])])
 
     def test_refused_navigation_format_brings_the_width_fitting_back(self):
-        out = self.run_h('clock 1000', 'layout6wb', 'refusefmt 1', 'navfmt 1a 0 2 3 1 1 0', 'street Paalsesteenweg', 'street Paalsesteenweg',
-                         'street Paalsesteenweg')
+        name = 'Sint-Pieters-Leeuwsesteenweg'
+        out = self.run_h('clock 1000', 'layout6wb', 'refusefmt 1', 'navfmt 1a 0 2 3 1 1 0', 'street ' + name, 'street ' + name,
+                         'street ' + name)
         self.assertEqual(len([1 for _, _, f, d in self.calls(out) if f == 0x211]), 2)   # tried twice, then given up
         texts = [t[3:-1].decode('latin-1') for t in self.texts(out)]
-        self.assertEqual(texts[:2], ['Paalsesteenweg'] * 2)             # sent whole while the format is tried
-        self.assertNotEqual(texts[2], 'Paalsesteenweg')                # the third is fitted again
+        self.assertEqual(texts[:2], [name] * 2)                        # sent whole while the format is tried
+        self.assertNotEqual(texts[2], name)                            # the third is fitted again
         self.assertTrue([l for l in out if 'text format (0x211) refused' in l])
 
     def test_a_new_navigation_format_is_sent_again_after_a_refusal(self):
