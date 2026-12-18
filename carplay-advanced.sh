@@ -1027,6 +1027,13 @@ $(grep -v '^hmi ' "$WORK/build.tab")"
                     lf_idx=refwide
                 fi
             fi
+            # 1807 Build 29 (issue #59), 1811, 1911, 2003, 2103, 2111: 006's slot vec3(IsCarPlayFullscreen ? screenW : smallScreenW, defaultD,
+            # eParam_WidgetHeight) with the build's own name indices (pbw::hasFullscreenIndexed): exactly one in the file
+            if [ "$lf_idx" = none ]; then
+                lf_r='1a0[89a]0a0[234]08([0-9a-f]{2}){1,3}120220'
+                lf_n=$(printf '%s' "$lf_hex" | grep -Eo "08151002100210021a[0-9a-f]{2}12[0-9a-f]{2}2a[0-9a-f]{2}0812100b10021002${lf_r}00${lf_r}04${lf_r}04${lf_r}04${lf_r}01" | wc -l | tr -d ' ')
+                [ "$lf_n" = 1 ] && lf_idx=flagidx
+            fi
             lf_hex=
         fi
         if [ "$lf_idx" = fixed ]; then
@@ -1037,6 +1044,9 @@ $(grep -v '^hmi ' "$WORK/build.tab")"
             row "$1 layout" "$(wc -c < "$lf" | tr -d ' ') bytes, CarPlay state by index (1703 Build 79 format), slot width by reference$lk" >&2
         elif [ "$lf_idx" = refwide ]; then
             row "$1 layout" "$(wc -c < "$lf" | tr -d ' ') bytes, CarPlay state by index (1703 Build 79 format), already full width$lk" >&2
+        elif [ "$lf_idx" = flagidx ]; then
+            row "$1 layout" "$(wc -c < "$lf" | tr -d ' ') bytes, CarPlay state by index (006 format) keyed on IsCarPlayFullscreen$lk" >&2
+            echo flag
         elif [ "$lf_idx" = none ]; then
             row "$1 layout" "$(wc -c < "$lf" | tr -d ' ') bytes, no LT_State_CarPlay (CarPlay's place comes from another layout)$lk" >&2
         elif grep IsCarPlayFullscreen "$lf" >/dev/null 2>&1; then

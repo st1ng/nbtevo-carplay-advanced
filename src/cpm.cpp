@@ -523,8 +523,9 @@ const Word kFsCode1811[] = {
 //                HmiMain3D (sha256 5e74cde5...): handleTouchInput 0x43ef54 and handleControllerInput are 006_017_006's code moved by
 //                0x2f28 (CTouchData +4/+8, time +0x14, origin +0x18; proxies +0x4e60 / +0x52b0), the send functions 0x1fd9fe4 /
 //                0x1fd9f44 (0xa0 apart, the hook prologue push {r4-r8,fp,lr}; add fp,sp,#0x18 checked); "pressed" in r7 as in 1903
-//                (tilt_1807.json). 006's CARPLAY_FULLSCREEN flag (+0x108, kFsCode1807). Its layouts and carplay.ini were not seen:
-//                pbw 1 / pbwBmw 1 as 006 (the layout is checked, nothing written if it is not keyed on IsCarPlayFullscreen), ini 1
+//                (tilt_1807.json). 006's CARPLAY_FULLSCREEN flag (+0x108, kFsCode1807).
+//                Issue #59: the 223,402-byte common layout has the same slot as 006 with different indices.
+//                pbw::hasFullscreenIndexed recognises it without changing the layout. carplay.ini remains unverified
 //                (iniwide.h only rewrites the narrow 900_540 / 800_480 sections and writes nothing if they are not there).
 //   1803i        ID5_1803-510-1749I Build 66 (NBTevo_N18032I, 006_016_002; BMW F30 335d, issue #22): the installer's HMI scan of the car's
 //                own HmiMain3D (sha256 084d0d32...), every value as the scan found it and as the full install ran in the car (full screen,
@@ -546,8 +547,8 @@ struct Build {
   const Word *fs;
   u32 fsN;     // CARPLAY_FULLSCREEN flag reads forced on (1703 Build 79: CarPlay's full-screen state); 0 = nothing
   u32 pbw;     // MINI layout: 1 = pbw::patch (006, IsCarPlayFullscreen ?), 2 = pbw::patchFixed
-  u32 pbwBmw;  // common layout (BMW): 1 = already "IsCarPlayFullscreen ? screenW" (pbw::hasFullscreen006 / hasFullscreenNamed,
-               // nothing written),
+  u32 pbwBmw;  // common layout (BMW): 1 = already "IsCarPlayFullscreen ? screenW" (pbw::hasFullscreen006 / hasFullscreenNamed /
+               // hasFullscreenIndexed, nothing written),
                // 2 = pbw::patchCommon1703 (then pbw::patchCommonRef: a scanned build of that shape), 3 = pbw::patchCommon1607 (names
                // as indices), 5 = pbw::patchCommonRef (names as indices, the slot's width a reference: 1703 Build 79)
   u32 ini;     // 1 = carplay.ini full width too (iniwide.h: 1184 on the MINI, 1440 / 1280 on a BMW); 0 = layout only
@@ -1761,9 +1762,10 @@ bool fullscreenLayout(bool apply) {
       n += (u32)r;
     close(fd);
     if (!mini && (kind == 1 || kind == 4) && b && o && n < cap &&
-        (kind == 1 || pbw::hasFullscreen006(b, n) || pbw::hasFullscreenNamed(b, n))) {
-      // 006 / 1903, or coded: the HMI's own full-width slot, nothing to write
-      bool ok = pbw::hasFullscreen006(b, n) || pbw::hasFullscreenNamed(b, n);
+        (kind == 1 || pbw::hasFullscreen006(b, n) || pbw::hasFullscreenNamed(b, n) || pbw::hasFullscreenIndexed(b, n))) {
+      // 006 / 1903, or coded: the HMI's own full-width slot, nothing to write. 006's indices, the names (1903), or 006's slot by
+      // shape with the build's own indices (1807, 1811, 1911, 2003, 2103, 2111)
+      bool ok = pbw::hasFullscreen006(b, n) || pbw::hasFullscreenNamed(b, n) || pbw::hasFullscreenIndexed(b, n);
       free(b);
       free(o);
       if (!apply)
@@ -1797,7 +1799,7 @@ bool fullscreenLayout(bool apply) {
         close(w);
     }
     // a layout keyed on IsCarPlayFullscreen needs the HMI's flag code (kind 1), which the build table (or the scan) did not give
-    bool keyed = !m && !mini && b && n < cap && pbw::hasFullscreenNamed(b, n);
+    bool keyed = !m && !mini && b && n < cap && (pbw::hasFullscreenNamed(b, n) || pbw::hasFullscreenIndexed(b, n));
     free(b);
     free(o);
     if (!m) {

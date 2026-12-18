@@ -1121,6 +1121,21 @@ class FromComputerTest(Base):
             self.assertIn(want, out)
             self.assertNotIn('no LT_State_CarPlay', out)
 
+    def test_check_layout_by_index_keyed(self):
+        """Recognise a synthetic indexed slot exactly once, rejecting duplicates."""
+        def ref(index, kind):
+            return bytes.fromhex('1a080a0208') + bytes([index, 0x12, 2, 0x20, kind])
+        ops = ref(7, 0) + ref(8, 4) + ref(9, 4)
+        slot = bytes.fromhex('08151002100210021a2a12282a260812100b10021002') + ops + ref(10, 4) + ref(11, 1)
+        self.p['LAYOUT_COMMON_ID5'].write_bytes(b'\x0a\x10head..' + slot + b'tail')
+        out = self.computer('check')
+        self.assertIn('CarPlay state by index (006 format) keyed on IsCarPlayFullscreen', out)
+        self.assertNotIn('no LT_State_CarPlay', out)
+        self.p['LAYOUT_COMMON_ID5'].write_bytes(b'\x0a\x10head..' + slot + b'..' + slot + b'tail')
+        out = self.computer('check')
+        self.assertNotIn('(006 format)', out)                                     # two such slots: not recognised
+        self.assertIn('no LT_State_CarPlay', out)
+
     def mapped_by_hand(self):
         # a known build the HMI scan's patterns do not cover and without Full-screen CarPlay (as ID5_1607-490-1610T Build 153)
         s = self.script.read_text()

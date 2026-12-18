@@ -42,6 +42,7 @@ int main(int argc, char **argv) {  // mode in out
   else if (!strcmp(k, "bmwref")) m = pbw::patchCommonRef(b, n, o);
   else if (!strcmp(k, "bmw006")) return pbw::hasFullscreen006(b, n) ? 0 : 3;
   else if (!strcmp(k, "bmwnamed")) return pbw::hasFullscreenNamed(b, n) ? 0 : 3;
+  else if (!strcmp(k, "bmwidx")) return pbw::hasFullscreenIndexed(b, n) ? 0 : 3;
   else if (!strcmp(k, "ini")) m = ini::patch(b, n, o, true, false);
   else if (!strcmp(k, "inibmw")) m = ini::patch(b, n, o, true, false, true);
   else if (!strcmp(k, "conn")) m = ini::patchConn(b, n, o, true, false, 0, false, 0, &w);
@@ -72,6 +73,17 @@ KNOWN = {
                '1736eb5a5e6ef6fbd5133dfcf1a6d2b8bf47af67a68877f821161fe7acf973d0'),
     'bmw1607': ('ee50dd548e2e6b4fc2bd59a77863512ca4e76d4103c42298a753908f38372558',
                 '62ba4c592bba9472cf611eb556dffc4197ba8e90b6b8fc376947cc4ed6efe078'),
+}
+# common layouts of PSdZData's NBT Evo HMI SWFL (swfl_00002720): 006's slot keyed on IsCarPlayFullscreen with the build's own name
+# indices (pbw::hasFullscreenIndexed), nothing written
+KNOWN_IDX = {
+    '006_025_001': 'f121ae14fe9edb17d8c5d68bc441dbce6f501c6ca3f018cc5918e0c7f6718bec',   # ID5_1807-490-1809H Build 29
+    '006_027_001': 'd98e1d59002fdee9253487bc9adbbf0685b62e0f14669c6b3b00401927095ba7',   # ID5_1811-490-1827D Build 34
+    '007_001_016': '526e9481e0a632abd39dd0269306e996a5b1190809d8fa2d8d0e339d0ab5fee0',   # ID5_1911-490-1922A Build 22
+    '007_005_013': '72c9666699acd7af9cc8109f6a97f6e122ce50f0d3da5e9f26ea5fb3c984a4f0',   # ID5_1911-490-1922L Build 32
+    '007_007_008': '88605f6740244ad2fd813ccbe5d63f389d0632575bbd861c6d6702312685881d',   # ID5_2003-490-1936A Build 1
+    '007_030_001': '15e70b99e173097efbca1b410949be432e62375eff6c2868fcf8a15759f27b48',   # ID5_2103-520-2051A Build 37
+    '007_039_008': '2e3c3b37f4c602f50cff9413e0412aca31b271c7ae02b7b575ae4d4a13acf3b0',   # ID5_2111-540-2142A Build 28
 }
 
 
@@ -234,7 +246,7 @@ class Layout(unittest.TestCase):
         r = subprocess.run([str(self.exe), mode, str(src), str(out)], capture_output=True)
         self.assertIn(r.returncode, (0, 3), r.stderr)
         self.last_stdout = r.stdout.decode().strip()
-        if mode in ('bmw006', 'bmwnamed', 'brand'):
+        if mode in ('bmw006', 'bmwnamed', 'brand', 'bmwidx'):
             return r.returncode == 0
         return out.read_bytes() if r.returncode == 0 else None
 
@@ -311,6 +323,36 @@ class Layout(unittest.TestCase):
         self.assertTrue(self.run_h('bmw006', other + good))
         self.assertFalse(self.run_h('bmw006', other))                       # the slot, but not in LT_State_CarPlay
         self.assertFalse(self.run_h('bmw006', good.replace(ix(4631, 4), ix(4632, 4))))
+        self.assertTrue(self.run_h('bmwidx', good))                         # the shape check finds 006's slot too...
+        self.assertFalse(self.run_h('bmwidx', other + good))                # ...but only one ('other' holds a second)
+
+    def test_bmwidx_synthetic(self):
+        """Indexed layouts including 1807 Build 29 (issue #59): 006's slot with the build's own name indices, found by shape."""
+        def ix(i, kind):
+            return ld(1, vi(1, i)) + ld(2, vi(4, kind))
+        def slot(flag=(2276, 0), on=(4683, 4), off=(25912, 4), d=(23831, 4), h=(4399, 1), sel_ops=None):
+            ops = sel_ops if sel_ops is not None else ld(3, ix(*flag)) + ld(3, ix(*on)) + ld(3, ix(*off))
+            sel = ld(2, ld(5, vi(1, 18) + vi(2, 11) + vi(2, 2) + vi(2, 2) + ops))
+            return vi(1, 21) + vi(2, 2) + vi(2, 2) + vi(2, 2) + ld(3, sel) + ld(3, ix(*d)) + ld(3, ix(*h))
+        def st(body, id=28001):
+            return ld(1, ld(1, vi(1, id)) + ld(4, ld(3, ld(2, ld(5, body)))))
+        other = st(vec3(nref(100), lit(0), nref(200)), id=12345)
+        good = other + st(slot())
+        self.assertTrue(self.run_h('bmwidx', good))
+        self.assertFalse(self.run_h('bmw006', good))                        # 006's indices only
+        self.assertTrue(self.run_h('bmwidx', other + st(slot(flag=(9, 0), on=(100000, 4)))))   # 1- and 3-byte indices
+        self.assertFalse(self.run_h('bmwidx', other))                       # no such slot
+        self.assertFalse(self.run_h('bmwidx', good + st(slot(), id=28002)))  # two of them
+        self.assertFalse(self.run_h('bmwidx', other + st(slot(flag=(2276, 4)))))   # the condition not an own parameter
+        self.assertFalse(self.run_h('bmwidx', other + st(slot(off=(25912, 1)))))   # a branch not a constant
+        self.assertFalse(self.run_h('bmwidx', other + st(slot(h=(4399, 4)))))      # the height not an own parameter
+        self.assertFalse(self.run_h('bmwidx', other + st(slot(sel_ops=ld(3, ix(2276, 0)) + lit(1440.0) + ld(3, ix(25912, 4))))))
+        self.assertFalse(self.run_h('bmwidx', other + st(slot(sel_ops=ld(3, ix(2276, 0)) + ld(3, ix(4683, 4))))))   # two operands
+        self.assertFalse(self.run_h('bmwidx', bmw_carplay_ref() + a4a_ref()))       # 1703 Build 79's slot (no select)
+        self.assertFalse(self.run_h('bmwidx', bmw_carplay_1607()))
+        self.assertFalse(self.run_h('bmwidx', bmw_carplay_1703()))
+        for mode in ('bmw1703', 'bmw1607', 'bmwref', 'mini006', 'mini1703'):
+            self.assertIsNone(self.run_h(mode, good), mode)                 # nothing to write there
 
     def test_bmw_named_synthetic(self):
         """1903-490 Build 41 (issue #10): string names as in 1703, the slot keyed on IsCarPlayFullscreen as in 006."""
@@ -328,6 +370,7 @@ class Layout(unittest.TestCase):
         for mode in ('bmw1703', 'mini1703', 'mini006'):
             self.assertIsNone(self.run_h(mode, good), mode)                              # nothing to write there
         self.assertFalse(self.run_h('bmw006', good))
+        self.assertFalse(self.run_h('bmwidx', good))                       # string names: hasFullscreenNamed's
 
     def test_ini_synthetic(self):
         sec = lambda o, w, h, mm: ('Option: %s\n###\n[Screen]\nWidth=%d\nHeight=%d\nPhysicalWidth=%d\nPhysicalHeight=78\n'
@@ -421,6 +464,7 @@ class Layout(unittest.TestCase):
     def test_real_bmw006(self):
         src = self.find('006_017_006', 'ro/common/widget/generated/Spec_State_Merged.pbw')
         self.assertTrue(self.run_h('bmw006', src))
+        self.assertTrue(self.run_h('bmwidx', src))
         self.check_known('bmw006', src, None)
         for mode in ('mini006', 'mini1703', 'bmw1703'):
             self.assertIsNone(self.run_h(mode, src), mode)
@@ -491,6 +535,7 @@ class Layout(unittest.TestCase):
         for mode in ('bmw1703', 'bmw1607', 'mini006', 'mini1703'):
             self.assertIsNone(self.run_h(mode, src), mode)
         self.assertFalse(self.run_h('bmw006', src))
+        self.assertFalse(self.run_h('bmwidx', src))
 
     def test_real_bmw1607(self):
         """<CPA_LAYOUTS>/1607/.../ro/common/widget/generated/Spec_State_Merged.pbw (BMW F20, issue #8): checked in that car."""
@@ -506,12 +551,30 @@ class Layout(unittest.TestCase):
         for mode in ('bmw1703', 'mini006', 'mini1703'):
             self.assertIsNone(self.run_h(mode, src), mode)
 
+    def test_real_bmwidx(self):
+        """<CPA_LAYOUTS>/<SWFL>/.../ro/common/widget/generated/Spec_State_Merged.pbw (see KNOWN_IDX): keyed on IsCarPlayFullscreen by index, found by shape; every other check refuses them."""
+        seen = 0
+        for build, want in KNOWN_IDX.items():
+            if not LAYOUTS or not (LAYOUTS / build).is_dir():
+                continue
+            src = self.find(build, 'ro/common/widget/generated/Spec_State_Merged.pbw')
+            seen += 1
+            self.assertEqual(hashlib.sha256(src).hexdigest(), want, build)
+            self.assertTrue(self.run_h('bmwidx', src), build)
+            self.assertFalse(self.run_h('bmw006', src), build)
+            self.assertFalse(self.run_h('bmwnamed', src), build)
+            for mode in ('bmw1703', 'bmw1607', 'bmwref', 'mini006', 'mini1703'):
+                self.assertIsNone(self.run_h(mode, src), (build, mode))
+        if not seen:
+            self.skipTest('CPA_LAYOUTS: none of %s' % ', '.join(KNOWN_IDX))
+
     def test_real_bmw1903(self):
         """<CPA_LAYOUTS>/1903/.../ro/common/widget/generated/Spec_State_Merged.pbw: the common layout of 1903-490 Build 41."""
         src = self.find('1903', 'ro/common/widget/generated/Spec_State_Merged.pbw')
         self.assertTrue(self.run_h('bmwnamed', src))
         self.check_known('bmwnamed', src, None)
         self.assertFalse(self.run_h('bmw006', src))
+        self.assertFalse(self.run_h('bmwidx', src))
         for mode in ('bmw1703', 'mini006', 'mini1703'):
             self.assertIsNone(self.run_h(mode, src), mode)
 

@@ -217,11 +217,11 @@ hashes:
 | 006_006_006 | ID5_1703-490-1650ZD Build 139 (MINI F54, 8.8") | tested in a car |
 | 006_017_006 | ID5_1803-510-1749MA Build 71 | not tried in a car yet |
 | NBTevo_ID5_1607_Release | ID5_1607-490-1610T Build 153 (BMW F20) | mapped by a contributor; Full-screen CarPlay **tested in a car**; that build's MINI layout has no CarPlay state to widen |
-| NBTevo_ID5_1811_Release | ID5_1811-490-1827D Build 34 (BMW F32) | mapped by a contributor; turn arrows and knob tilts **tested in a car**, Full-screen CarPlay not yet |
+| NBTevo_ID5_1811_Release | ID5_1811-490-1827D Build 34 (BMW F32) | mapped by a contributor; turn arrows and knob tilts **tested in a car**, Full-screen CarPlay layout checked offline |
 | NBTevo_ID5_1703_Release | ID5_1703-490-1650HA Build 79 (BMW F22, NBTevo_K17052I) | the installer's scan of a car's HMI, with which the full install ran in that car (full screen with split screen off, knob tilts, touchpad, HUD directions on the 6WA) |
 | NBTevo_ID5_1803_Release | ID5_1803-510-1749I Build 66 (BMW F30) | the installer's scan of a car's HMI, with which the full install ran in that car |
 | NBTevo_ID5_1903_Release | ID5_1903-490-1837J Build 41 (BMW F25, F36) | mapped from a car's HMI (`027cf939...`); full install not tried in a car. Another HmiMain3D of this build name (`233ac909...`, issue #27) goes through the scan |
-| NBTevo_ID5_1807_Release | ID5_1807-490-1809H Build 29 (BMW F10/F11 retrofit) | mapped from a car's HMI; full install not tried in a car |
+| NBTevo_ID5_1807_Release | ID5_1807-490-1809H Build 29 (BMW F10/F11 retrofit) | Full-screen CarPlay layout checked offline (#59). Full install untested in a car |
 
 On other iDrive 5 software the installer **searches the HMI for the places the plugin uses** (about 20 s on your computer). If it
 finds all of them, it asks whether to install with the addresses it found. Untested on that build, but the plugin checks every
