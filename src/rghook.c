@@ -152,6 +152,7 @@ int rg_restart_due(const char *c, u32 start, u32 now) {
 }
 static void log_text(const char *s);
 int rg_file_read(const char *path, char *buf, unsigned cap);
+int rg_file_write(const char *path, const char *text);
 int rg_lower_priority(int max);
 static void *restart_watch(void *a) {
   (void)a;
@@ -341,10 +342,40 @@ static u32 theme_group(const u8 *g, u32 ln, u8 *out) {
   wbe16(out + 2, be16(g + 2));
   return o;
 }
+/* ---------------- vehicle status (Tester options > "Fuel range to iPhone (test)", switch vehicle_status) ----------------
+   The car's fuel range and a low-range warning for the iPhone (iAP2 VehicleStatus, MFi R29 section 97.18; message layout as in
+   luka-dev/mib2q-carplay-rgi docs/connect-and-usb/VEHICLE_DATA_TO_PHONE.md, where it was accepted by an iPhone in an Audi; no code of
+   theirs here). The identification gets VehicleStatusComponent (21: identifier 0x0F21, Range 3 and RangeWarning 6) and the three
+   messages (0xA101 sent, 0xA100 / 0xA102 received: iOS refuses component 21 without all three). When the iPhone sends
+   StartVehicleStatusUpdates (0xA100) it gets VehicleStatusUpdate (0xA101: Range 3 uint16 km, RangeWarning 6 bool) at once and then on
+   each change, at most once a second, while the link is idle; StopVehicleStatusUpdates (0xA102) ends that. The 2017 driver knows none
+   of them, so 0xA100 / 0xA102 reach it as the empty PowerUpdate route guidance messages become (is_subst). An IdentificationRejected
+   (0x1D03) after adding them writes VS_REJECTED: no vehicle status until the next reboot, so the next identification is the factory's.
+   The range: the menu plugin's MOST client writes VS_RANGE ("CFR1 <km> <seq>", hud.h rangeSeen). The warning is ours: on at or below
+   range_warn_km (switch file, default 50 km), off again 15 km above it (the cluster's own low-fuel warning is not read yet). */
+#ifndef VS_RANGE /* the tests point these elsewhere */
+#define VS_RANGE    "/dev/shmem/carplaymenu-range"
+#define VS_REJECTED "/dev/shmem/carplaymenu-vehicle.rejected"
+#endif
+#define VS_COMP_ID  0x0F21
+static int vs_on, vs_added; /* this identification adds component 21 / the identification with it went out */
+static void vs_ident(void) {
+  char b[8];
+  vs_on = cfg_switch("vehicle_status") && rg_file_read(VS_REJECTED, b, sizeof b) < 0;
+  vs_added = 0;
+}
+static u32 vs_component(u8 *o) {
+  u8 in[32];
+  u32 k = tlv16(in, 0, VS_COMP_ID);
+  k += tlv(in + k, 3, 0, 0);
+  k += tlv(in + k, 6, 0, 0); /* Range, RangeWarning (no OutsideTemperature: not read from the car yet) */
+  return tlv(o, 21, in, k);
+}
 /* msg = control message (40 40 len id params); returns new length (written to out) */
 static u32 patch_ident(const u8 *msg, u32 n, u8 *out) {
-  u32 o = 6, i = 6, have = 0, k = 0;
+  u32 o = 6, i = 6, have = 0, k = 0, have21 = 0;
   memcpy(out, msg, 6);
+  vs_ident();
   ident_theme[0] = 0;
   if (cfg_word("cp_theme", ident_theme, sizeof ident_theme))
     for (u32 c = 0; ident_theme[c]; c++)
@@ -360,6 +391,8 @@ static u32 patch_ident(const u8 *msg, u32 n, u8 *out) {
       k += (u32)snprintf(ident_ids + k, sizeof ident_ids - k, " %u", id);
     if (id == 30)
       have = 1;
+    if (id == 21)
+      have21 = 1;
     if (ident_theme[0] && (id == 24 || id == 16)) {
       o += theme_group(msg + i, ln, out + o);
       ident_themed++;
@@ -367,9 +400,9 @@ static u32 patch_ident(const u8 *msg, u32 n, u8 *out) {
       continue;
     }
     if (id == 6 || id == 7) {
-      static const u16 snd[] = { 0x5200, 0x5203 }, rcv[] = { 0x5201, 0x5202, 0x5204 };
+      static const u16 snd[] = { 0x5200, 0x5203, 0xA101 }, rcv[] = { 0x5201, 0x5202, 0x5204, 0xA100, 0xA102 };
       const u16 *a = id == 6 ? snd : rcv;
-      u32 na = id == 6 ? 2 : 3;
+      u32 na = id == 6 ? 2 + (u32)vs_on : 3 + 2 * (u32)vs_on; /* the vehicle status messages last, only with the switch */
       memcpy(out + o, msg + i, ln);
       u32 add = 0;
       for (u32 j = 0; j < na; j++) {
@@ -392,6 +425,11 @@ static u32 patch_ident(const u8 *msg, u32 n, u8 *out) {
   }
   if (!have)
     o += rg_component(out + o);
+  if (vs_on && !have21) {
+    o += vs_component(out + o);
+    vs_added = 1;
+  } else if (vs_on)
+    vs_on = 0; /* the factory's identification has its own VehicleStatusComponent: left as it is */
   wbe16(out + 2, o);
   return o;
 }
@@ -1164,17 +1202,10 @@ static void fix_packet(u8 *pk, u32 n) {
   if (n > 9)
     pk[n - 1] = checksum(pk + 9, n - 10);
 }
-static void inject_start(void) {
-  u8 m[64], pk[80];
-  u32 k = 6;
-  k += tlv16(m + k, 0, RG_COMP_ID);
-  k += tlv(m + k, 1, 0, 0);
-  k += tlv(m + k, 2, 0, 0);
-  k += tlv(m + k, 3, 0, 0); /* component, request SourceName, SourceSupportsRouteGuidance, SupportsExitInfo */
-  m[0] = 0x40;
-  m[1] = 0x40;
-  wbe16(m + 2, k);
-  wbe16(m + 4, 0x5200);
+/* One control message of ours (m: 40 40 len id params, k bytes) as the next packet of the control session: the driver's later packets
+   move up by one (delta). Under lock(). */
+static void inject_ctl(const u8 *m, u32 k) {
+  u8 pk[96];
   pk[0] = 0xff;
   pk[1] = 0x5a;
   pk[4] = ACK;
@@ -1186,11 +1217,25 @@ static void inject_start(void) {
   r_write(transport_fd, pk, 9 + k + 1);
   last_out_seq = (last_out_seq + 1) & 0xff;
   delta = (delta + 1) & 0xff;
+}
+static void inject_start(void) {
+  u8 m[64];
+  u32 k = 6;
+  k += tlv16(m + k, 0, RG_COMP_ID);
+  k += tlv(m + k, 1, 0, 0);
+  k += tlv(m + k, 2, 0, 0);
+  k += tlv(m + k, 3, 0, 0); /* component, request SourceName, SourceSupportsRouteGuidance, SupportsExitInfo */
+  m[0] = 0x40;
+  m[1] = 0x40;
+  wbe16(m + 2, k);
+  wbe16(m + 4, 0x5200);
+  inject_ctl(m, k);
   injected = 1;
   char b[96];
   snprintf(b, sizeof b, "inject StartRouteGuidanceUpdates seq=%u (delta now %u)\n", last_out_seq, delta);
   log_text(b);
 }
+
 
 static void log_mid(const char *dir, u32 mid, u32 ml);
 static int ident_ok, auth_ok; /* see packet_done */
@@ -1202,6 +1247,109 @@ static u8 out_buf[70000];
      out_hold   a header cut by the end of a write() (fewer than 9 bytes): kept and sent with the next one, which carries its rest */
 static u32 out_left, out_hold_len;
 static u8 out_hold[16], out_in[70000 + 16];
+/* vehicle status, once the iPhone asked (see vs_ident) */
+static u32 last_in_ack;                 /* the iPhone's last acknowledgement, in our numbering: the link is idle when it is last_out_seq */
+static int vs_want, vs_pending, vs_logged; /* bit 0 Range, bit 1 RangeWarning / answer the start / updates logged */
+static u32 vs_km = 0xFFFFFFFF, vs_warn, vs_sent_km = 0xFFFFFFFF, vs_sent_warn = 2, vs_sent_ms, vs_read_ms;
+static void vs_reset(void) {
+  vs_want = vs_pending = 0;
+  vs_sent_km = 0xFFFFFFFF;
+  vs_sent_warn = 2;
+}
+static void vs_msg(u32 mid, const u8 *d, u32 n) {
+  char b[128];
+  if (mid == 0xA102) {
+    vs_want = 0;
+    log_text("VehicleStatus: the iPhone stopped the updates\n");
+    return;
+  }
+  u32 i = 0, temp = 0;
+  vs_want = 0;
+  while (i + 4 <= n) {
+    u32 ln = be16(d + i), id = be16(d + i + 2);
+    if (ln < 4 || i + ln > n)
+      break;
+    vs_want |= id == 3 ? 1 : id == 6 ? 2 : 0;
+    temp |= id == 4;
+    i += ln;
+  }
+  vs_pending = 1;
+  vs_sent_km = 0xFFFFFFFF;
+  vs_sent_warn = 2;
+  snprintf(b, sizeof b, "VehicleStatus: the iPhone started the updates: range %d, warning %d (temperature asked %u: not sent)\n",
+           vs_want & 1, (vs_want >> 1) & 1, temp);
+  log_text(b);
+}
+static void vs_range(u32 now) {
+  char b[64];
+  vs_read_ms = now ? now : 1;
+  u32 km = 0xFFFFFFFF;
+  if (rg_file_read(VS_RANGE, b, sizeof b) > 5 && b[0] == 'C' && b[1] == 'F' && b[2] == 'R' && b[3] == '1' && b[4] == ' ') {
+    u32 v = 0, k = 0;
+    for (const char *q = b + 5; *q >= '0' && *q <= '9' && k < 5; q++, k++)
+      v = v * 10 + (u32)(*q - '0');
+    if (k && v < 0xFFF)
+      km = v;
+  }
+  if (km == 0xFFFFFFFF) /* no file, or one being written: the last value stays */
+    return;
+  u32 thr = 50;
+  char w[8];
+  if (cfg_word("range_warn_km", w, sizeof w) && w[0] >= '0' && w[0] <= '9') {
+    thr = 0;
+    for (const char *q = w; *q >= '0' && *q <= '9' && thr < 1000; q++)
+      thr = thr * 10 + (u32)(*q - '0');
+  }
+  if (km <= thr)
+    vs_warn = 1;
+  else if (km > thr + 15 || vs_km == 0xFFFFFFFF)
+    vs_warn = 0;
+  vs_km = km;
+}
+/* From read(): sends an update when one is due and the link is idle (every packet of ours acknowledged, none of the driver's half
+   written: an injected packet must not take the number of one the driver may still send again). */
+static void vs_tick(void) {
+  if (!vs_want || !ident_ok || !auth_ok || !injected || ctl_sess < 0 || transport_fd < 0)
+    return;
+  u32 now = rg_now_ms();
+  if (!vs_read_ms || now - vs_read_ms >= 1000)
+    vs_range(now);
+  if (vs_km == 0xFFFFFFFF)
+    return;
+  int send_km = (vs_want & 1) && vs_km != vs_sent_km, send_warn = (vs_want & 2) && vs_warn != vs_sent_warn;
+  if (!vs_pending && ((!send_km && !send_warn) || now - vs_sent_ms < 1000))
+    return;
+  u8 m[32];
+  u32 k = 6;
+  if (vs_want & 1)
+    k += tlv16(m + k, 3, vs_km);
+  if (vs_want & 2) {
+    u8 w = (u8)vs_warn;
+    k += tlv(m + k, 6, &w, 1);
+  }
+  m[0] = 0x40;
+  m[1] = 0x40;
+  wbe16(m + 2, k);
+  wbe16(m + 4, 0xA101);
+  lock();
+  if (out_left || out_hold_len || last_in_ack != last_out_seq) {
+    unlock();
+    return;
+  }
+  inject_ctl(m, k);
+  vs_pending = 0;
+  vs_sent_km = vs_km;
+  vs_sent_ms = now ? now : 1;
+  int warn_changed = vs_sent_warn != vs_warn;
+  vs_sent_warn = vs_warn;
+  unlock();
+  if (vs_logged < 3 || warn_changed || rg_debug_log()) {
+    char b[112];
+    vs_logged++;
+    snprintf(b, sizeof b, "VehicleStatusUpdate: range %u km, warning %u, seq=%u (delta now %u)\n", vs_km, vs_warn, last_out_seq, delta);
+    log_text(b);
+  }
+}
 long write(int fd, const void *pv, size_t n) {
   init();
   const u8 *p = (const u8 *)pv;
@@ -1259,6 +1407,7 @@ long write(int fd, const void *pv, size_t n) {
           delta = 0;
           injected = 0;
           ident_ok = auth_ok = 0;
+          vs_reset();
         } else {
           pk[5] = (u8)(pk[5] + delta);
           if (ln > 9)
@@ -1279,6 +1428,7 @@ long write(int fd, const void *pv, size_t n) {
         injected = 0;
         ctl_sess = -1;
         ident_ok = auth_ok = 0;
+        vs_reset();
         for (u32 q = 9 + 10; q + 3 <= ln - 1; q += 3)
           if (pk[q + 1] == 0 && ctl_sess < 0)
             ctl_sess = pk[q];
@@ -1382,6 +1532,10 @@ static u32 subst_id(void) {
 static int is_rg(u32 mid) {
   return mid == 0x5201 || mid == 0x5202 || mid == 0x5204;
 }
+/* the messages replaced before the driver sees them: route guidance, and the vehicle status requests while ours are declared */
+static int is_subst(u32 mid) {
+  return is_rg(mid) || (vs_added && (mid == 0xA100 || mid == 0xA102));
+}
 static u32 nlogged; /* with debug_log, control message ids in both directions go to the log, the first 400 (debugging a phone) */
 static void log_mid(const char *dir, u32 mid, u32 ml) {
   if (nlogged >= 400 || !rg_debug_log())
@@ -1408,7 +1562,12 @@ static void packet_done(void) {
       log_text("AuthenticationSucceeded\n");
     } else if (mid == 0xAA06)
       log_text("AuthenticationFailed\n");
-    else if (mid == 0x1D03)
+    else if (mid == 0x1D03 && vs_added) {
+      /* ours may be why: none until the next reboot, so the identification that follows is the factory's (with route guidance) */
+      rg_file_write(VS_REJECTED, "1\n");
+      vs_added = vs_want = 0;
+      log_text("IdentificationRejected: vehicle status off until the next reboot\n");
+    } else if (mid == 0x1D03)
       log_text("IdentificationRejected\n");
     else if ((mid == 0x5201 || mid == 0x5202 || mid == 0x5204) && ml >= 6)
       on_rg(mid, pkt_buf + 6, ml - 6);
@@ -1442,7 +1601,7 @@ static u32 unit_need(const u8 *p, u32 n) {
     return 0;
   if (n < 15)
     return 15;
-  if (p[9] != 0x40 || p[10] != 0x40 || !is_rg(be16(p + 13)))
+  if (p[9] != 0x40 || p[10] != 0x40 || !is_subst(be16(p + 13)))
     return 0;
   return n < ln ? ln : 0;
 }
@@ -1479,13 +1638,17 @@ static u32 scan_in(u8 *b,
     u8 *pk = b + i;
     u32 ln = be16(pk + 2);
     int ctl = (int)pk[7] == ctl_sess && !(pk[4] & SYN) && ln > 9;
-    if (ctl && ln >= 9 + 6 + 1 && i + ln <= n && pk[9] == 0x40 && pk[10] == 0x40 && is_rg(be16(pk + 13))) {
-      /* a whole route guidance packet (one longer than held_buf that arrived in pieces goes on as it is, below) */
+    if (ctl && ln >= 9 + 6 + 1 && i + ln <= n && pk[9] == 0x40 && pk[10] == 0x40 && is_subst(be16(pk + 13))) {
+      /* a whole route guidance packet (one longer than held_buf that arrived in pieces goes on as it is, below), or a vehicle status
+         request */
       u32 mid = be16(pk + 13), ml = be16(pk + 11);
       if (ml > ln - 10)
         ml = ln - 10;
-      if (ml >= 6)
+      if (ml >= 6 && is_rg(mid))
         on_rg(mid, pk + 15, ml - 6);
+      else if (ml >= 6)
+        vs_msg(mid, pk + 15, ml - 6);
+      last_in_ack = pk[6];
       if (delta)
         pk[6] = (u8)(pk[6] - delta);
       last_in_seq = pk[5];
@@ -1498,6 +1661,7 @@ static u32 scan_in(u8 *b,
       continue;
     }
     if (!(pk[4] & SYN)) {
+      last_in_ack = pk[6];
       if (delta) {
         pk[6] = (u8)(pk[6] - delta);
         pk[8] = checksum(pk, 8);
@@ -1702,6 +1866,7 @@ long read(int fd, void *buf, size_t n) {
   init();
   if (fd != transport_fd || transport_fd < 0 || n == 0)
     return r_read(fd, buf, n);
+  vs_tick(); /* the driver reads all the time (with a timeout when the link is quiet): our clock for the vehicle status */
   u8 *b = (u8 *)buf;
   if (ready_len) { /* decided bytes a tiny buffer could not take: before anything else */
     u32 m = ready_len < n ? ready_len : (u32)n;

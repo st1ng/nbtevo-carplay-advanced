@@ -394,6 +394,7 @@ void navSeen(u8 inst, u16 src, u16 dst, u16 fkt, u8 op, const u8 *d, u32 n) {
     g_coverMs = now ? now : 1;  // not the BMW navigation's burst: maybe a warning over our picture (the worker decides)
 }
 
+void rangeSeen(u16 fkt, const u8 *d, u32 n);  // Tester options > Fuel range to iPhone (test), below
 void onData(void *, void *is) {
   if (!is)
     return;
@@ -480,6 +481,8 @@ void onData(void *, void *is) {
       }
       return;
     }
+    if (fb == 0xE0 && (fkt == 0x512 || fkt == 0x504) && op == 0xC)
+      rangeSeen(fkt, p + 32, an);  // Tester options > Fuel range to iPhone (test)
     if (fb != kFBlock) {
       // 1.5.1: answers to the test channel's "msg" lines (other FBlocks: NavigationStd 52, KombiInterface E0, ...), only while a batch
       // is recent (g_probeMs) and only those addressed to us
@@ -591,6 +594,49 @@ void *connThread(void *) {
   return 0;
 }
 
+// ---- Tester options > Fuel range to iPhone (test) ---------------------------------------------------------------------------------
+// The car's fuel range, as the cluster sends it on MOST to the head unit (KombiInterface E0.00; this client gets a copy of every
+// message): CRangeTankStatus 0x512 (9 bytes: ..., [6] state 0 / 1 valid, [7..8] range km, 0xFFF = unknown; seen in a BMW F22: 99 km,
+// as on the cluster) and CKombiExternalDisplay 0x504 (7 bytes: [2..3] range km, up to 0xFA0; the one the HMI shows when the cluster
+// sends it, not seen in the F22). Each change goes to RANGE_FILE as "CFR1 <km> <seq>", which librghook.so sends to the iPhone (iAP2
+// VehicleStatus, rghook.c). 0x504 wins while it came within the last minute.
+#ifndef RANGE_FILE
+#define RANGE_FILE "/dev/shmem/carplaymenu-range"
+#endif
+bool g_rangeOut;  // set by cpm.cpp while the option is on
+u32 g_rangeKm = 0xFFFFFFFF, g_rangeSeq, g_range504Ms;
+void rangeSeen(u16 fkt, const u8 *d, u32 n) {
+  if (!g_rangeOut)
+    return;
+  u32 km, now = nowMs();
+  if (fkt == 0x504) {
+    if (n < 7 || (km = (u32)d[2] << 8 | d[3]) > 0xFA0)
+      return;
+    g_range504Ms = now ? now : 1;
+  } else {
+    if (n < 9 || d[6] > 1 || (km = (u32)d[7] << 8 | d[8]) >= 0xFFF)
+      return;
+    if (g_range504Ms && now - g_range504Ms < 60000)
+      return;
+  }
+  if (km == g_rangeKm)
+    return;
+  if (g_log && (g_rangeKm == 0xFFFFFFFF || g_debug && g_debug())) {
+    char b[120];
+    snprintf(b, sizeof b, "CarPlayMenu: fuel range %u km (MOST E0 %03x)%s", km, fkt,
+             g_rangeKm == 0xFFFFFFFF ? ", sent to the iPhone from now on" : "");
+    g_log(b);
+  }
+  g_rangeKm = km;
+  char b[48];
+  int k = snprintf(b, sizeof b, "CFR1 %u %u\n", km, ++g_rangeSeq);
+  int fd = open(RANGE_FILE, 0x301 /* O_WRONLY | O_CREAT | O_TRUNC */, 0644);
+  if (fd >= 0) {
+    long w = write(fd, b, (unsigned long)k);
+    (void)w;
+    close(fd);
+  }
+}
 bool dsiOpen() {
   void *lib = dlopen("libsys_dsi_colibry.gpp.so.8", 2);
   if (!lib)
@@ -3032,13 +3078,30 @@ void *worker(void *) {
 }
 
 bool g_started;
+int g_dsiState;  // the MOST client: 0 not tried, 1 open, -1 failed
+bool dsiOnce() {
+  if (!g_dsiState)
+    g_dsiState = dsiOpen() ? 1 : -1;
+  return g_dsiState > 0;
+}
+// Tester options > Fuel range to iPhone (test): only the MOST client, to see the cluster's range (rangeSeen); no drawing thread
+void listenRange(bool on) {
+  g_rangeOut = on;
+  if (!on) {
+    unlink(RANGE_FILE);
+    g_rangeKm = 0xFFFFFFFF;
+    return;
+  }
+  if (!dsiOnce() && g_log)
+    g_log("CarPlayMenu: fuel range: MOST client not started");
+}
 // Opens the MOST client and the drawing thread (once): for the HUD and for the "Media gestures" volume.
 void start() {
   if (g_started)
     return;
   g_started = true;
   chooseBox();
-  if (!dsiOpen()) {
+  if (!dsiOnce()) {
     if (g_log)
       g_log("CarPlayMenu: HUD: MOST client not started");
     return;

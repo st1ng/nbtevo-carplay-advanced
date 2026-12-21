@@ -368,6 +368,15 @@
      "file": "carplaymenu/hud_video_hw",
      "on": "1",
      "restart": true
+    },
+    {
+     "type": "switch",
+     "id": 1215,
+     "label": "Fuel range to iPhone (test)",
+     "description": "Sends the car's fuel range to the iPhone, with a low-range warning at 50 km, so Maps can offer fuel stations. At the next CarPlay connection.",
+     "file": "carplaymenu/vehicle_status",
+     "on": "1",
+     "restart": false
     }
    ]
   },

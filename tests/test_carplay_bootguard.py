@@ -32,11 +32,19 @@ class BootGuard(unittest.TestCase):
     def boot(self, good=False, hmi_running=False, mmipod_running=False, pidin_fails=False):
         """One boot: boot.sh, then (good) the plugin deleting boot_pending after its minute. hmi_running: a fake pidin that lists
         HmiMain3D (boot.sh run by the installer on a running unit)."""
-        env = dict(os.environ, CPM_DIR=str(self.d), CPM_PLUGIN_DIR=str(self.pl), CPM_LOG=str(self.log), CPM_ROUTE_PPS=str(self.pps))
+        env = dict(os.environ, CPM_DIR=str(self.d), CPM_PLUGIN_DIR=str(self.pl), CPM_LOG=str(self.log), CPM_ROUTE_PPS=str(self.pps),
+                   CPM_HUD_STABLE_S='2', CPM_HUD_STEP_S='1', CPM_HUD_GIVEUP_S='5')     # the turn-by-turn watcher, in seconds
         bin_ = self.tmp / 'bin'
         bin_.mkdir(exist_ok=True)
+        # HmiMain3D: listed when hmi_running, else from the file hmi_up once a test writes it (the HMI coming up after boot.sh);
+        # hmi_up "crash" gives a new process id at every call (an HMI that keeps restarting)
+        up = self.tmp / 'hmi_up'
+        hmi = ('echo "12345 HmiMain3D"' if hmi_running else
+               'if [ -f %s ]; then read p < %s; if [ "$p" = crash ]; then n=0; [ -f %s.n ] && read n < %s.n; n=$((n+1)); '
+               'echo $n > %s.n; p=$((1000+n)); fi; echo " pid tid name"; echo "$p 1 /hmi/bin/HmiMain3D 10r CONDVAR"; fi'
+               % ((up,) * 5))
         body = 'exit 1\n' if pidin_fails else 'case "$2" in\nHmiMain3D) %s ;;\nmm-ipod) %s ;;\nesac\n' % (
-            'echo "12345 HmiMain3D"' if hmi_running else ':', 'echo "54321 mm-ipod"' if mmipod_running else ':')
+            hmi, 'echo "54321 mm-ipod"' if mmipod_running else ':')
         (bin_ / 'pidin').write_text('#!/bin/sh\n' + body)
         (bin_ / 'pidin').chmod(0o755)
         env['PATH'] = f'{bin_}:{env["PATH"]}'
@@ -132,14 +140,58 @@ class BootGuard(unittest.TestCase):
         self.boot(good=True)
         self.assertEqual(self.strikes(), 0)
 
-    def test_hud_only_never_guards(self):
-        # the HUD-only menu (turn-by-turn-only install) may never be started (a car not coded for apps): no strikes, no safe mode
+    def wait_for(self, text, limit=15):
+        end = time.time() + limit
+        while time.time() < end:
+            if self.log.exists() and text in self.log.read_text():
+                return
+            time.sleep(0.2)
+        self.fail('not in the log: ' + text)
+
+    def test_hud_only_good_boot_by_its_own_watcher(self):
+        # the turn-by-turn install: the menu may never start, so boot.sh's watcher deletes boot_pending once the HMI ran long enough
         (self.pl / 'hud_only').write_text('1')
-        for _ in range(8):
-            self.boot()
+        self.boot()
+        self.assertTrue((self.d / 'boot_pending').exists())
+        self.assertIn('a good boot once the HMI runs 2 s', self.log.read_text())
+        (self.tmp / 'hmi_up').write_text('777\n')
+        self.wait_for('the HMI ran 2 s, this boot counts as good')
         self.assertFalse((self.d / 'boot_pending').exists())
+        (self.tmp / 'hmi_up').unlink()      # the next boot: the HMI not up yet
+        self.boot()
+        self.assertEqual(self.strikes(), 0)
         self.assertFalse(self.safe())
+
+    def test_hud_only_three_failed_boots_safe_mode(self):
+        # the HMI never runs (a watchdog reset before it, every time): boot_pending stays, three in a row -> safe mode, no links
+        (self.pl / 'hud_only').write_text('1')
+        for i in range(3):
+            self.boot()
+            self.wait_for('stays marked' if i == 0 else 'failed boots in a row: %d' % i)
+        self.assertFalse(self.safe())
+        self.boot()
+        self.assertTrue(self.safe())
+        self.assertIn('SAFE MODE', (self.d / 'boot_guard.log').read_text())
+        self.assertIn('safe mode: no links', self.log.read_text())
         self.assertTrue(self.enabled())
+
+    def test_hud_only_hmi_that_keeps_restarting_is_a_failed_boot(self):
+        # a new process id at every look: never the same one for 2 s, so the boot stays marked
+        (self.pl / 'hud_only').write_text('1')
+        self.boot()
+        (self.tmp / 'hmi_up').write_text('crash\n')
+        self.wait_for('did not run 2 s in 5 s: this boot stays marked')
+        self.assertTrue((self.d / 'boot_pending').exists())
+        (self.tmp / 'hmi_up').unlink()
+        self.boot()
+        self.assertEqual(self.strikes(), 1)
+
+    def test_hud_only_restart_asked_is_not_a_failure(self):
+        (self.pl / 'hud_only').write_text('1')
+        self.boot()
+        (self.d / 'restart_asked').write_text('1')
+        self.boot()
+        self.assertEqual(self.strikes(), 0)
 
     def test_garbage_count(self):
         (self.d / 'boot_strikes').write_text('x\n')
