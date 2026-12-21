@@ -1,5 +1,21 @@
 # nbtevo-carplay-advanced
 
+> [!CAUTION]
+> ## To those who installed the turn-by-turn only (`--hud`) mode: please update to [2.0.0-rc.1](https://github.com/st1ng/nbtevo-carplay-advanced/releases/tag/v2.0.0-rc.1)
+>
+> Before 2.0.0-rc.1 the turn-by-turn only install had **no bootloop guard**: if the head unit failed to start again and again,
+> nothing switched our part off. 2.0.0-rc.1 adds it: after 3 failed starts in a row it stops loading everything of ours
+> (safe mode) until you run the installer again.
+>
+> Download `nbtevo-carplay-advanced.zip` from the [2.0.0-rc.1 release](https://github.com/st1ng/nbtevo-carplay-advanced/releases/tag/v2.0.0-rc.1),
+> unpack it and run, with the computer on the car's ENET cable:
+>
+> ```bash
+> ./carplay-advanced.sh install --hud
+> ```
+>
+> Your settings are kept.
+
 Apple CarPlay add-ons for the BMW / MINI **NBT Evo** head unit (iDrive 5 and iDrive 6): a **CarPlay Advanced Settings** menu in
 Media/Radio, and the iPhone's **turn-by-turn directions in the cluster and the head-up display**.
 
