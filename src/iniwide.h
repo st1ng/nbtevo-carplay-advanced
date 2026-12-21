@@ -20,6 +20,18 @@ namespace ini {
 typedef unsigned char u8;
 typedef unsigned u32;
 
+// Stock narrow-only template shared by 1703 Build 79 and 1911 Build 22.
+// Fingerprint the complete file (FNV-1a) to exclude custom and native wide profiles.
+// With coding off, Connectivity may select the narrow sections even when wide ones exist.
+inline bool supportedBmwTemplate(const u8 *b, u32 n, bool allowDual) {
+  if (n != 4793 && !(allowDual && n == 6433))
+    return false;
+  u32 h = 2166136261u;
+  for (u32 i = 0; i < n; i++)
+    h = (h ^ b[i]) * 16777619u;
+  return h == (n == 4793 ? 0x1a9d8ab2u : 0x6f11683bu);
+}
+
 inline bool startsWith(const u8 *l, u32 n, const char *w) {
   u32 k = 0;
   while (w[k] && k < n && l[k] == (u8)w[k])
@@ -70,6 +82,66 @@ inline void sectionSize(const u8 *b, u32 n, u32 i, u32 &w, u32 &h) {
       h = numAfter(b + i, len, 7);
     i = e + 1;
   }
+}
+// Accept one positive decimal per key. URL values end at the next query parameter.
+inline bool screenNumber(const u8 *l, u32 n, u32 k, u32 &value, bool url = false) {
+  if (value || k == n || l[k] < '1' || l[k] > '9')
+    return false;
+  while (k < n && l[k] >= '0' && l[k] <= '9') {
+    if (value > 999)
+      return false;
+    value = value * 10 + (l[k++] - '0');
+  }
+  return k == n || (url && l[k] == '&');
+}
+// The HUD-only BMW override changes widths only. Reject a stale or incomplete working profile
+// rather than combining one display's width with another display's height.
+inline bool matchesBmwScreen(const u8 *b, u32 n, u32 display) {
+  bool screen = false, found = false, video = false;
+  u32 w = 0, h = 0, dw = 0, dh = 0, physical = 0;
+  for (u32 i = 0; i < n;) {
+    u32 e = i;
+    while (e < n && b[e] != '\n')
+      e++;
+    const u8 *l = b + i;
+    u32 len = e - i;
+    if (len && l[len - 1] == '\r')
+      len--;
+    if (startsWith(l, len, "[")) {
+      screen = startsWith(l, len, "[Screen]");
+      if (screen && (found || len != 8))
+        return false;
+      found |= screen;
+    } else if (screen && startsWith(l, len, "Width=")) {
+      if (!screenNumber(l, len, 6, w))
+        return false;
+    } else if (screen && startsWith(l, len, "Height=")) {
+      if (!screenNumber(l, len, 7, h))
+        return false;
+    } else if (screen && startsWith(l, len, "PhysicalWidth=")) {
+      if (!screenNumber(l, len, 14, physical))
+        return false;
+    } else if (screen && startsWith(l, len, "VideoURL=")) {
+      if (video)
+        return false;
+      video = true;
+      for (u32 k = 9; k < len; ++k) {
+        if (l[k - 1] != '?' && l[k - 1] != '&')
+          continue;
+        if (startsWith(l + k, len - k, "dstw=")) {
+          if (!screenNumber(l, len, k + 5, dw, true))
+            return false;
+        } else if (startsWith(l + k, len - k, "dsth=")) {
+          if (!screenNumber(l, len, k + 5, dh, true))
+            return false;
+        }
+      }
+    }
+    i = e + 1;
+  }
+  return physical && dw == w && dh == h &&
+         ((display == 1280 && h == 480 && (w == 800 || w == 1280)) ||
+          (display == 1440 && h == 540 && (w == 900 || w == 1440)));
 }
 // The full-screen values for Connectivity's [Screen] w x h. brand: the layout the HMI draws CarPlay in.
 //   1 (BMW, the HMI's common layout): its slot is the whole screen at x 0, whatever section Connectivity picked, so the size is the

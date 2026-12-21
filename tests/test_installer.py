@@ -62,6 +62,7 @@ class Base(object):
             'MMIPOD': r / 'opt/conn/bin/carplay/mm-ipod',
             'CONNECTIVITY': r / 'opt/conn/bin/Connectivity',
             'CARPLAY_INI': r / 'opt/conn/data/carplay/carplay.ini',
+            'CARPLAY_WORKING': r / 'var/opt/conn/carplay/carplay.ini',
             'NBT_AAD_PLUGIN': r / 'opt/hmi/ID5/data/ro/Plugins/NbtAad',
             'BACKUPS': r / 'var/opt/carplay-advanced-backups',
             'LOCK': r / 'var/opt/carplay-advanced.lock',
@@ -745,6 +746,14 @@ class FromComputerTest(Base):
         self.p['HMI_BIN_PLAIN'].write_bytes(HMI_006)
         self.assertIn('Supported software: TEST_006', self.computer('install', '--dry-run'))
 
+    def test_plain_hmi_binary_when_the_zipped_one_is_not_elf(self):
+        # a unit without ziploader (an emulator): the zipped path gives the LZO-packed bytes, the plain path the program
+        self.p['HMI_BIN'].write_bytes(b'\0\xe9LZO\xff\x1a made-up packed bytes')
+        self.p['HMI_BIN_PLAIN'].write_bytes(HMI_006)
+        out = self.computer('install', '--dry-run')
+        self.assertIn('is not an ELF file here (no ziploader?)', out)
+        self.assertIn('Supported software: TEST_006', out)                            # the plain file is the one hashed
+
     def test_unsupported_software_is_refused_with_an_issue_link(self):
         self.p['HMI_VERSION_FILE'].write_bytes(b'NBTevo_ID5_1903_Release ID5_1903-999 Build 12')
         self.p['HMI_BIN'].write_bytes(b'HmiMain3D other')
@@ -1085,6 +1094,24 @@ class FromComputerTest(Base):
         self.assertEqual(q['title'], ['Full-screen check: HMI ' + version])
         self.assertIn('Known build  no (not in supported_table)', q['body'][0].splitlines())
 
+    def test_check_2403_release_spelling(self):
+        self.p['HMI_VERSION_FILE'].write_bytes(b"NBTEvo_ID5_2403_Release-ID5_2403-525-2403A-Build-1")
+        self.p['HMI_BIN'].write_bytes(elf(b'unknown HMI', etype=2))
+        self.p['LAYOUT_COMMON_ID5'].write_bytes(b'\x0aLT_State_CarPlay\x12IsCarPlayFullscreen screenW smallScreenW')
+        out = self.computer('check')
+        self.assert_read_only()
+        self.assertIn('experimental fullscreen with coding off', out)
+
+    def test_check_incomplete_with_fullscreen_layout(self):
+        self.p['HMI_VERSION_FILE'].write_bytes(b'ID5_1911-490-1922L Build 32')
+        self.p['HMI_BIN'].write_bytes(elf(b'unknown HMI', etype=2))
+        self.p['LAYOUT_COMMON_ID5'].write_bytes(b'\x0aLT_State_CarPlay\x12IsCarPlayFullscreen screenW smallScreenW')
+        out = self.computer('check')
+        self.assert_read_only()
+        self.assertIn('the full plugin cannot be installed', out)
+        self.assertIn('experimental fullscreen with coding off', out)
+        self.assertIn('If CARPLAY_FULLSCREEN is already coded, the --hud menu', out)
+
     def test_check_id6(self):
         sig = bytes.fromhex('711c09e308009015003090e50c3093e533ff2fe1000050e30150a013')
         self.p['HMI_VERSION_FILE'].write_bytes(b'NBTevo_Q18491I_Release Q_18491 Build 1')
@@ -1305,6 +1332,15 @@ class UninstallStatusTest(Base):
 
     def test_keep_config_needs_uninstall(self):
         self.assertIn('requires uninstall', self.run_script('install', '--keep-config', rc=1))
+
+    def test_working_video_status(self):
+        self.p['CARPLAY_WORKING'].write_bytes(
+            b'#Coded is: def,800_480\r\n[General]\nWidth=1\n[Screen]\r\nWidth=1280\r\nHeight=480\r\n'
+            b'VideoURL=screen:/private?dstx=0&dstw=1280&dsth=480\r\n[Screen]\nHeight=999\n[Other]\nWidth=222\n')
+        out = self.run_script('status')
+        self.assertIn('CarPlay video (working file): Width=1280 Height=480 destination=1280x480', out)
+        for field in ('private', 'Height=999', 'Width=222', '800_480'):
+            self.assertNotIn(field, out)
 
     def test_status(self):
         self.install_with_switches()

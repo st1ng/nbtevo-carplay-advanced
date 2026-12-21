@@ -29,7 +29,7 @@ LC_ALL=C
 export LC_ALL
 umask 022
 
-VERSION=2.0.0-beta.19
+VERSION=2.0.0-rc.1
 # how the user runs this installer on the computer (for the hints it prints): carplay-advanced.exe on Windows sets CPA_EXE
 RUN_AS='sh carplay-advanced.sh'
 [ -z "${CPA_EXE:-}" ] || RUN_AS=carplay-advanced.exe
@@ -59,6 +59,7 @@ LAYOUT_COMMON_ID5=/opt/hmi/ID5/data/ro/common/widget/generated/Spec_State_Merged
 MMIPOD=/opt/conn/bin/carplay/mm-ipod
 CONNECTIVITY=/opt/conn/bin/Connectivity
 CARPLAY_INI=/opt/conn/data/carplay/carplay.ini
+CARPLAY_WORKING=/var/opt/conn/carplay/carplay.ini
 NBT_AAD_PLUGIN=/opt/hmi/ID5/data/ro/Plugins/NbtAad
 BACKUPS=/var/opt/carplay-advanced-backups
 LOCK=/var/opt/carplay-advanced.lock
@@ -1161,7 +1162,25 @@ $(grep -v '^hmi ' "$WORK/build.tab")"
             fi
             case "$flags" in
                 *flag*) echo 'The layout keys the CarPlay slot (and the side panel) on IsCarPlayFullscreen: full screen is a state of that'
-                        echo 'flag, rendered by the HMI, not a separate layout.' ;;
+                        echo 'flag, rendered by the HMI, not a separate layout.'
+                        if [ "$KIND" = id5 ] && [ -z "$known" ] && [ "$scan_ok" -eq 0 ]; then
+                            case "$hmi_version" in
+                                *'ID5_1807-490-1809H Build 29'|\
+                                *'ID5_1811-490-1827D Build 34'|\
+                                *'ID5_1911-490-1922A Build 22'|\
+                                *'ID5_1911-490-1922L Build 32'|\
+                                *'ID5_2003-490-1936A Build 1'|\
+                                *'ID5_2103-520-2051A Build 37'|\
+                                *'ID5_2111-540-2142A Build 28'|\
+                                *'ID5_1903-490-1837J Build 41'|\
+                                *'ID5_2403-525-2403A Build 1'|\
+                                'NBTEvo_ID5_2403_Release-ID5_2403-525-2403A-Build-1')
+                                    echo '--hud can also offer experimental fullscreen with coding off if the BMW layout and video template match.'
+                                    echo 'Tested offline only. Leave split screen off.' ;;
+                            esac
+                            echo 'If CARPLAY_FULLSCREEN is already coded, the --hud menu can offer wider video on a supported BMW display'
+                            echo 'with the stock narrow video template. The menu checks this in the car. This does not enable the coding.'
+                        fi ;;
             esac
             if [ "$KIND" = id5 ] && { [ -n "$known" ] || [ "$scan_ok" -eq 1 ]; }; then
                 echo 'How the plugin undoes it: its HMI patches are made in memory at each start (none while the switch is off), and its'
@@ -1238,25 +1257,37 @@ Result: (what the cluster / HUD shows: arrow, distance, street, lanes)"
         hmi_path=$HMI_BIN
         omap "/bin/ksh -c '[ -f $HMI_BIN ]'" < /dev/null || hmi_path=$HMI_BIN_PLAIN
         hmi_version=$(omap "/bin/cat $HMI_VERSION_FILE" < /dev/null 2>/dev/null | tr -cd '[:print:]') || hmi_version=
-        # one read over SSH; the hash, the iDrive 6 check and the scan all use this copy. It is kept on this computer
-        # (~/.cache/carplay-advanced), keyed by the file's ls -l line and the version: the next run with the same HmiMain3D reuses it
-        # and its scan instead of reading 60 MB again. CPA_NO_CACHE=1 reads it anyway.
-        hmi_cache=
-        if [ -z "${CPA_NO_CACHE:-}" ]; then
-            hmi_ls=$(omap "/bin/ls -l $hmi_path" < /dev/null 2>/dev/null) || hmi_ls=
-            if [ -n "$hmi_ls" ]; then
-                # shellcheck disable=SC2086
-                hmi_key=$(printf '%s\n%s\n' "$hmi_ls" "$hmi_version" | $SHA256) && hmi_key=${hmi_key%% *}
-                hmi_cache=${XDG_CACHE_HOME:-$HOME/.cache}/carplay-advanced/hmi-$hmi_key
+        # read_hmi: the copy of $hmi_path in $WORK/HmiMain3D (from the cache when unchanged)
+        read_hmi() {
+            # one read over SSH; the hash, the iDrive 6 check and the scan all use this copy. It is kept on this computer
+            # (~/.cache/carplay-advanced), keyed by the file's ls -l line and the version: the next run with the same HmiMain3D reuses it
+            # and its scan instead of reading 60 MB again. CPA_NO_CACHE=1 reads it anyway.
+            hmi_cache=
+            if [ -z "${CPA_NO_CACHE:-}" ]; then
+                hmi_ls=$(omap "/bin/ls -l $hmi_path" < /dev/null 2>/dev/null) || hmi_ls=
+                if [ -n "$hmi_ls" ]; then
+                    # shellcheck disable=SC2086
+                    hmi_key=$(printf '%s\n%s\n' "$hmi_ls" "$hmi_version" | $SHA256) && hmi_key=${hmi_key%% *}
+                    hmi_cache=${XDG_CACHE_HOME:-$HOME/.cache}/carplay-advanced/hmi-$hmi_key
+                fi
             fi
-        fi
-        if [ -n "$hmi_cache" ] && [ -s "$hmi_cache/HmiMain3D" ] && cp "$hmi_cache/HmiMain3D" "$WORK/HmiMain3D"; then
-            ok "HmiMain3D unchanged since an earlier run: its copy in $hmi_cache is used (CPA_NO_CACHE=1 reads it again)"
-        else
-            omap "/bin/cat $hmi_path" < /dev/null > "$WORK/HmiMain3D" && [ -s "$WORK/HmiMain3D" ] || die "Cannot read $hmi_path on hu-omap."
-            if [ -n "$hmi_cache" ] && mkdir -p "$hmi_cache" 2>/dev/null; then
-                cp "$WORK/HmiMain3D" "$hmi_cache/HmiMain3D.part" && mv "$hmi_cache/HmiMain3D.part" "$hmi_cache/HmiMain3D" || :
+            if [ -n "$hmi_cache" ] && [ -s "$hmi_cache/HmiMain3D" ] && cp "$hmi_cache/HmiMain3D" "$WORK/HmiMain3D"; then
+                ok "HmiMain3D unchanged since an earlier run: its copy in $hmi_cache is used (CPA_NO_CACHE=1 reads it again)"
+            else
+                omap "/bin/cat $hmi_path" < /dev/null > "$WORK/HmiMain3D" && [ -s "$WORK/HmiMain3D" ] || die "Cannot read $hmi_path on hu-omap."
+                if [ -n "$hmi_cache" ] && mkdir -p "$hmi_cache" 2>/dev/null; then
+                    cp "$WORK/HmiMain3D" "$hmi_cache/HmiMain3D.part" && mv "$hmi_cache/HmiMain3D.part" "$hmi_cache/HmiMain3D" || :
+                fi
             fi
+        }
+        read_hmi
+        # the zipped HmiMain3D is the plain ELF only through ziploader, which runs on the car: a unit without it (an emulator) gives
+        # the LZO-packed bytes there, and its unpacked copy is the plain path
+        if [ "$hmi_path" = "$HMI_BIN" ] && [ "$(od -An -tx1 -N 4 "$WORK/HmiMain3D" | tr -d ' \n')" != 7f454c46 ] &&
+            omap "/bin/ksh -c '[ -f $HMI_BIN_PLAIN ]'" < /dev/null; then
+            note "$HMI_BIN is not an ELF file here (no ziploader?): $HMI_BIN_PLAIN is read instead."
+            hmi_path=$HMI_BIN_PLAIN
+            read_hmi
         fi
         if is_id6 "$WORK/HmiMain3D"; then KIND=id6; else KIND=id5; fi
         MODE=${MODE_REQ:-$(default_mode)}; apply_mode
@@ -2033,6 +2064,19 @@ if [ "$ACTION" = status ]; then
     say "$MMIPOD: $(link_state "$MMIPOD")"
     say "$CONNECTIVITY: $(link_state "$CONNECTIVITY")"
     say "$CARPLAY_INI: $(link_state "$CARPLAY_INI")"
+    # The option name can still say 800_480 after widening. Report only numeric fields from the first working screen.
+    if [ -r "$CARPLAY_WORKING" ]; then
+        video=$(sed -n '
+            /^\[Screen\]/!d
+            :screen
+                n
+                /^\[/q
+                s/^Width=\([0-9][0-9]*\).*$/Width=\1/p
+                s/^Height=\([0-9][0-9]*\).*$/Height=\1/p
+                s/^VideoURL=.*[?&]dstw=\([0-9][0-9]*\)&dsth=\([0-9][0-9]*\).*$/destination=\1x\2/p
+            b screen' "$CARPLAY_WORKING" 2>/dev/null | tr '\n' ' ')
+        if [ -n "$video" ]; then say "CarPlay video (working file): $video"; fi
+    fi
     if [ -f "$PLUGIN/libcpprobe.so" ]; then cluster_say "$(cluster_probe "$PLUGIN/libcpprobe.so")"; fi
     if [ -f "$SETTINGS/cluster" ]; then say "CarPlay directions (recorded at install): $(cat "$SETTINGS/cluster")"; fi
     if [ -f "$RECORD" ] && [ ! -L "$RECORD" ]; then
@@ -2517,8 +2561,8 @@ if [ "$ACTION" = install ]; then
     chmod 755 "$BACKUP/staged-plugin"
     for item in $LIBS; do chmod 755 "$BACKUP/staged-plugin/$item"; done
     if [ "$MODE" = hud ]; then
-        # hud_only: the plugin patches nothing and hides the rows it cannot use; boot.sh skips its bootloop guard (the HMI may never
-        # start the menu, on a car not coded for apps)
+        # hud_only: the plugin patches nothing and hides the rows it cannot use; boot.sh's bootloop guard then counts a boot as good
+        # by itself, once the HMI has run two minutes (the HMI may never start the menu, on a car not coded for apps)
         echo 1 > "$BACKUP/staged-plugin/hud_only" || die 'Cannot stage the HUD-only marker.'
     fi
     say 'Plugin files staged and compared with the originals.'
@@ -2565,10 +2609,12 @@ WRAP
     if [ -d "$SETTINGS" ]; then
         for f in "$SETTINGS"/hud_* "$SETTINGS"/kombi_* "$SETTINGS"/debug_log "$SETTINGS"/remap_touchpad "$SETTINGS"/touchpad_mm \
                  "$SETTINGS"/alt_screen* "$SETTINGS"/alt_view2 \
-                 "$SETTINGS"/map_area "$SETTINGS"/cluster_map_full \
-                 "$SETTINGS"/install_record "$SETTINGS"/menu_hide "$SETTINGS"/car_profile; do
-                 # 1.6.0: the HUD picture's alt_screen, its URL and view area; 2.0.0-beta.10: the cluster's map box and its Map size;
-                 # the install record (rewritten after the commit) and the installer app's menu_hide and car_profile
+                 "$SETTINGS"/map_area "$SETTINGS"/cluster_map_full "$SETTINGS"/map_fps_picked \
+                 "$SETTINGS"/install_record "$SETTINGS"/menu_hide "$SETTINGS"/car_profile "$SETTINGS"/boot_guard.log*; do
+                 # 1.6.0: the HUD picture's alt_screen, its URL and view area; 2.0.0-beta.10: the cluster's map box and its HUD mode;
+                 # 2.0.0-rc.1: map_fps_picked (the frame rate was picked, not the car's default);
+                 # the install record (rewritten after the commit) and the installer app's menu_hide and car_profile;
+                 # the bootloop guard's log (its count and safe mode are not kept: an install starts the count again)
             n=${f##*/}
             [ "$n" != hud_guidance ] || continue
             if [ -f "$f" ] && [ ! -L "$f" ]; then

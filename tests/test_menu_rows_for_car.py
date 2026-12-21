@@ -52,7 +52,7 @@ class RowsForCar(unittest.TestCase):
     def test_every_case_leaves_clean_pages(self):
         # (patch, pad, fs) as rowsForCar computes them: known build, known build without the layout, unknown build or HUD-only
         # without iDrive 6, HUD-only on iDrive 6
-        for patch, pad, fs in ((1, 1, 1), (1, 1, 0), (0, 0, 0), (0, 1, 0)):
+        for patch, pad, fs in ((1, 1, 1), (1, 1, 0), (0, 0, 0), (0, 0, 1), (0, 1, 0), (0, 1, 1)):
             hidden = set()
             hidden |= set() if fs else set(self.fs)
             hidden |= set() if patch else set(self.patch)

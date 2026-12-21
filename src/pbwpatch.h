@@ -442,6 +442,74 @@ static inline bool hasFullscreenIndexed(const u8 *b, u32 n) {
   return slots == 1;
 }
 
+// HUD-only, coding off. Bind each version to the complete tested BMW layout.
+// A zero index denotes a named reference. Identical lengths can have different contents.
+struct WideLayout {
+  const char *version;
+  u32 size, hash, index;
+};
+static const WideLayout kWideLayouts[] = {
+  {"ID5_1807-490-1809H Build 29", 223402, 0xf10c4984, 2246},
+  {"ID5_1811-490-1827D Build 34", 227882, 0xfaf12a46, 2258},
+  {"ID5_1903-490-1837J Build 41", 463887, 0x703328f9, 0},
+  {"ID5_1911-490-1922A Build 22", 229260, 0xa8c873da, 2276},
+  {"ID5_1911-490-1922L Build 32", 229264, 0xab19fdd0, 2276},
+  {"ID5_2003-490-1936A Build 1", 229264, 0x616e049d, 2276},
+  {"ID5_2103-520-2051A Build 37", 229404, 0x0325b478, 2289},
+  {"ID5_2111-540-2142A Build 28", 229404, 0x0438a266, 2289},
+  {"ID5_2403-525-2403A Build 1", 466840, 0x24a5de8d, 0},
+  {"NBTEvo_ID5_2403_Release-ID5_2403-525-2403A-Build-1", 466840, 0x24a5de8d, 0},
+};
+inline const WideLayout *wideLayout(const char *version, u32 n) {
+  while (n && (version[n - 1] == '\r' || version[n - 1] == '\n'))
+    n--;
+  for (const auto &layout : kWideLayouts) {
+    u32 len = 0;
+    while (layout.version[len])
+      len++;
+    if (n >= len && (n == len || version[n - len - 1] == ' ') &&
+        sameBytes((const u8 *)version + n - len, (const u8 *)layout.version, len))
+      return &layout;
+  }
+  return 0;
+}
+
+inline bool matchesWideLayout(const WideLayout *layout, const u8 *b, u32 n) {
+  if (!layout || n != layout->size)
+    return false;
+  u32 h = 2166136261u;
+  for (u32 i = 0; i < n; i++)
+    h = (h ^ b[i]) * 16777619u;
+  return h == layout->hash && (layout->index ? hasFullscreenIndexed(b, n) : hasFullscreenNamed(b, n));
+}
+
+// Replace only the preview's negated flag and the width selector's condition.
+inline u32 wideCopy(const WideLayout *layout, const u8 *b, u32 n, u8 *out) {
+  if (!matchesWideLayout(layout, b, n))
+    return 0;
+  const u32 idx = layout->index;
+  const u8 indexed[] = { 0x1a, 9, 0x0a, 3, 8, (u8)(128 | (idx & 127)), (u8)(idx >> 7), 0x12, 2, 0x20, 0 };
+  const u8 *flag = idx ? indexed : kSlotNamed + sizeof kVec3 + 6 + sizeof kSelect3;
+  const u32 len = 2 + flag[1];
+  const u8 negate[] = { 8, 0, 0x10, 11 };
+  const u8 yes[] = { 0x12, 4, 0x0a, 2, 8, 1 };
+  Rep r[2];
+  unsigned count = 0;
+  for (u32 i = sizeof kSelect3; i + len <= n; i++) {
+    if (!sameBytes(b + i, flag, len))
+      continue;
+    if (count >= 2 || (count == 0 ? !sameBytes(b + i - sizeof negate, negate, sizeof negate)
+                                  : !sameBytes(b + i - sizeof kSelect3, kSelect3, sizeof kSelect3)))
+      return 0;
+    r[count++] = { i + 2, len - 2, yes, sizeof yes };
+  }
+  if (count != 2)
+    return 0;
+  u32 size = rewrite(b, n, 0, r, count, out);
+  // Named operands also shrink three enclosing protobuf length fields.
+  return size == n - (idx ? 6 : 45) ? size : 0;
+}
+
 // out needs n + 64 bytes. Returns the new size (n + 2 in Build 79), 0 if it is not the expected layout (or already changed).
 inline u32 patchCommonRef(const u8 *b, u32 n, u8 *out) {
   u32 slots = 0, ss = 0, se = 0, w = 0, wvs = 0, wvl = 0;

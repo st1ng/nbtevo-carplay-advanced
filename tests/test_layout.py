@@ -39,16 +39,20 @@ int main(int argc, char **argv) {  // mode in out
   else if (!strcmp(k, "mini1703")) m = pbw::patchFixed(b, n, o);
   else if (!strcmp(k, "bmw1703")) m = pbw::patchCommon1703(b, n, o);
   else if (!strcmp(k, "bmw1607")) m = pbw::patchCommon1607(b, n, o);
+  else if (!strncmp(k, "wide:", 5)) m = pbw::wideCopy(pbw::wideLayout(k + 5, strlen(k + 5)), b, n, o);
   else if (!strcmp(k, "bmwref")) m = pbw::patchCommonRef(b, n, o);
   else if (!strcmp(k, "bmw006")) return pbw::hasFullscreen006(b, n) ? 0 : 3;
   else if (!strcmp(k, "bmwnamed")) return pbw::hasFullscreenNamed(b, n) ? 0 : 3;
   else if (!strcmp(k, "bmwidx")) return pbw::hasFullscreenIndexed(b, n) ? 0 : 3;
   else if (!strcmp(k, "ini")) m = ini::patch(b, n, o, true, false);
+  else if (!strcmp(k, "narrowbmw")) return ini::supportedBmwTemplate(b, n, false) ? 0 : 3;
+  else if (!strcmp(k, "dualbmw")) return ini::supportedBmwTemplate(b, n, true) ? 0 : 3;
   else if (!strcmp(k, "inibmw")) m = ini::patch(b, n, o, true, false, true);
   else if (!strcmp(k, "conn")) m = ini::patchConn(b, n, o, true, false, 0, false, 0, &w);
   else if (!strcmp(k, "connbmw")) m = ini::patchConn(b, n, o, true, false, 0, false, 0, &w, 1);
   else if (!strncmp(k, "connbmw", 7)) m = ini::patchConn(b, n, o, true, false, 0, false, 0, &w, 1, (unsigned)atoi(k + 7));
   else if (!strcmp(k, "connmini")) m = ini::patchConn(b, n, o, true, false, 0, false, 0, &w, 0);
+  else if (!strncmp(k, "screen", 6)) return ini::matchesBmwScreen(b, n, atoi(k + 6)) ? 0 : 3;
   else if (!strcmp(k, "brand")) { printf("%d\n", ini::screenBrand(b, n)); return 0; }
   if (!m) return 3;
   f = fopen(argv[3], "wb");
@@ -246,11 +250,43 @@ class Layout(unittest.TestCase):
         r = subprocess.run([str(self.exe), mode, str(src), str(out)], capture_output=True)
         self.assertIn(r.returncode, (0, 3), r.stderr)
         self.last_stdout = r.stdout.decode().strip()
-        if mode in ('bmw006', 'bmwnamed', 'brand', 'bmwidx'):
+        if mode in ('bmw006', 'bmwnamed', 'brand', 'bmwidx', 'narrowbmw', 'dualbmw', 'screen1280', 'screen1440'):
             return r.returncode == 0
         return out.read_bytes() if r.returncode == 0 else None
 
     # ---- synthetic ----------------------------------------------------------------------------------------------------------------
+    def test_bmw_working_screen(self):
+        for panel, height, narrow in ((1280, 480, 800), (1440, 540, 900)):
+            for width in (narrow, panel):
+                data = (f'[Screen]\r\nWidth={width}\r\nHeight={height}\r\nPhysicalWidth=131\r\n'
+                        f'VideoURL=screen:/any?dstw={width}&dsth={height}\r\n[Other]\nWidth=1\n').encode()
+                mode = f'screen{panel}'
+                self.assertTrue(self.run_h(mode, data))
+                self.assertFalse(self.run_h('screen1440' if panel == 1280 else 'screen1280', data))
+                for bad in (data + data, data.replace(b'dsth=', b'dsth=1'), data.replace(b'dstw=', b'x='),
+                            data.replace(b'Height=', b'Other='), data.replace(b'Width=', b'Width=1\nWidth='),
+                            data.replace(b'Height=', b'Height=0\nHeight='), data.replace(b'[Screen]', b'[Screen]junk'),
+                            data.replace(b'VideoURL=', b'VideoURL=bad\nVideoURL='), data.replace(b'&dsth', b'x&dsth'),
+                            data.replace(b'dstw=', b'dstw=0&dstw='), data.replace(b'dstw=', b'dstw= ')):
+                    self.assertFalse(self.run_h(mode, bad))
+
+    def test_fullscreen_coding(self):
+        src = (ROOT / 'src/cpm.cpp').read_text()
+        fn = src[src.index('int checkedFullscreen('):src.index('int g_fsCoded =')]
+        exe = self.d / 'coding'
+        code = fn + """
+int main() {
+  // Bit order: HMI, active, inactive. Only 001 and 110 are unambiguous.
+  const int expected[] = {-1, 0, -1, -1, -1, -1, 1, -1};
+  for (int i = 0; i < 8; ++i)
+    if (checkedFullscreen(i & 4, i & 2, i & 1) != expected[i]) return 1;
+  return 0;
+}
+"""
+        subprocess.run([shutil.which('clang++') or 'c++', '-x', 'c++', '-', '-o', str(exe)],
+                       input=code, text=True, check=True)
+        subprocess.run([str(exe)], check=True)
+
     def test_bmw1703_synthetic(self):
         src = state('LT_State_Start', name('x')) + other_state_1703() + bmw_carplay_1703() + other_state_1703()
         out = self.run_h('bmw1703', src)
@@ -568,6 +604,65 @@ class Layout(unittest.TestCase):
         if not seen:
             self.skipTest('CPA_LAYOUTS: none of %s' % ', '.join(KNOWN_IDX))
 
+    def test_wide_copy_rejects_unknown_layouts(self):
+        for src in (b'', bytes(229260), bytes(229264), bmw_carplay_ref()):
+            self.assertIsNone(self.run_h('wide:ID5_1911-490-1922A Build 22', src))
+
+    def test_real_wide_copy(self):
+        # Independently re-encode the two boolean expressions and all containing lengths.
+        cases = {
+            '006_025_001': ('ID5_1807-490-1809H Build 29', 2246),
+            '006_027_001': ('ID5_1811-490-1827D Build 34', 2258),
+            '007_001_016': ('ID5_1911-490-1922A Build 22', 2276),
+            '007_005_013': ('ID5_1911-490-1922L Build 32', 2276),
+            '007_007_008': ('ID5_2003-490-1936A Build 1', 2276),
+            '007_030_001': ('ID5_2103-520-2051A Build 37', 2289),
+            '007_039_008': ('ID5_2111-540-2142A Build 28', 2289),
+            '1903': ('ID5_1903-490-1837J Build 41', 0),
+            '007_051_002': ('ID5_2403-525-2403A Build 1', 0),
+        }
+        yes = ld(2, ld(1, vi(1, 1)))
+
+        def change(data):
+            if data == flag:
+                return yes
+            if flag not in data:
+                return data
+            return b''.join(ld(f, change(v)) if k == 2 else vi(f, v) if k == 0 else varint(f << 3 | k) + v
+                            for f, k, v in parse(data))
+
+        seen = 0
+        for build, (version, idx) in cases.items():
+            if not LAYOUTS or not (LAYOUTS / build).is_dir():
+                continue
+            src = self.find(build, 'ro/common/widget/generated/Spec_State_Merged.pbw')
+            flag = nref(idx, 0) if idx else ld(1, ld(2, b'IsCarPlayFullscreen')) + ld(2, vi(4, 0))
+            mode = 'wide:' + version
+            out = self.run_h(mode, src)
+            seen += 1
+            self.assertEqual(src.count(flag), 2)
+            self.assertEqual(out, change(src), (build, len(src)-len(change(src))))
+            if build == '007_051_002':
+                alt = 'wide:NBTEvo_ID5_2403_Release-ID5_2403-525-2403A-Build-1'
+                self.assertEqual(self.run_h(alt, src), out)
+                self.assertIsNone(self.run_h(alt + '0', src))
+            self.assertEqual([i for i, (a, b) in enumerate(zip(parse(src), parse(out))) if a != b], [38])
+            self.assertIsNone(self.run_h(mode, out))
+            self.assertIsNone(self.run_h(mode, src[:-1] + bytes([src[-1] ^ 1])))
+            self.assertIsNone(self.run_h(mode + '0', src))
+            wrong = '007_007_008' if build == '007_005_013' else '007_005_013'
+            self.assertIsNone(self.run_h('wide:' + cases[wrong][0], src))
+        if not seen:
+            self.skipTest('CPA_LAYOUTS: no eligible layout')
+
+    def test_real_dual_template(self):
+        src = self.find('007_030_001', 'opt/conn/data/carplay/carplay.ini')
+        self.assertFalse(self.run_h('narrowbmw', src))
+        self.assertTrue(self.run_h('dualbmw', src))
+        self.assertFalse(self.run_h('dualbmw', src[:-1] + bytes([src[-1] ^ 1])))
+        wide = self.run_h('inibmw', src)
+        self.assertEqual(wide.split(b'Option: 1440_540')[1], src.split(b'Option: 1440_540')[1])
+
     def test_real_bmw1903(self):
         """<CPA_LAYOUTS>/1903/.../ro/common/widget/generated/Spec_State_Merged.pbw: the common layout of 1903-490 Build 41."""
         src = self.find('1903', 'ro/common/widget/generated/Spec_State_Merged.pbw')
@@ -577,6 +672,16 @@ class Layout(unittest.TestCase):
         self.assertFalse(self.run_h('bmwidx', src))
         for mode in ('bmw1703', 'mini006', 'mini1703'):
             self.assertIsNone(self.run_h(mode, src), mode)
+
+    def test_narrow_template_unknown(self):
+        for data in (b'', bytes(4793), b'Option: 800_480\nWidth=800\n', b'Option: 1280_480\nWidth=1280\n'):
+            self.assertFalse(self.run_h('narrowbmw', data))
+
+    def test_real_narrow_template(self):
+        src = self.find('007_001_016', 'opt/conn/data/carplay/carplay.ini')
+        self.assertTrue(self.run_h('narrowbmw', src))
+        for data in (src[:-1], src + b'x', src[:-1] + bytes([src[-1] ^ 1]), self.run_h('inibmw', src)):
+            self.assertFalse(self.run_h('narrowbmw', data))
 
     def test_real_carplay_ini(self):
         src = self.find('006_017_006', 'opt/conn/data/carplay/carplay.ini').decode()
