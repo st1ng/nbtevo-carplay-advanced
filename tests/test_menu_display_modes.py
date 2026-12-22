@@ -50,6 +50,8 @@ bool rowHidden(unsigned id) {
   const char *h = getenv("TEST_HIDDEN"); char b[16]; snprintf(b, sizeof b, " %u ", id); return h && strstr(h, b);
 }
 void rowsShow(const unsigned *ids, u32 n, bool on) { for (u32 j = 0; j < n; j++) printf("row %u %d\n", ids[j], (int)(on && !rowHidden(ids[j]))); }
+// the car's transport as cpm.cpp's someipCar reads it (car_profile's transport=someip; its other sources are test_menu_hud_map's)
+bool someipCar() { std::string p = g_dir + "/car_profile"; FILE *f = fopen(p.c_str(), "r"); char b[512] = {0}; if (!f) return false; size_t n = fread(b, 1, sizeof b - 1, f); fclose(f); b[n] = 0; return strstr(b, "transport=someip") != 0; }
 struct App { void updateModel(unsigned m, bool on) { printf("model %u %d\n", m, (int)on); } } g_obj, *g_app = &g_obj;
 BLOCK
 int main(int argc, char **argv) {
@@ -181,7 +183,7 @@ class DisplayModes(unittest.TestCase):
             r = self.run_in(d, HUD, MAP, hidden=(169,))
             self.assertFalse(r['row'][169])                                                  # a row menu_hide hides stays hidden
             self.assertFalse(r['row'][566])                                                  # Guidance settings: not with Map
-            self.assertTrue(r['row'][201])
+            self.assertTrue(r['row'][217])                                                  # Map scale: with Map
 
     def car(self, profile, hidden=(), hud=True):
         with tempfile.TemporaryDirectory() as d:
@@ -205,6 +207,20 @@ class DisplayModes(unittest.TestCase):
         r = self.car('family=mini-f5x-hud\ncluster_arrows=1\n')                          # the app's fact wins over the family
         self.assertTrue(r['row'].get(791, True))
         self.assertFalse(self.car('family=mini-digital\ncluster_arrows=0\n')['row'][791])
+
+    def test_most_map_settings_hidden_on_someip(self):
+        # HUD mode, Map scale and HUD colours (both pages) are MOST settings: hidden on a SOME/IP car, even in Map mode; Frame rate stays
+        most = (898, 900, 901, 169, 217, 185)
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, 'car_profile').write_text('family=g30-high\ntransport=someip\n')
+            Path(d, 'hud_video').write_text('1')
+            r = self.run_in(d, 'car', hud=True)
+        for i in most:
+            self.assertFalse(r['row'][i], i)
+        self.assertTrue(r['row'][678])                                                   # Frame rate (HUD page, Map mode)
+        self.assertIn('SOME/IP car', r['log'][0])
+        r = self.car('family=mini-f5x-hud\ntransport=most\n')
+        self.assertFalse(any('SOME/IP' in l for l in r['log']))
 
     def test_every_other_cluster_has_arrows(self):
         for profile in (None, '', 'family=\n', 'family=mini-digital\n', 'family=bmw-6wb\n', 'family=g30-mid\n', 'family=supra-mid\n'):

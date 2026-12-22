@@ -745,6 +745,14 @@ class FromComputerTest(Base):
         self.p['HMI_BIN_PLAIN'].write_bytes(HMI_006)
         self.assertIn('Supported software: TEST_006', self.computer('install', '--dry-run'))
 
+    def test_plain_hmi_binary_when_the_zipped_one_is_not_elf(self):
+        # a unit without ziploader (an emulator): the zipped path gives the LZO-packed bytes, the plain path the program
+        self.p['HMI_BIN'].write_bytes(b'\0\xe9LZO\xff\x1a made-up packed bytes')
+        self.p['HMI_BIN_PLAIN'].write_bytes(HMI_006)
+        out = self.computer('install', '--dry-run')
+        self.assertIn('is not an ELF file here (no ziploader?)', out)
+        self.assertIn('Supported software: TEST_006', out)                            # the plain file is the one hashed
+
     def test_unsupported_software_is_refused_with_an_issue_link(self):
         self.p['HMI_VERSION_FILE'].write_bytes(b'NBTevo_ID5_1903_Release ID5_1903-999 Build 12')
         self.p['HMI_BIN'].write_bytes(b'HmiMain3D other')

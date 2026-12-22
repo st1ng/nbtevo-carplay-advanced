@@ -368,6 +368,15 @@
      "file": "carplaymenu/hud_video_hw",
      "on": "1",
      "restart": true
+    },
+    {
+     "type": "switch",
+     "id": 1207,
+     "label": "Waze arrows (test)",
+     "description": "Reads the turn arrow and distance from Waze's card on the CarPlay screen and shows them as directions. Keep Waze on screen. At the next CarPlay connection.",
+     "file": "carplaymenu/waze_arrows",
+     "on": "1",
+     "restart": false
     }
    ]
   },

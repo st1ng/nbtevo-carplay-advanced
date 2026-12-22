@@ -1391,6 +1391,86 @@ static void log_mid(const char *dir, u32 mid, u32 ml) {
   snprintf(b, sizeof b, "%s %04x len %u\n", dir, mid, ml);
   log_text(b);
 }
+#ifdef RGHOOK_CHS
+/* ---- Waze (Tester options > "Waze arrows (test)", switch waze_arrows; librghook-chs.so only) -------------------------------------
+   Waze sends no route guidance. libcppip.so's Waze reader (wazeread.h) reads its turn card off the screen and writes one line,
+   RG_WAZE: "CPW1 <seq> <type> <angle> <metres> <units> <text>" or "CPW1 <seq> none". While the iPhone guides no route of its own,
+   rg_view_get hands that line to the clusterhud client as if the iPhone had sent it, only while <seq> changes (6 s at most between
+   two). While the iPhone does guide, RG_WAZE_NATIVE exists and the reader pauses. */
+#define RG_WAZE        "/dev/shmem/carplaymenu-waze"
+#define RG_WAZE_NATIVE "/dev/shmem/carplaymenu-waze.native"
+#define RG_WAZE_STALE  6000
+static int waze_on(void) {
+  static volatile int on = -1;
+  if (on < 0)
+    on = cfg_switch("waze_arrows");
+  return on;
+}
+static struct {
+  u32 seq, seq_ms, index;
+  int type, angle, native;
+} wz = { 0, 0, 0, -1, 0, -1 };
+static void waze_native(int native) {
+  if (native == wz.native)
+    return;
+  wz.native = native;
+  if (native)
+    rg_file_write(RG_WAZE_NATIVE, "1\n");
+  else
+    r_unlink(RG_WAZE_NATIVE);
+}
+static const char *waze_num(const char *s, int *v) {
+  int neg = *s == '-', n = 0, k = 0;
+  if (neg)
+    s++;
+  while (*s >= '0' && *s <= '9' && k < 9) {
+    n = n * 10 + (*s++ - '0');
+    k++;
+  }
+  *v = neg ? -n : n;
+  return k && (*s == ' ' || *s == '\n' || !*s) ? s : 0;
+}
+/* 1 = v filled from the reader's line (a fresh turn) */
+int rg_waze_view(struct rg_view *v, const char *line, u32 now) {
+  int seq, type, angle, dist, units;
+  const char *s = line;
+  if (!s || s[0] != 'C' || s[1] != 'P' || s[2] != 'W' || s[3] != '1' || s[4] != ' ' || !(s = waze_num(s + 5, &seq)) || *s++ != ' ')
+    return 0;
+  if ((u32)seq != wz.seq || !wz.seq_ms) {
+    wz.seq = (u32)seq;
+    wz.seq_ms = now ? now : 1;
+  }
+  if (now - wz.seq_ms > RG_WAZE_STALE)
+    return 0;
+  if (!(s = waze_num(s, &type)) || *s++ != ' ' || !(s = waze_num(s, &angle)) || *s++ != ' ' || !(s = waze_num(s, &dist)) ||
+      *s++ != ' ' || !(s = waze_num(s, &units)) || *s++ != ' ')
+    return 0;
+  if (!(type == 1 || type == 2 || type == 3 || type == 4 || type == 6 || (type >= 47 && type <= 50)) || angle < -180 || angle > 180 || dist < 0 ||
+      units < 0 || units > 4)
+    return 0;
+  if (type != wz.type || angle != wz.angle) {
+    wz.type = type;
+    wz.angle = angle;
+    wz.index++;
+  }
+  memset(v, 0, sizeof *v);
+  v->active = 1;
+  v->rs = 1;
+  v->known = 1;
+  v->index = 0x10000 + wz.index; /* never one of the iPhone's own */
+  v->type = (u32)type;
+  v->angle = angle;
+  v->dist = (u32)dist;
+  v->units = (u32)units;
+  u32 k = 0;
+  while (s[k] && s[k] != '\n' && k + 1 < sizeof v->dist_s) {
+    v->dist_s[k] = s[k];
+    k++;
+  }
+  v->dist_s[k] = 0;
+  return 1;
+}
+#endif
 /* StartRouteGuidanceUpdates waits for both IdentificationAccepted (0x1D02) and AuthenticationSucceeded (0xAA05): a real iPhone (2026-11-11,
    MINI F54, wireless) identifies first and authenticates afterwards, and ignored the request sent between the two (no reply at all). */
 static void packet_done(void) {
@@ -1415,6 +1495,11 @@ static void packet_done(void) {
   }
   accepted = ident_ok && auth_ok;
   if (accepted && !injected) {
+#ifdef RGHOOK_CHS
+    /* Waze sends no route guidance, so the clusterhud client may get no message to start with: start it with the session */
+    if (waze_on() && session_claimed && rg_watch_once())
+      rgc_kick();
+#endif
     lock();
     if (!out_left && !out_hold_len) /* not between the pieces of a driver packet: tried again with the next message */
       inject_start();
@@ -1522,6 +1607,12 @@ static void rg_clear(void) {
   memset(&st, 0, sizeof st);
   memset(&hold, 0, sizeof hold);
   st_unlock();
+#ifdef RGHOOK_CHS
+  wz.seq = wz.seq_ms = 0;
+  wz.type = wz.native = -1;
+  if (waze_on())
+    waze_native(0); /* a marker a finished session left */
+#endif
   p = p ? p : RG_PPS;
   char link[192], tmp[200];
   if (!route_link(link, sizeof link)) {
@@ -1610,6 +1701,18 @@ int rg_view_get(struct rg_view *v) {
     }
   }
   st_unlock();
+#ifdef RGHOOK_CHS
+  if (waze_on()) {
+    int native = have && (v->active || v->hold);
+    waze_native(native);
+    char b[128];
+    struct rg_view w;
+    if (!native && rg_file_read(RG_WAZE, b, sizeof b) > 0 && rg_waze_view(&w, b, rg_now_ms())) {
+      memcpy(v, &w, sizeof w);
+      return 1;
+    }
+  }
+#endif
   return have;
 }
 int rg_file_read(const char *path, char *buf, unsigned cap) {
