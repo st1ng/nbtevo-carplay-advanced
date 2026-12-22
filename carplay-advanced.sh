@@ -1923,6 +1923,7 @@ chs_plan() {
         if [ ! -f "$CLUSTERHUD_HOME/libclusterhud-svc.so" ]; then
             say "  clusterhud service $sv -> $CLUSTERHUD_HOME (new; users/$CHS_APP written)"
         elif chs_older "$iv" "$sv"; then
+            add_need "$CLUSTERHUD_HOME/libclusterhud-svc.so"
             say "  clusterhud service ${iv:-unreadable} -> $sv in $CLUSTERHUD_HOME (replaced, the old file goes to the backup, a running service is stopped; users/$CHS_APP written)"
         else
             say "  clusterhud service $iv in $CLUSTERHUD_HOME stays (shipped $sv is not newer; users/$CHS_APP written, prefs untouched)"
@@ -1933,10 +1934,65 @@ chs_plan() {
         fi ;;
     esac
 }
+# The service goes in inside the transaction (a hard dependency: without it an install is not complete), so a failure rolls it back with
+# the plugin. chs_prepare, before the switch, only reads the home and keeps what chs_install replaces; chs_rollback puts that back.
+CHS_PREPARED=0
+chs_prepare() {
+    CHS_NEW=$(chs_version_of "$PAYLOAD/clusterhud.version")
+    chs_split "$CHS_NEW" || die "$PAYLOAD/clusterhud.version must hold major.minor.patch."
+    CHS_OLD=$(chs_version_of "$CLUSTERHUD_HOME/version")
+    CHS_HAD_HOME=0; if exists "$CLUSTERHUD_HOME"; then CHS_HAD_HOME=1; fi
+    CHS_HAD_USER=0; if exists "$CLUSTERHUD_HOME/users/$CHS_APP"; then CHS_HAD_USER=1; fi
+    CHS_HAD_VERSION=0; if [ -f "$CLUSTERHUD_HOME/version" ]; then CHS_HAD_VERSION=1; fi
+    CHS_HAD_SERVICE=0; if [ -f "$CLUSTERHUD_HOME/libclusterhud-svc.so" ]; then CHS_HAD_SERVICE=1; fi
+    CHS_REPLACE=0
+    if [ "$CHS_HAD_SERVICE" -eq 0 ] || chs_older "$CHS_OLD" "$CHS_NEW"; then CHS_REPLACE=1; fi
+    if [ "$CHS_REPLACE" -eq 1 ]; then
+        if [ "$CHS_HAD_SERVICE" -eq 1 ]; then copy_verified "$CLUSTERHUD_HOME/libclusterhud-svc.so" "$BACKUP/libclusterhud-svc.so.replaced"; fi
+        # an empty version file is not copied (no empty file goes into a backup)
+        if [ -s "$CLUSTERHUD_HOME/version" ]; then copy_verified "$CLUSTERHUD_HOME/version" "$BACKUP/clusterhud.version.replaced"; fi
+    fi
+    CHS_PREPARED=1
+}
+chs_put() {         # chs_put <from> <file name in the home> <mode>: copied next to it, compared, then one rename; fails without a word
+    cp "$1" "$CLUSTERHUD_HOME/$2.new" && diff "$1" "$CLUSTERHUD_HOME/$2.new" >/dev/null 2>&1 &&
+        chmod "$3" "$CLUSTERHUD_HOME/$2.new" && mv -f "$CLUSTERHUD_HOME/$2.new" "$CLUSTERHUD_HOME/$2"
+}
 chs_install() {
-    sv=$(chs_version_of "$PAYLOAD/clusterhud.version")
-    chs_split "$sv" || die "$PAYLOAD/clusterhud.version must hold major.minor.patch."
     make_dirs "$CLUSTERHUD_HOME/prefs" && make_dirs "$CLUSTERHUD_HOME/users" || die "Cannot create $CLUSTERHUD_HOME (prefs/, users/) on this node: the clusterhud service is a hard dependency."
+    : > "$CLUSTERHUD_HOME/users/$CHS_APP" || die "Cannot write $CLUSTERHUD_HOME/users/$CHS_APP."
+    if [ "$CHS_REPLACE" -eq 1 ]; then
+        chs_put "$PAYLOAD/libclusterhud-svc.so" libclusterhud-svc.so 755 || die "Cannot put the clusterhud service in $CLUSTERHUD_HOME."
+        echo "$CHS_NEW" > "$CLUSTERHUD_HOME/version" || die "Cannot write $CLUSTERHUD_HOME/version."
+        say "clusterhud service $CHS_NEW installed in $CLUSTERHUD_HOME (users:$(chs_users))."
+    else
+        say "clusterhud service $CHS_OLD in $CLUSTERHUD_HOME is not older than the shipped $CHS_NEW: left as it is (users:$(chs_users))."
+    fi
+}
+chs_rollback() {    # part of rollback: only what chs_install writes; other apps' users/ and every pref stay
+    [ "$CHS_PREPARED" -eq 1 ] || return 0
+    if [ "$CHS_HAD_HOME" -eq 0 ]; then
+        rm -rf "$CLUSTERHUD_HOME" || rollback_failed=1
+        return 0
+    fi
+    [ -d "$CLUSTERHUD_HOME" ] || return 0
+    if [ "$CHS_HAD_USER" -eq 0 ]; then rm -f "$CLUSTERHUD_HOME/users/$CHS_APP" || rollback_failed=1; fi
+    [ "$CHS_REPLACE" -eq 1 ] || return 0
+    rm -f "$CLUSTERHUD_HOME/libclusterhud-svc.so.new" || rollback_failed=1
+    if [ "$CHS_HAD_SERVICE" -eq 0 ]; then
+        rm -f "$CLUSTERHUD_HOME/libclusterhud-svc.so" || rollback_failed=1
+    elif ! diff "$BACKUP/libclusterhud-svc.so.replaced" "$CLUSTERHUD_HOME/libclusterhud-svc.so" >/dev/null 2>&1; then
+        chs_put "$BACKUP/libclusterhud-svc.so.replaced" libclusterhud-svc.so 755 || rollback_failed=1
+    fi
+    if [ "$CHS_HAD_VERSION" -eq 0 ]; then
+        rm -f "$CLUSTERHUD_HOME/version" || rollback_failed=1
+    elif [ ! -f "$BACKUP/clusterhud.version.replaced" ]; then
+        : > "$CLUSTERHUD_HOME/version" || rollback_failed=1
+    elif ! diff "$BACKUP/clusterhud.version.replaced" "$CLUSTERHUD_HOME/version" >/dev/null 2>&1; then
+        chs_put "$BACKUP/clusterhud.version.replaced" version 644 || rollback_failed=1
+    fi
+}
+chs_committed() {   # after the commit: nothing here can fail the install
     # 2.0.0-beta.7: "No clear before picture" (clusterhud pref bmp_noclear) on by default in every family: with the clear the map
     # picture flickered (MINI digital tester, 2026-12-13). Once per car (the marker), so a tester who unticks it keeps that.
     if [ ! -f "$SETTINGS/noclear_default" ]; then
@@ -1950,26 +2006,10 @@ chs_install() {
         { make_dirs "$SETTINGS" && { [ -f "$SETTINGS/hud_video_eager" ] || echo 1 > "$SETTINGS/hud_video_eager"; } && echo 1 > "$SETTINGS/eager_default"; } || :
         say 'CarPlay map: "Picture when free" on (the new default; the tester menu can switch it off).'
     fi
-    : > "$CLUSTERHUD_HOME/users/$CHS_APP" || die "Cannot write $CLUSTERHUD_HOME/users/$CHS_APP."
-    iv=$(chs_version_of "$CLUSTERHUD_HOME/version")
-    had=0
-    if [ -f "$CLUSTERHUD_HOME/libclusterhud-svc.so" ]; then had=1; fi
-    if [ "$had" -eq 0 ] || chs_older "$iv" "$sv"; then
-        if [ "$had" -eq 1 ]; then cp "$CLUSTERHUD_HOME/libclusterhud-svc.so" "$BACKUP/libclusterhud-svc.so.replaced" 2>/dev/null || :; fi
-        cp "$PAYLOAD/libclusterhud-svc.so" "$CLUSTERHUD_HOME/libclusterhud-svc.so.new" || die "Cannot copy the clusterhud service to $CLUSTERHUD_HOME."
-        diff "$PAYLOAD/libclusterhud-svc.so" "$CLUSTERHUD_HOME/libclusterhud-svc.so.new" >/dev/null 2>&1 || die 'Copy verification of the clusterhud service failed.'
-        chmod 755 "$CLUSTERHUD_HOME/libclusterhud-svc.so.new"
-        mv -f "$CLUSTERHUD_HOME/libclusterhud-svc.so.new" "$CLUSTERHUD_HOME/libclusterhud-svc.so" || die 'Cannot put the clusterhud service in place.'
-        echo "$sv" > "$CLUSTERHUD_HOME/version" || die "Cannot write $CLUSTERHUD_HOME/version."
-        say "clusterhud service $sv installed in $CLUSTERHUD_HOME (users:$(chs_users))."
-        if [ "$had" -eq 1 ]; then
-            chs_stop_service
-            if [ "$CHS_STOPPED" -eq 0 ]; then
-                say "$CHS_STOP_MSG"
-            fi
-        fi
-    else
-        say "clusterhud service $iv in $CLUSTERHUD_HOME is not older than the shipped $sv: left as it is (users:$(chs_users))."
+    # the replaced service ends only now: a rolled-back install leaves the running one alone
+    if [ "$CHS_REPLACE" -eq 1 ] && [ "$CHS_HAD_SERVICE" -eq 1 ]; then
+        chs_stop_service
+        if [ "$CHS_STOPPED" -eq 0 ]; then say "$CHS_STOP_MSG"; fi
     fi
 }
 chs_uninstall() {
@@ -2379,6 +2419,7 @@ rollback() {
     settings_staged=''; [ "$MODE" = hud ] && [ "$ACTION" = install ] && settings_staged=$BACKUP/staged-settings
     recover_directory "$SETTINGS" "$BACKUP/settings" "$settings_staged" "$BACKUP/failed-settings"
     restore_start_screen
+    chs_rollback
     if [ "$rollback_failed" -eq 0 ]; then
         echo 'Previous files restored.' > "$BACKUP/ROLLED_BACK" || :
         say 'Previous files restored. Restart the head unit.'
@@ -2647,6 +2688,8 @@ EOF
     chmod 755 "$SS_TEMP"
 fi
 
+if [ "$ACTION" = install ]; then chs_prepare; fi
+
 # 3. switch (rollback from here on) ---------------------------------------------------------------------------------------
 ACTIVE=1
 # an earlier plugin's Wi-Fi SSH (its wifi_ssh.sh, up to 2.0.0-beta.16) is stopped: the Wi-Fi SSH is not the plugin's now
@@ -2680,6 +2723,7 @@ if [ "$ACTION" = uninstall ]; then
         fi
     done
 fi
+if [ "$ACTION" = install ]; then chs_install; fi
 flush_if_available
 echo 'File transaction completed.' > "$BACKUP/COMMITTED"
 ACTIVE=0
@@ -2706,7 +2750,7 @@ if [ "$ACTION" = install ]; then
         rm -f "$RECORD.tmp" "$RECORD" 2>/dev/null || :
         say "Note: $RECORD not written: update will refuse until the next install from a computer."
     fi
-    chs_install
+    chs_committed
 elif [ "$ACTION" = uninstall ]; then
     chs_uninstall
 
