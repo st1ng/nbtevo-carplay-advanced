@@ -26,13 +26,17 @@ fi
 
 # Bootloop guard. This script writes $D/boot_pending at every boot; the plugin deletes it once the HMI has run with it for a minute
 # (kStableS in cpm.cpp). Still there at the next boot = that boot failed (an HMI crash and watchdog reset, or a power cut within the
-# first minute). $D/boot_strikes counts failed boots in a row:
-#   * 3 in a row: SAFE MODE ($D/safe_mode): no links from here, and the plugin applies none of its switches (no code patches, no
-#     hooks); the menu still works. It stays until "Restart to apply" (the plugin deletes safe_mode) or `rm $D/safe_mode`.
+# first minute). The turn-by-turn install (hud_only) is guarded too: there the HMI may never start the menu (a car not coded for
+# apps), so this script's own watcher deletes boot_pending once the HMI has run $HSTABLE s with the same process id (the EvoKit
+# daemon's rule); longer than the plugin's minute, so that the first CarPlay connection after a start (Connectivity with the HUD
+# picture's wrapper, mm-ipod with librghook) falls inside it. $D/boot_strikes counts failed boots in a row:
+#   * 3 in a row: SAFE MODE ($D/safe_mode): no links from here (no mm-ipod or Connectivity wrapper, no carplay.ini copy), and the
+#     plugin applies none of its switches (no code patches, no hooks); the menu still works. It stays until "Restart to apply" (the plugin deletes safe_mode) or `rm $D/safe_mode`.
 #   * more failed boots in safe mode only go to the log: the plugin is never disabled (before 2.0.0-beta.4 3 more renamed its
 #     manifest, which a tester's ID6 reached after several "Restart to apply" in a row, cause unknown).
 # A restart asked for is never a failed boot: "Restart to apply" and the installer's restart write $D/restart_asked (and delete
-# boot_pending) before the reboot; seen here, the count goes back to 0.
+# boot_pending) before the reboot; seen here, the count goes back to 0. Leaving safe mode without the menu: the installer's safe-off, or an
+# install over it (it makes the settings folder again).
 # Every decision also goes to $D/boot_guard.log on the disk (80 lines, then the older ones in boot_guard.log.old): /dev/shmem is gone
 # after the reboot.
 # One failed boot alone changes nothing. Only at boot: run while HmiMain3D is up (the installer's relink) it leaves everything alone.
@@ -51,7 +55,7 @@ guard() {
   if [ -f $D/restart_asked ]; then
     n=0; glog "boot after a restart asked for (Restart to apply or the installer): not a failed boot"
   elif [ -f $D/boot_pending ]; then
-    n=$((n + 1)); glog "the last boot did not run a minute with the plugin (failed boots in a row: $n)"
+    n=$((n + 1)); glog "the last boot was not counted as good: the HMI did not run its time (failed boots in a row: $n)"
   else
     [ "$n" != 0 ] && glog "the last boot was good: count back to 0"
     n=0
@@ -59,7 +63,7 @@ guard() {
   rm -f $D/restart_asked
   if [ $n -ge 3 ]; then
     if [ ! -f $D/safe_mode ]; then
-      echo 1 > $D/safe_mode && glog "SAFE MODE: $n failed boots in a row; the switches are not applied until Restart to apply"
+      echo 1 > $D/safe_mode && glog "SAFE MODE: $n failed boots in a row; the switches are not applied until Restart to apply or the installer's safe-off"
     else
       glog "still failing in safe mode ($n boots in a row); the plugin stays enabled"
     fi
@@ -69,14 +73,41 @@ guard() {
   rm -f $D/boot_pending
   [ -f $PL/CarPlayMenu.manifest ] && echo 1 > $D/boot_pending
 }
-if [ -f $PL/hud_only ]; then
-  # the HUD-only menu (turn-by-turn-only install) patches nothing and may never be started (a car not coded for apps): no guard
-  rm -f $D/boot_pending $D/boot_strikes
-elif pidin -p HmiMain3D > ${LOG%/*}/carplaymenu-pidin 2>/dev/null; grep -q HmiMain3D ${LOG%/*}/carplaymenu-pidin 2>/dev/null; then
+# hmi_pid: HmiMain3D's process id in $P, empty when it does not run (pidin's lines "<pid> <tid> <name> ..."; a file, not a pipe)
+hmi_pid() {
+  P=; pidin -p HmiMain3D > ${LOG%/*}/carplaymenu-guard 2>/dev/null || return 0
+  while read -r a b c; do case "$c" in *HmiMain3D*) P=$a; break ;; esac; done < ${LOG%/*}/carplaymenu-guard
+}
+HSTABLE=${CPM_HUD_STABLE_S:-120}; HSTEP=${CPM_HUD_STEP_S:-10}; HGIVEUP=${CPM_HUD_GIVEUP_S:-900}   # CPM_HUD_*: tests only
+# watch (turn-by-turn install): boot_pending goes once the HMI has run $HSTABLE s with one process id; a new id starts the count
+# again. Not within $HGIVEUP s: the boot stays marked (an HMI that keeps crashing counts as a failed boot too).
+watch() {
+  last=; t=0; s=0
+  while [ -f $D/boot_pending ]; do
+    hmi_pid
+    if [ -n "$P" ] && [ "$P" = "$last" ]; then t=$((t + HSTEP)); else t=0; last=$P; fi
+    if [ -n "$P" ] && [ $t -ge $HSTABLE ]; then
+      rm -f $D/boot_pending
+      log "boot guard: the HMI ran $HSTABLE s, this boot counts as good"
+      break
+    fi
+    s=$((s + HSTEP))
+    if [ $s -ge $HGIVEUP ]; then log "boot guard: the HMI did not run $HSTABLE s in $HGIVEUP s: this boot stays marked"; break; fi
+    sleep $HSTEP
+  done
+  rm -f ${LOG%/*}/carplaymenu-guard
+}
+if pidin -p HmiMain3D > ${LOG%/*}/carplaymenu-pidin 2>/dev/null; grep -q HmiMain3D ${LOG%/*}/carplaymenu-pidin 2>/dev/null; then
   # (a file, not $(... | grep): without the pipe manager a pipe stops this script before any link; IDEmu's boot ran it before `pipe`)
   log "HMI running: not a boot, bootloop guard left as it is"
 else
   guard
+  # the turn-by-turn install: this script decides when the boot was good (the menu may never start); in the background, so the
+  # HMI's start is not held up
+  if [ -f $PL/hud_only ] && [ -f $D/boot_pending ]; then
+    log "boot guard (turn-by-turn install): a good boot once the HMI runs $HSTABLE s"
+    watch < /dev/null > /dev/null 2>&1 &
+  fi
 fi
 rm -f ${LOG%/*}/carplaymenu-pidin
 if [ -f $D/safe_mode ]; then log "safe mode: no links"; exit 0; fi

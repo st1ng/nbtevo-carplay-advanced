@@ -69,6 +69,15 @@ class Roundabout(unittest.TestCase):
         self.assertEqual(self.pub(man(1, 33, angles=(180, 90, 0))), (0, None))                  # exit 6 of 2 roads: unknown
         self.assertEqual(self.pub(man(1, 29, '9시 방향', angles=(180, 90, 0))), (-90, 'description'))  # the text first
 
+    def test_straight_ahead_is_a_real_angle(self):
+        # issue #109 (Apple Maps, 6WB): the roads leave out the exit taken (CPManeuver.h), so exit 2 of 4 came out as the 3rd
+        self.assertEqual(self.pub(man(1, 29, exit_angle=0, angles=(90, -91), jtype=1)), (0, None))  # as Apple Maps sends that one
+        self.assertEqual(self.pub(man(1, 29, exit_angle=0, angles=(180, 90, -90), jtype=1)), (0, None))
+        self.assertEqual(self.pub(man(1, 29, exit_angle=0, angles=(-90, 90), side=1, jtype=1)), (0, None))
+        self.assertEqual(self.pub(man(1, 30, exit_angle=-90, angles=(180, 90, 0), jtype=1)), (-90, None))
+        # an app that sends 0 for every exit and lists all roads: the exit number, as before
+        self.assertEqual(self.pub(man(1, 30, exit_angle=0, angles=(180, 90, 0, -90))), (-90, 'exit_number'))
+
     def test_other_pictures_untouched(self):
         self.assertEqual(self.pub(man(1, 1, '9시 방향')), (0, None))                             # left turn: a fixed arrow
         self.assertEqual(self.pub(man(1, 8, '9시 방향')), (0, None))

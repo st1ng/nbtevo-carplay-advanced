@@ -2133,6 +2133,10 @@ void applyAtStart() {
              g_options[OPT_HUD].on, g_options[OPT_FILL].on, g_options[OPT_BLINK].on, flagNum(kHudColour, 5, 0, 31),
              g_options[OPT_PAD].on, padMm(), flagGet(kIdrive6) ? " iDrive 6" : "");
     logLine(b);
+    if (g_safe) {  // boot.sh guards the turn-by-turn install too: no layout link, carplay.ini copy or Connectivity wrapper
+      logLine("CarPlayMenu: SAFE MODE (boot.sh: 3 failed boots in a row): no switch applied; Restart to apply leaves safe mode");
+      return;
+    }
     if (g_options[OPT_FS].on && fsAvailable())
       fullscreenOn();  // CARPLAY_FULLSCREEN coded: the layout only (the link goes away at a reboot: made again)
     else if (g_options[OPT_FS].on)
@@ -2220,7 +2224,7 @@ const char *const kCardUrl = "maps:/car/instrumentcluster/instructioncard";
 // "Guidance in HUD" with map / Waze mode (car 2026-12-11): the cluster screen with the turn bar across the top (Waze: a black bar
 // over its map; Apple Maps: its card). Apple Maps mode asks for the card alone (kCardUrl): nothing at all without a route.
 const char *const kGuideUrl = "maps:/car/instrumentcluster?showETA=yes&maneuverLayout=topAligned&showSpeedLimit=no";
-// "Map in HUD" with "Map size" Full HUD: the guidance view (map, the turn card in the top left corner, no ETA, no speed limit), so the
+// "Map in HUD" with "HUD mode" Full HUD: the guidance view (map, the turn card in the top left corner, no ETA, no speed limit), so the
 // card sits above the HUD's own speed on the left (the F54: pipplayer.cpp's speed box) instead of across the map's top
 const char *const kFullHudUrl = "maps:/car/instrumentcluster?showETA=no&maneuverLayout=leftAligned&showSpeedLimit=no";
 // "Map in cluster" (the G-series picture-in-picture): the plain map URL, without options, as Klepic95's car-verified G-series build
@@ -2243,6 +2247,13 @@ void fileWrite(const char *path, const char *text) {
   (void)w;
   close(fd);
 }
+int fpsDefault();
+// alt_screen's first numbers: kHudVideoAlt with the car's frame rate in place of its 25
+void altWriteDefault(const char *path) {
+  char b[64];
+  snprintf(b, sizeof b, "248 116 2 1 2 16 1 300 %d", fpsDefault());
+  fileWrite(path, b);
+}
 void hudVideoSet(bool on) {
   char v[128], off[128], alt[128], altOff[128], url[128], ours[128];
   snprintf(v, sizeof v, "%s/hud_video", kCfgDir);
@@ -2257,7 +2268,7 @@ void hudVideoSet(bool on) {
       fileWrite(v, kHudVideoDef);
     if (!flagGet(alt)) {
       if (!(flagGet(altOff) && rename(altOff, alt) == 0))
-        fileWrite(alt, kHudVideoAlt);
+        altWriteDefault(alt);
       if (!flagGet(url))
         fileWrite(url, kHudVideoUrl);
       flagSet(ours, true);
@@ -2296,14 +2307,16 @@ void urlFor(int k) {
 // The map's numbers live in hud_video (what is drawn: w h colours x y seg tx sender keep display) and alt_screen (what the iPhone is
 // told: w h description main 111 MB show dpi maxFPS appearance); with the map off in hud_video.off / alt_screen.off. A choice
 // rewrites only its own fields there, so numbers set by hand in the other fields stay. What the menu shows is read back from them.
-//  - Map size: Normal = the map box 248 x 116 at 0 (the iPhone 248 x 116); Full HUD = the HUD's whole box as the player saw it from
+//  - HUD mode: Normal = the map box 248 x 116 at 0 (the iPhone 248 x 116); Full HUD = the HUD's whole box as the player saw it from
 //    clusterhud (carplaymenu/hud_area "w h x y", width down to a multiple of 4): the 6WB's 250 x 116 at (-66,-27) -> 248 x 116 there
 //    (issue #89); without it 408 x 119 at -158, the F54's whole HUD (car 2026-12-09; the iPhone 408 x 120), which hud_area repeats.
-//  - Map colours: hud_video's colours and clusterhud's bmp_colours: 64, 128 or all (0 / 1 = no cut; ~400 ms a picture at full width);
+//  - HUD colours: hud_video's colours and clusterhud's bmp_colours: 64, 128 or all (0 / 1 = no cut; ~400 ms a picture at full width);
 //    1024 / 2048: no count cut, clusterhud's bmp_bits "3 4 3" / "4 4 3" (bits a channel of a 32-bit picture, the 6WB's). All colours
 //    leaves bmp_bits to clusterhud: 4096 (4 4 4) on the 6WB since 0.5.11, every colour of the 16-bit MINI digital.
-//  - Map scale: the dpi told to the iPhone (100 more map, 300 bigger; it caps the density at about 300).
-//  - Map detail: the iPhone is told a screen 1x, 1.25x, 1.5x, 1.75x or 2x the drawn size (and the dpi times the same, so the scale stays); the
+//  - The dpi told to the iPhone is 300 (times Map scale below). Up to 2.0.0-beta.19 a "Map scale" page picked 100, 200 or 300 (its ids
+//    186-200, states 187 / 862 / 316, rows 899 / 201, texts 42-45 and 83 are retired, never to be reused); dpiFollow puts a car that
+//    kept 100 or 200 back on 300.
+//  - Map scale (was "Map detail"): the iPhone is told a screen 1x, 1.25x, 1.5x, 1.75x or 2x the drawn size (and the dpi times the same, so the scale stays); the
 //    player averages it down to the drawn size (hudvideo.h toBgra). Whether the iPhone draws finer or just more map: a car test.
 // Applies after Restart to apply (Connectivity and the player read the files when they start; clusterhud its prefs).
 struct Pick {
@@ -2314,9 +2327,7 @@ const Pick kMapSize[2] = { { 161, 162, "normal", "Normal" }, { 165, 166, "full",
 // index 2 stays All colours (older ticks and tests); the menu shows 64, 128, 1024, 2048, All
 const Pick kMapCol[5] = { { 173, 174, "64", "64 colours" },       { 177, 178, "128", "128 colours" }, { 181, 182, "all", "All colours" },
                           { 749, 750, "1024", "1024 colours" },  { 753, 754, "2048", "2048 colours" } };
-const Pick kMapDpi[3] = { { 189, 190, "100", "Wide (100 dpi)" }, { 193, 194, "200", "Medium (200 dpi)" },
-                          { 197, 198, "300", "Large (300 dpi)" } };
-// Map detail in hundredths; on the car (2026-12-11) a higher one gave more map and a smaller position arrow, not finer lines
+// Map scale ("Map detail" up to 2.0.0-beta.19) in hundredths; on the car (2026-12-11) a higher one gave more map and a smaller position arrow, not finer lines
 const Pick kMapDet[5] = { { 205, 206, "100", "1x" }, { 557, 558, "125", "1.25x" }, { 209, 210, "150", "1.5x" },
                           { 561, 562, "175", "1.75x" }, { 213, 214, "200", "2x" } };
 const Pick kGuide[3] = { { 569, 570, "0", "With map" }, { 573, 574, "1", "Apple Maps mode" }, { 577, 578, "2", "Waze mode" } };
@@ -2330,11 +2341,43 @@ const Pick kMostTx[4] = { { 228, 229, "auto", "Automatic" }, { 232, 233, "0", "T
 const Pick kCallWait[5] = { { 620, 621, "ack", "Wait for answer" }, { 624, 625, "10", "10 ms" }, { 628, 629, "20", "20 ms" },
                             { 632, 633, "50", "50 ms" }, { 636, 637, "75", "75 ms" } };
 const int kCallWaitMs[5] = { 0, 10, 20, 50, 75 };
-// Tester options > Frame rate: alt_screen's ninth number, the maxFPS the iPhone is told for the map. 25 by default since
-// 2.0.0-beta.5 (10 until then): the MINI digital cluster took the sample video at about 40 pictures a second in a car (2026-12-12)
+// Map settings > Frame rate (Tester options up to 2.0.0-beta.19): alt_screen's ninth number, the maxFPS the iPhone is told for the
+// map. The default follows the car (fpsDefault): 10 on a MOST cluster or HUD, where every picture goes over MOST as C05 calls and more
+// only queue up, 25 on a SOME/IP cluster (the G-series picture-in-picture takes H.264 over Ethernet). A pick is kept as map_fps_picked
+// and wins from then on; until then fpsFollow puts alt_screen on the car's default at every start (up to 2.0.0-beta.19 every car had
+// 25, since 2.0.0-beta.5; the MINI digital cluster took the sample video at about 40 pictures a second in a car, 2026-12-12)
 const Pick kFps[6] = { { 679, 680, "10", "10 fps" }, { 683, 684, "15", "15 fps" }, { 687, 688, "20", "20 fps" },
                        { 720, 721, "25", "25 fps" }, { 724, 725, "30", "30 fps" }, { 728, 729, "40", "40 fps" } };
 const int kFpsVal[6] = { 10, 15, 20, 25, 30, 40 };
+bool profileLine(const char *text, const char *key, const char **val);
+// The car's cluster speaks SOME/IP: car_profile's transport=someip (else its someip=1), written by the installer app from what the car
+// answered; without a profile, the installer's cluster choice (carplaymenu/cluster "kombi": an Ethernet KOMBI answered, no MOST
+// HUDTerminal wanted). Anything else (most, both, none) is a MOST car.
+bool someipCar() {
+  char p[128], b[512];
+  snprintf(p, sizeof p, "%s/car_profile", kCfgDir);
+  int fd = open(p, 0);
+  if (fd >= 0) {
+    long n = read(fd, b, sizeof b - 1);
+    close(fd);
+    b[n > 0 ? n : 0] = 0;
+    const char *v;
+    if (profileLine(b, "transport=", &v) && (*v == 's' || *v == 'm'))
+      return *v == 's';
+    if (profileLine(b, "someip=", &v) && (*v == '0' || *v == '1'))
+      return *v == '1';
+  }
+  snprintf(p, sizeof p, "%s/cluster", kCfgDir);
+  fd = open(p, 0);
+  if (fd < 0)
+    return false;
+  long n = read(fd, b, 8);
+  close(fd);
+  return n >= 5 && b[0] == 'k' && b[1] == 'o' && b[2] == 'm' && b[3] == 'b' && b[4] == 'i';
+}
+int fpsDefault() {
+  return someipCar() ? 25 : 10;
+}
 // clusterhud prefs as checkboxes: the file with its value when ticked, none when not (read when the service starts).
 // bmp_swap 0 (2.0.0-beta.16, Tester options "6WB HUD: base + layer"): the 6WB HUD's map as a whole base on one picture surface and
 // layers of what changed on the other (clusterhud's bmp_delta), instead of its default since 0.5.16 (CHS_QUIRK_BMP_SWAP: every picture
@@ -2349,7 +2392,7 @@ const char *const kPrefOn[kPrefBoxN] = { "1", "0", "2", "1", "0" };
 const char *const kChsPrefs = "/var/opt/hmi/data/rw/clusterhud/prefs";
 // size 2: the cluster's picture-in-picture (CarPlay map in cluster), hud_video's display 1
 const int kMapW[3] = { 248, 408, 800 }, kMapH[3] = { 116, 119, 480 }, kMapX[3] = { 0, -158, 0 }, kAltH[3] = { 116, 120, 480 };
-const int kCols[5] = { 64, 128, 0, 0, 0 }, kDpis[3] = { 100, 200, 300 }, kDets[5] = { 100, 125, 150, 175, 200 };
+const int kCols[5] = { 64, 128, 0, 0, 0 }, kDpis[3] = { 100, 200, 300 }, kDpiFixed = 2, kDets[5] = { 100, 125, 150, 175, 200 };
 
 // The numbers of a file into v (at most cap): decimal, whitespace between them, anything else ends the list; -1 without the file.
 // b (size bytes) holds the text: a longer file is cut at its last whitespace there, so no number is read in part.
@@ -2425,7 +2468,7 @@ void coloursAllOnce() {
       v[2] = 0;
       numsWrite(p, v, n);
       prefWrite("bmp_colours", 0);  // no tester cut in the service either
-      logLine("CarPlayMenu: Map colours: All colours (the new default; 64 was the old one)");
+      logLine("CarPlayMenu: HUD colours: All colours (the new default; 64 was the old one)");
     }
   }
   mkdir(kCfgDir, 0777);
@@ -2434,6 +2477,7 @@ void coloursAllOnce() {
 void mapRead(int *hv, int *as) {
   char p[128];
   int dh[10] = { 248, 116, 0, 0, 0, 438, 0, 1, 40, 0 }, da[10] = { 248, 116, 2, 1, 2, 16, 1, 300, 25, 0 };
+  da[8] = fpsDefault();
   for (int i = 0; i < 10; i++)
     hv[i] = dh[i], as[i] = da[i];
   int t[10];
@@ -2477,13 +2521,13 @@ int nearest(int v, const int *set, int n) {
 // the menu's view of the files: size, colours (-1 none of the three), dpi, detail
 // The drawn box of a map size; "Map in cluster" (2) takes the cluster's own box when the player has seen it (carplaymenu/map_area,
 // written by pipplayer.cpp from clusterhud's answer: the MINI digital's 356 x 144 junction view), else the G30 picture-in-picture's
-// 800 x 480. The iPhone is told the same box (times Map detail): the picture is drawn at the cluster's own size and aspect.
+// 800 x 480. The iPhone is told the same box (times Map scale): the picture is drawn at the cluster's own size and aspect.
 // A MINI with "Map in cluster" and no map_area yet: the MINI digital cluster's box (no other MINI cluster takes a map). Up to
 // 2.0.0-beta.9 the first start told the iPhone the G30's 800 x 480 and the player fitted it whole into 356 x 144 (a 240 x 144 far
 // view); after the player had seen the box, the next starts told 356 x 144 (a close view, wide): which one a start showed also
 // depended on whether Connectivity read alt_screen before or after mapAreaFollow rewrote it.
 // The MINI digital's junction view starts at a fixed (9, 334) of its 368 x 480 display and reaches the bottom edge, over the
-// mileage row (its rule at about y 447). "Map size" picks for it too (cluster_map_full): Full HUD = the whole 356 x 144, Normal =
+// mileage row (its rule at about y 447). "HUD mode" picks for it too (cluster_map_full): Full HUD = the whole 356 x 144, Normal =
 // 112 rows, ending above the mileage row (HMIEmu mini-digital; car unmeasured).
 const int kMiniDigW = 356, kMiniDigH = 144, kMiniDigShortH = 112;
 bool clusterFull() {
@@ -2518,7 +2562,7 @@ void mapBox(int size, int &w, int &h, int &ah, int &x, int &y) {
     h = ah = kMiniDigShortH;
 }
 void mapLevels(int &size, int &col, int &dpi, int &det);
-// "Map size" Full HUD for the HUD (hud_video's x below 0, not the cluster's display)
+// "HUD mode" Full HUD for the HUD (hud_video's x below 0, not the cluster's display)
 bool fullHudPicked() {
   int size, col, dpi, det;
   mapLevels(size, col, dpi, det);
@@ -2539,7 +2583,7 @@ void mapLevels(int &size, int &col, int &dpi, int &det) {
       col = 4;
   }
   det = nearest(divPos(as[0] * 100, hv[0] > 0 ? hv[0] : kMapW[size] ? kMapW[size] : 248), kDets, 5);
-  dpi = nearest(divPos(as[7] * 100, kDets[det]), kDpis, 3);
+  dpi = kDpiFixed;  // the "Map scale" page that picked another is gone (dpiFollow)
 }
 void prefWrite(const char *key, const char *value) {
   char p[160];
@@ -2570,6 +2614,81 @@ void mapApply(int size, int col, int dpi, int det) {
     prefWrite("bmp_colours", col >= 2 ? "1" : kMapCol[col].word);
     prefWrite("bmp_bits", col == 3 ? "3 4 3" : col == 4 ? "4 4 3" : 0);
   }
+}
+// At the HMI's start: an alt_screen dpi that the retired "Map scale" page wrote (100 or 200, times Map scale) goes back to 300, as
+// the menu can no longer show or change it. A dpi set by hand (any other number) stays. Connectivity reads it at its start.
+void dpiFollow() {
+  char ap[128];
+  snprintf(ap, sizeof ap, "%s/alt_screen", kCfgDir);
+  if (!flagGet(ap)) {
+    snprintf(ap, sizeof ap, "%s/alt_screen.off", kCfgDir);
+    if (!flagGet(ap))
+      return;  // no map set up: nothing written
+  }
+  int hv[10], as[10], size, col, dpi, det;
+  mapRead(hv, as);
+  mapLevels(size, col, dpi, det);
+  if (as[7] != kDpis[0] * kDets[det] / 100 && as[7] != kDpis[1] * kDets[det] / 100)
+    return;
+  int was = as[7];
+  as[7] = kDpis[kDpiFixed] * kDets[det] / 100;
+  numsWrite(ap, as, 9 + (as[9] != 0));
+  char b[160];
+  snprintf(b, sizeof b, "CarPlayMenu: map dpi %d from the retired Map scale page -> %d, from the next restart", was, as[7]);
+  logLine(b);
+}
+// At the HMI's start: while the frame rate was never picked (no map_fps_picked), alt_screen's maxFPS follows the car (fpsDefault): a
+// MOST car that kept the 25 of up to 2.0.0-beta.19 goes to 10. Connectivity reads it at its start: from the next restart on.
+void fpsFollow() {
+  char ap[128], pk[128];
+  snprintf(pk, sizeof pk, "%s/map_fps_picked", kCfgDir);
+  if (flagGet(pk))
+    return;
+  snprintf(ap, sizeof ap, "%s/alt_screen", kCfgDir);
+  if (!flagGet(ap)) {
+    snprintf(ap, sizeof ap, "%s/alt_screen.off", kCfgDir);
+    if (!flagGet(ap))
+      return;  // no map set up: the first alt_screen gets the default (altWriteDefault)
+  }
+  int hv[10], as[10], def = fpsDefault();
+  mapRead(hv, as);
+  if (as[8] == def)
+    return;
+  int was = as[8];
+  as[8] = def;
+  numsWrite(ap, as, 9 + (as[9] != 0));
+  char b[160];
+  snprintf(b, sizeof b, "CarPlayMenu: map frame rate %d -> %d fps (the default on a %s car), from the next restart", was, def,
+           def == 25 ? "SOME/IP" : "MOST");
+  logLine(b);
+}
+// HUD mode, HUD colours and Map scale are MOST settings: they size and colour the C05 pictures clusterhud sends over MOST. A SOME/IP
+// car (someipCar: the G-series picture-in-picture, H.264 over Ethernet) hides their rows (dispForCar) and uses Normal, all colours
+// and 1x: carLevels at every switch-on, someipFollow at the HMI's start for values picked before (a car that changed hands, or an
+// install before the installer app knew the car).
+void carLevels(int &size, int &col, int &det) {
+  if (!someipCar())
+    return;
+  if (size == 1)
+    size = 0;
+  col = 2, det = 0;
+}
+void someipFollow() {
+  char ap[128];
+  snprintf(ap, sizeof ap, "%s/alt_screen", kCfgDir);
+  if (!flagGet(ap)) {
+    snprintf(ap, sizeof ap, "%s/alt_screen.off", kCfgDir);
+    if (!flagGet(ap))
+      return;  // no map set up: the first switch-on uses carLevels
+  }
+  int size, col, dpi, det;
+  mapLevels(size, col, dpi, det);
+  int s0 = size, c0 = col, d0 = det;
+  carLevels(size, col, det);
+  if (size == s0 && col == c0 && det == d0)
+    return;
+  mapApply(size, col, dpi, det);
+  logLine("CarPlayMenu: SOME/IP car: HUD mode Normal, HUD colours all, Map scale 1x (MOST settings), from the next restart");
 }
 void pickTick(const Pick *g, int n, int k) {
   for (int j = 0; j < n; j++)
@@ -2610,10 +2729,13 @@ void urlFollow() {
                : "CarPlayMenu: Map in HUD: the iPhone asked for the map, from the next restart");
 }
 // At the HMI's start: "Map in cluster" still told the iPhone a box other than the cluster's own (map_area, seen by the player in an
-// earlier session), or "Full HUD" another than the HUD's whole box (hud_area): hud_video and alt_screen rewritten for it, Map detail /
+// earlier session), or "Full HUD" another than the HUD's whole box (hud_area): hud_video and alt_screen rewritten for it, Map scale /
 // scale / colours kept. Connectivity reads alt_screen at its start: from the next restart on.
 void mapAreaFollow() {
+  someipFollow();  // before urlFollow: Full HUD's URL goes with it
   urlFollow();
+  dpiFollow();
+  fpsFollow();
   int hv[10], as[10], bw, bh, ah, bx, by, ax, ay, aw, ahh;
   mapRead(hv, as);
   bool cluster = hv[9] == 1, full = !cluster && hv[3] < 0 && hudArea(aw, ahh, ax, ay);
@@ -2741,7 +2863,6 @@ void mapTicks() {
   g_options[OPT_CLCARD].on = card && size == 2;
   pickTick(kMapSize, 2, size == 2 ? clusterFull() : size);  // the cluster: Full HUD = the MINI digital's whole box
   pickTick(kMapCol, 5, col);
-  pickTick(kMapDpi, 3, dpi);
   pickTick(kMapDet, 5, det);
   pickTick(kGuide, 3, guideMode());
   // Apple Maps / Waze mode cut the grey card / black bar out of the dark appearance: "Force HUD black" is forced on (its own switch
@@ -2795,10 +2916,13 @@ bool prefBoxOn(int k) {
   close(fd);
   return n > 0 && b[0] == kPrefOn[k][0];
 }
-// G: 0 size, 1 colours, 2 scale, 3 detail, 4 MOST type, 5 a clusterhud pref checkbox, 6 the guidance mode, 7 wait time
+// G: 0 size (HUD mode), 1 colours, 2 retired (the old Map scale), 3 detail (Map scale), 4 MOST type, 5 a clusterhud pref checkbox, 6 the guidance mode, 7 wait time
 bool pickSet(int G, int k) {
   const char *group = "?", *label = "?";
-  if (G <= 3) {
+  if (G <= 3 && someipCar()) {
+    logLine("CarPlayMenu: HUD mode, HUD colours and Map scale are MOST settings: not used on this SOME/IP car");
+    return true;
+  } else if (G <= 3) {
     int size, col, dpi, det;
     mapLevels(size, col, dpi, det);
     if (G == 0 && size == 2) {  // the cluster keeps its place: the pick is the MINI digital box's height (mapBox)
@@ -2806,16 +2930,14 @@ bool pickSet(int G, int k) {
       snprintf(p, sizeof p, "%s/cluster_map_full", kCfgDir);
       mkdir(kCfgDir, 0777);
       flagSet(p, k == 1);
-      group = "Map size (cluster)", label = kMapSize[k].label;
+      group = "HUD mode (cluster)", label = kMapSize[k].label;
     } else if (G == 0)
-      size = k, group = "Map size", label = kMapSize[k].label;
+      size = k, group = "HUD mode", label = kMapSize[k].label;
     bool urlNow = G == 0 && size != 2;
     if (G == 1)
-      col = k, group = "Map colours", label = kMapCol[k].label;
-    if (G == 2)
-      dpi = k, group = "Map scale", label = kMapDpi[k].label;
+      col = k, group = "HUD colours", label = kMapCol[k].label;
     if (G == 3)
-      det = k, group = "Map detail", label = kMapDet[k].label;
+      det = k, group = "Map scale", label = kMapDet[k].label;
     mapApply(size, col, dpi, det);
     char v[128];
     snprintf(v, sizeof v, "%s/hud_video", kCfgDir);
@@ -2840,6 +2962,10 @@ bool pickSet(int G, int k) {
     as[8] = kFpsVal[k];
     mapFile("alt_screen", kHudVideoAlt, ap, sizeof ap);
     numsWrite(ap, as, 9 + (as[9] != 0));
+    char pk[128];
+    snprintf(pk, sizeof pk, "%s/map_fps_picked", kCfgDir);
+    mkdir(kCfgDir, 0777);
+    flagSet(pk, true);  // the user's pick: fpsFollow leaves it alone
     pickTick(kFps, 6, k);
     group = "Frame rate", label = kFps[k].label;
   } else if (G == 7) {
@@ -2889,6 +3015,7 @@ bool mapUse(int k, bool on, bool switching) {
   }
   int size, col, dpi, det;
   mapLevels(size, col, dpi, det);
+  carLevels(size, col, det);
   if (on) {
     mapApply(k == 1 || k == 3 ? 2 : size == 2 ? 0 : size, col, dpi, det);  // the cluster (1, 3) or the HUD's size
     hudVideoSet(true);
@@ -3043,10 +3170,12 @@ const unsigned kRowsArrowsC[] = { 888, 889, 890, 891, 892, 893, 894, 895 };
 const unsigned kRowsArrowsH[] = { 532, 87, 91, 546, 105, 106, 107, 123 };
 const unsigned kRowsGuideC[] = { 896 };  // Guidance settings >
 const unsigned kRowsGuideH[] = { 566 };
-// Map settings, Map size >, scale >, detail >, colours >, Keep map near turns, Black map background, Round map corners: the player's
+// Map settings, HUD mode >, Map scale >, HUD colours >, Keep map near turns, Black map background, Round map corners: the player's
 // settings, for Map and Native guidance alike
-const unsigned kRowsMapC[] = { 897, 898, 899, 900, 901, 902, 903, 904 };
-const unsigned kRowsMapH[] = { 515, 169, 201, 217, 185, 221, 269, 760 };
+const unsigned kRowsMapC[] = { 897, 898, 900, 901, 1200, 902, 903, 904 };
+const unsigned kRowsMapH[] = { 515, 169, 217, 185, 678, 221, 269, 760 };
+// HUD mode >, Map scale >, HUD colours > on both pages: MOST only (carLevels)
+const unsigned kRowsMost[] = { 898, 900, 901, 169, 217, 185 };
 struct ModeRows {
   const unsigned *ids;
   u32 n;
@@ -3155,6 +3284,10 @@ void hideAdd(const unsigned *ids, u32 n) {
 // At start, after rowsForCar: the cluster page's arrows rows on the plain MINI cluster; then a display page left with Off alone, and
 // the separator under the display pages when both go
 void dispForCar() {
+  if (someipCar()) {
+    hideAdd(kRowsMost, sizeof kRowsMost / sizeof kRowsMost[0]);
+    logLine("CarPlayMenu: SOME/IP car: HUD mode, Map scale and HUD colours hidden (MOST settings)");
+  }
   if (!clusterArrows()) {
     hideAdd(&kRowsModeC[MODE_ARROWS], 1);
     hideAdd(kRowsArrowsC, sizeof kRowsArrowsC / sizeof kRowsArrowsC[0]);
@@ -3553,7 +3686,6 @@ bool appOnInit(bmw::PluginApp *self) {
     typedef bool (*PStub)(void *, const bmw::Parcel &);
     static const PStub size[2] = { onPick<0, 0>, onPick<0, 1> };
     static const PStub col[5] = { onPick<1, 0>, onPick<1, 1>, onPick<1, 2>, onPick<1, 3>, onPick<1, 4> };
-    static const PStub dpi[3] = { onPick<2, 0>, onPick<2, 1>, onPick<2, 2> };
     static const PStub det[5] = { onPick<3, 0>, onPick<3, 1>, onPick<3, 2>, onPick<3, 3>, onPick<3, 4> };
     static const PStub tx[4] = { onPick<4, 0>, onPick<4, 1>, onPick<4, 2>, onPick<4, 3> };
     static const PStub box[kPrefBoxN] = { onPick<5, 0>, onPick<5, 1>, onPick<5, 2>, onPick<5, 3>, onPick<5, 4> };
@@ -3561,7 +3693,6 @@ bool appOnInit(bmw::PluginApp *self) {
     static const PStub wait[5] = { onPick<7, 0>, onPick<7, 1>, onPick<7, 2>, onPick<7, 3>, onPick<7, 4> };
     pickRegister(self, kMapSize, 2, size);
     pickRegister(self, kMapCol, 5, col);
-    pickRegister(self, kMapDpi, 3, dpi);
     pickRegister(self, kMapDet, 5, det);
     pickRegister(self, kMostTx, 4, tx);
     pickRegister(self, kPrefBox, kPrefBoxN, box);

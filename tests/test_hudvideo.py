@@ -499,7 +499,7 @@ class HudVideo(unittest.TestCase):
         self.assertEqual(st['reads'], 0)
 
     def test_bigger_screen_is_averaged_down(self):
-        """alt_screen twice hud_video's size ("Map detail" 2x): each HUD pixel is the mean of the 2 x 2 it covers, not one of them.
+        """alt_screen twice hud_video's size ("Map scale" 2x): each HUD pixel is the mean of the 2 x 2 it covers, not one of them.
         One-pixel black / white stripes: averaged they are grey, picked they are black or white."""
         d = self.d
         clip2 = d / 'stripes.h264'

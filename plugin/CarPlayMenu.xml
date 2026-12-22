@@ -7,26 +7,25 @@
    20 CarPlay Advanced Settings: Full-screen CarPlay, (separator), Cluster >, HUD >, (separator), iDrive controller >, Tester options
          >, (separator), Restart CarPlay, Restart to apply
   783   Cluster: Show, Turn-by-turn arrows, Map, Native guidance, Off, Arrow style, Fill toward the turn, Blink near the turn, Effect
-           colour, Automatic, Grey, Black, Car and HUD type >, Guidance settings >, Map settings, Map size >, Map scale >, Map
-           detail >, Map colours >, Keep map near turns, Black map background, Round map corners
+           colour, Automatic, Grey, Black, Car and HUD type >, Guidance settings >, Map settings, HUD mode >, Map scale >, HUD
+           colours >, Frame rate >, Keep map near turns, Black map background, Round map corners
   121     Car and HUD type: Automatic, BMW 6WA cluster, BMW 6WB cluster, BMW 6WB cluster + HUD, BMW 6WB, HUD only, MINI
   567     Guidance settings: With map, Apple Maps mode, Waze mode
-  159     Map size: Normal, Full HUD
-  187     Map scale: Small: more map, Medium, Large: easier to read
-  203     Map detail: Normal (1x), 1.25x, Sharper (1.5x), 1.75x, Sharpest (2x)
-  171     Map colours: 64 colours, 128 colours, 1024 colours, 2048 colours, All colours
+  159     HUD mode: Normal, Full HUD
+  203     Map scale: Normal (1x), 1.25x, Sharper (1.5x), 1.75x, Sharpest (2x)
+  171     HUD colours: 64 colours, 128 colours, 1024 colours, 2048 colours, All colours
+  672     Frame rate: 10 fps, 15 fps, 20 fps, 25 fps, 30 fps, 40 fps
   788   HUD: Show, Turn-by-turn arrows, Map, Native guidance, Off, Arrow style, Fill toward the turn, Blink near the turn, Effect
-           colour, Automatic, Grey, Black, Car and HUD type >, Guidance settings >, Map settings, Map size >, Map scale >, Map
-           detail >, Map colours >, Keep map near turns, Black map background, Round map corners
+           colour, Automatic, Grey, Black, Car and HUD type >, Guidance settings >, Map settings, HUD mode >, Map scale >, HUD
+           colours >, Frame rate >, Keep map near turns, Black map background, Round map corners
    41   iDrive controller: Knob tilts in CarPlay, Touchpad >
    44     Touchpad: Use touchpad, Tap to click, Two-finger tap goes back, Touchpad sensitivity >
    50       Touchpad sensitivity: Low, Medium, High
   223   Tester options: MOST type >, Wait time >, All calls on MOST High, HUD debug log, Detailed clusterhud log, Old pinch zoom for
            the knob, Size probe, Sample video, FPS counter, Map only while guiding, Picture when free, No clear before picture, 6WB
-           HUD: base + layer, Hardware video decoding, Frame rate >, Check Control filter
+           HUD: base + layer, Hardware video decoding, Check Control filter
   226     MOST type: Automatic, Type 0 (small calls only), Type 2 (MOST High), Type 4 (batch)
   612     Wait time: Wait for answer, 10 ms, 20 ms, 50 ms, 75 ms
-  672     Frame rate: 10 fps, 15 fps, 20 fps, 25 fps, 30 fps, 40 fps
   270 Full-screen CarPlay: CarPlay fills the whole screen instead of a window. Applies after a restart.
   820 Cluster: What CarPlay shows in the instrument cluster: turn arrows, a map or the iPhone's own guidance. A map or guidance shows
          on one display at a time.
@@ -47,12 +46,13 @@
   854 Black: The filled part goes dark: the arrow seems to shrink., (image)
   858 Car and HUD type: Which cluster and HUD your car has. Leave it on Automatic unless the arrows are missing or in the wrong
          place.
-  860 Map size: How much of the HUD, or of the MINI cluster's map box, the map covers. Applies after a restart.
-  862 Map scale: How big the iPhone draws roads and names. Larger is easier to read but shows less area. Applies after a restart.
-  864 Map detail: The iPhone draws a larger map and the head unit shrinks it: finer lines, but more work for the head unit. Applies
+  860 HUD mode: How much of the HUD, or of the MINI cluster's map box, the map covers. Applies after a restart.
+  864 Map scale: The iPhone draws a larger map and the head unit shrinks it: finer lines, but more work for the head unit. Applies
          after a restart.
-  866 Map colours: All colours by default (4096 on the BMW 6WB). Fewer colours make each picture smaller to send. Applies after a
+  866 HUD colours: All colours by default (4096 on the BMW 6WB). Fewer colours make each picture smaller to send. Applies after a
          restart.
+ 1202 Frame rate: Pictures a second the iPhone sends for the map: 10 by default on MOST cars, 25 on G-series. More can mean less
+         delay but more work for the head unit. Applies after a restart.
   868 Keep map near turns: On: the map stays up as a turn gets close. Off: the turn arrow covers the map near a turn. Applies after a
          restart.
   870 Black map background: The HUD map and turn card always use night colours. Black gives off no light in a HUD, so only roads and
@@ -70,12 +70,13 @@
   542 Black: The filled part goes dark: the arrow seems to shrink., (image)
   290 Car and HUD type: Which cluster and HUD your car has. Leave it on Automatic unless the arrows are missing or in the wrong
          place.
-  314 Map size: How much of the HUD, or of the MINI cluster's map box, the map covers. Applies after a restart.
-  316 Map scale: How big the iPhone draws roads and names. Larger is easier to read but shows less area. Applies after a restart.
-  318 Map detail: The iPhone draws a larger map and the head unit shrinks it: finer lines, but more work for the head unit. Applies
+  314 HUD mode: How much of the HUD, or of the MINI cluster's map box, the map covers. Applies after a restart.
+  318 Map scale: The iPhone draws a larger map and the head unit shrinks it: finer lines, but more work for the head unit. Applies
          after a restart.
-  320 Map colours: All colours by default (4096 on the BMW 6WB). Fewer colours make each picture smaller to send. Applies after a
+  320 HUD colours: All colours by default (4096 on the BMW 6WB). Fewer colours make each picture smaller to send. Applies after a
          restart.
+  675 Frame rate: Pictures a second the iPhone sends for the map: 10 by default on MOST cars, 25 on G-series. More can mean less
+         delay but more work for the head unit. Applies after a restart.
   322 Keep map near turns: On: the map stays up as a turn gets close. Off: the turn arrow covers the map near a turn. Applies after a
          restart.
   324 Black map background: The HUD map and turn card always use night colours. Black gives off no light in a HUD, so only roads and
@@ -124,8 +125,6 @@
          Off: every picture whole, two areas in turn. After a restart.
   769 Hardware video decoding: Decodes the iPhone's map video in the head unit's video hardware (as NBT-AAD does), not in software:
          less load. Software takes over if it fails. Applies after a restart.
-  675 Frame rate: How many pictures a second the iPhone sends for the map (25 by default). More can mean less delay but more work for
-         the head unit. Applies after a restart.
   609 Check Control filter: Hooks the HMI to log Check Control popups; IDs in cc_filter get none. Off by default. Applies after a
          restart. -->
 <pluginApps>
@@ -157,9 +156,9 @@
       <hmiAction id="120" target="121"/>
       <hmiAction id="565" target="567"/>
       <hmiAction id="158" target="159"/>
-      <hmiAction id="186" target="187"/>
       <hmiAction id="202" target="203"/>
       <hmiAction id="170" target="171"/>
+      <hmiAction id="671" target="672"/>
       <raAction id="218"/>
       <raAction id="266"/>
       <raAction id="757"/>
@@ -189,9 +188,6 @@
       <raAction id="749"/>
       <raAction id="753"/>
       <raAction id="181"/>
-      <raAction id="189"/>
-      <raAction id="193"/>
-      <raAction id="197"/>
       <raAction id="569"/>
       <raAction id="573"/>
       <raAction id="577"/>
@@ -218,7 +214,6 @@
       <raAction id="663"/>
       <raAction id="773"/>
       <raAction id="765"/>
-      <hmiAction id="671" target="672"/>
       <raAction id="604"/>
       <raAction id="620"/>
       <raAction id="624"/>
@@ -277,9 +272,9 @@
       <textIdModel id="568" textId="142"><synonyms/></textIdModel>
       <textIdModel id="516" textId="106"><synonyms/></textIdModel>
       <textIdModel id="160" textId="35"><synonyms/></textIdModel>
-      <textIdModel id="188" textId="42"><synonyms/></textIdModel>
       <textIdModel id="204" textId="46"><synonyms/></textIdModel>
       <textIdModel id="172" textId="38"><synonyms/></textIdModel>
+      <textIdModel id="673" textId="169"><synonyms/></textIdModel>
       <raBoolModel id="219"/>
       <textIdModel id="220" textId="50"><synonyms/></textIdModel>
       <raBoolModel id="267"/>
@@ -332,12 +327,6 @@
       <textIdModel id="755" textId="184"><synonyms/></textIdModel>
       <raBoolModel id="182"/>
       <textIdModel id="183" textId="41"><synonyms/></textIdModel>
-      <raBoolModel id="190"/>
-      <textIdModel id="191" textId="43"><synonyms/></textIdModel>
-      <raBoolModel id="194"/>
-      <textIdModel id="195" textId="44"><synonyms/></textIdModel>
-      <raBoolModel id="198"/>
-      <textIdModel id="199" textId="45"><synonyms/></textIdModel>
       <raBoolModel id="570"/>
       <textIdModel id="571" textId="143"><synonyms/></textIdModel>
       <raBoolModel id="574"/>
@@ -386,7 +375,6 @@
       <textIdModel id="775" textId="189"><synonyms/></textIdModel>
       <raBoolModel id="766"/>
       <textIdModel id="767" textId="187"><synonyms/></textIdModel>
-      <textIdModel id="673" textId="169"><synonyms/></textIdModel>
       <raBoolModel id="605"/>
       <textIdModel id="606" textId="152"><synonyms/></textIdModel>
       <raBoolModel id="621"/>
@@ -447,12 +435,11 @@
       <textIdModel id="928" textId="70"><synonyms/></textIdModel>
       <textIdModel id="963" textId="35"><synonyms/></textIdModel>
       <textIdModel id="930" textId="82"><synonyms/></textIdModel>
-      <textIdModel id="964" textId="42"><synonyms/></textIdModel>
-      <textIdModel id="932" textId="83"><synonyms/></textIdModel>
       <textIdModel id="965" textId="46"><synonyms/></textIdModel>
       <textIdModel id="934" textId="84"><synonyms/></textIdModel>
       <textIdModel id="966" textId="38"><synonyms/></textIdModel>
       <textIdModel id="936" textId="85"><synonyms/></textIdModel>
+      <textIdModel id="1204" textId="170"><synonyms/></textIdModel>
       <textIdModel id="967" textId="50"><synonyms/></textIdModel>
       <textIdModel id="938" textId="86"><synonyms/></textIdModel>
       <textIdModel id="968" textId="61"><synonyms/></textIdModel>
@@ -481,12 +468,11 @@
       <textIdModel id="395" textId="70"><synonyms/></textIdModel>
       <textIdModel id="482" textId="35"><synonyms/></textIdModel>
       <textIdModel id="419" textId="82"><synonyms/></textIdModel>
-      <textIdModel id="483" textId="42"><synonyms/></textIdModel>
-      <textIdModel id="421" textId="83"><synonyms/></textIdModel>
       <textIdModel id="484" textId="46"><synonyms/></textIdModel>
       <textIdModel id="423" textId="84"><synonyms/></textIdModel>
       <textIdModel id="485" textId="38"><synonyms/></textIdModel>
       <textIdModel id="425" textId="85"><synonyms/></textIdModel>
+      <textIdModel id="677" textId="170"><synonyms/></textIdModel>
       <textIdModel id="486" textId="50"><synonyms/></textIdModel>
       <textIdModel id="427" textId="86"><synonyms/></textIdModel>
       <textIdModel id="487" textId="61"><synonyms/></textIdModel>
@@ -542,7 +528,6 @@
       <textIdModel id="670" textId="168"><synonyms/></textIdModel>
       <textIdModel id="780" textId="190"><synonyms/></textIdModel>
       <textIdModel id="771" textId="188"><synonyms/></textIdModel>
-      <textIdModel id="677" textId="170"><synonyms/></textIdModel>
       <textIdModel id="611" textId="153"><synonyms/></textIdModel>
       <raBoolModel id="62"/>
       <textIdModel id="63" textId="16"/>
@@ -575,9 +560,9 @@
       <raPreviewModel id="857" modelType="StatePreview" previewState="854"/>
       <raPreviewModel id="859" modelType="StatePreview" previewState="858"/>
       <raPreviewModel id="861" modelType="StatePreview" previewState="860"/>
-      <raPreviewModel id="863" modelType="StatePreview" previewState="862"/>
       <raPreviewModel id="865" modelType="StatePreview" previewState="864"/>
       <raPreviewModel id="867" modelType="StatePreview" previewState="866"/>
+      <raPreviewModel id="1201" modelType="StatePreview" previewState="1202"/>
       <raPreviewModel id="869" modelType="StatePreview" previewState="868"/>
       <raPreviewModel id="871" modelType="StatePreview" previewState="870"/>
       <raPreviewModel id="873" modelType="StatePreview" previewState="872"/>
@@ -600,9 +585,9 @@
       <raPreviewModel id="545" modelType="StatePreview" previewState="542"/>
       <raPreviewModel id="291" modelType="StatePreview" previewState="290"/>
       <raPreviewModel id="315" modelType="StatePreview" previewState="314"/>
-      <raPreviewModel id="317" modelType="StatePreview" previewState="316"/>
       <raPreviewModel id="319" modelType="StatePreview" previewState="318"/>
       <raPreviewModel id="321" modelType="StatePreview" previewState="320"/>
+      <raPreviewModel id="674" modelType="StatePreview" previewState="675"/>
       <raPreviewModel id="323" modelType="StatePreview" previewState="322"/>
       <raPreviewModel id="325" modelType="StatePreview" previewState="324"/>
       <raPreviewModel id="764" modelType="StatePreview" previewState="761"/>
@@ -639,7 +624,6 @@
       <raPreviewModel id="667" modelType="StatePreview" previewState="668"/>
       <raPreviewModel id="777" modelType="StatePreview" previewState="778"/>
       <raPreviewModel id="772" modelType="StatePreview" previewState="769"/>
-      <raPreviewModel id="674" modelType="StatePreview" previewState="675"/>
       <raPreviewModel id="608" modelType="StatePreview" previewState="609"/>
     </models>
     <events>
@@ -678,9 +662,9 @@
           <button action="565" id="896" model="568" text=""/>
           <label id="897" model="516" text=""><properties><property id="2" value="false"/></properties></label>
           <button action="158" id="898" model="160" previewModel="861" text=""/>
-          <button action="186" id="899" model="188" previewModel="863" text=""/>
           <button action="202" id="900" model="204" previewModel="865" text=""/>
           <button action="170" id="901" model="172" previewModel="867" text=""/>
+          <button action="671" id="1200" model="673" previewModel="1201" text=""/>
           <checkbox action="218" id="902" model="219" previewModel="869" text="" textModel="220"/>
           <checkbox action="266" id="903" model="267" previewModel="871" text="" textModel="268"/>
           <checkbox action="757" id="904" model="758" previewModel="873" text="" textModel="759"/>
@@ -704,9 +688,9 @@
           <button action="565" id="566" model="568" text=""/>
           <label id="515" model="516" text=""><properties><property id="2" value="false"/></properties></label>
           <button action="158" id="169" model="160" previewModel="315" text=""/>
-          <button action="186" id="201" model="188" previewModel="317" text=""/>
           <button action="202" id="217" model="204" previewModel="319" text=""/>
           <button action="170" id="185" model="172" previewModel="321" text=""/>
+          <button action="671" id="678" model="673" previewModel="674" text=""/>
           <checkbox action="218" id="221" model="219" previewModel="323" text="" textModel="220"/>
           <checkbox action="266" id="269" model="267" previewModel="325" text="" textModel="268"/>
           <checkbox action="757" id="760" model="758" previewModel="764" text="" textModel="759"/>
@@ -743,26 +727,19 @@
           <radiobutton action="54" id="77" model="57" text="" textModel="60"/>
         </components>
       </hmiState>
-      <hmiState id="159" text="Map size" textModel="160">
+      <hmiState id="159" text="HUD mode" textModel="160">
         <components>
           <radiobutton action="161" id="164" model="162" previewModel="353" text="" textModel="163"/>
           <radiobutton action="165" id="168" model="166" previewModel="357" text="" textModel="167"/>
         </components>
       </hmiState>
-      <hmiState id="171" text="Map colours" textModel="172">
+      <hmiState id="171" text="HUD colours" textModel="172">
         <components>
           <radiobutton action="173" id="176" model="174" text="" textModel="175"/>
           <radiobutton action="177" id="180" model="178" text="" textModel="179"/>
           <radiobutton action="749" id="752" model="750" text="" textModel="751"/>
           <radiobutton action="753" id="756" model="754" text="" textModel="755"/>
           <radiobutton action="181" id="184" model="182" text="" textModel="183"/>
-        </components>
-      </hmiState>
-      <hmiState id="187" text="Map scale" textModel="188">
-        <components>
-          <radiobutton action="189" id="192" model="190" text="" textModel="191"/>
-          <radiobutton action="193" id="196" model="194" text="" textModel="195"/>
-          <radiobutton action="197" id="200" model="198" text="" textModel="199"/>
         </components>
       </hmiState>
       <hmiState id="567" text="Guidance settings" textModel="568">
@@ -772,7 +749,7 @@
           <radiobutton action="577" id="580" model="578" previewModel="586" text="" textModel="579"/>
         </components>
       </hmiState>
-      <hmiState id="203" text="Map detail" textModel="204">
+      <hmiState id="203" text="Map scale" textModel="204">
         <components>
           <radiobutton action="205" id="208" model="206" text="" textModel="207"/>
           <radiobutton action="557" id="560" model="558" text="" textModel="559"/>
@@ -805,7 +782,6 @@
           <checkbox action="663" id="666" model="664" previewModel="667" text="" textModel="665"/>
           <checkbox action="773" id="776" model="774" previewModel="777" text="" textModel="775"/>
           <checkbox action="765" id="768" model="766" previewModel="772" text="" textModel="767"/>
-          <button action="671" id="678" model="673" previewModel="674" text=""/>
           <checkbox action="604" id="607" model="605" previewModel="608" text="" textModel="606"/>
         </components>
       </hmiState>
@@ -921,24 +897,24 @@
           <label id="927" model="928" text=""><properties><property id="2" value="false"/><property id="9" value="560"/><property id="10" value="620"/><property id="20" value="0"/><property id="21" value="0"/></properties></label>
         </components>
       </hmiState>
-      <hmiState id="860" text="Map size" textModel="963">
+      <hmiState id="860" text="HUD mode" textModel="963">
         <components>
           <label id="929" model="930" text=""><properties><property id="2" value="false"/><property id="9" value="560"/><property id="10" value="620"/><property id="20" value="0"/><property id="21" value="0"/></properties></label>
         </components>
       </hmiState>
-      <hmiState id="862" text="Map scale" textModel="964">
-        <components>
-          <label id="931" model="932" text=""><properties><property id="2" value="false"/><property id="9" value="560"/><property id="10" value="620"/><property id="20" value="0"/><property id="21" value="0"/></properties></label>
-        </components>
-      </hmiState>
-      <hmiState id="864" text="Map detail" textModel="965">
+      <hmiState id="864" text="Map scale" textModel="965">
         <components>
           <label id="933" model="934" text=""><properties><property id="2" value="false"/><property id="9" value="560"/><property id="10" value="620"/><property id="20" value="0"/><property id="21" value="0"/></properties></label>
         </components>
       </hmiState>
-      <hmiState id="866" text="Map colours" textModel="966">
+      <hmiState id="866" text="HUD colours" textModel="966">
         <components>
           <label id="935" model="936" text=""><properties><property id="2" value="false"/><property id="9" value="560"/><property id="10" value="620"/><property id="20" value="0"/><property id="21" value="0"/></properties></label>
+        </components>
+      </hmiState>
+      <hmiState id="1202" text="Frame rate" textModel="673">
+        <components>
+          <label id="1203" model="1204" text=""><properties><property id="2" value="false"/><property id="9" value="560"/><property id="10" value="620"/><property id="20" value="0"/><property id="21" value="0"/></properties></label>
         </components>
       </hmiState>
       <hmiState id="868" text="Keep map near turns" textModel="967">
@@ -1014,24 +990,24 @@
           <label id="394" model="395" text=""><properties><property id="2" value="false"/><property id="9" value="560"/><property id="10" value="620"/><property id="20" value="0"/><property id="21" value="0"/></properties></label>
         </components>
       </hmiState>
-      <hmiState id="314" text="Map size" textModel="482">
+      <hmiState id="314" text="HUD mode" textModel="482">
         <components>
           <label id="418" model="419" text=""><properties><property id="2" value="false"/><property id="9" value="560"/><property id="10" value="620"/><property id="20" value="0"/><property id="21" value="0"/></properties></label>
         </components>
       </hmiState>
-      <hmiState id="316" text="Map scale" textModel="483">
-        <components>
-          <label id="420" model="421" text=""><properties><property id="2" value="false"/><property id="9" value="560"/><property id="10" value="620"/><property id="20" value="0"/><property id="21" value="0"/></properties></label>
-        </components>
-      </hmiState>
-      <hmiState id="318" text="Map detail" textModel="484">
+      <hmiState id="318" text="Map scale" textModel="484">
         <components>
           <label id="422" model="423" text=""><properties><property id="2" value="false"/><property id="9" value="560"/><property id="10" value="620"/><property id="20" value="0"/><property id="21" value="0"/></properties></label>
         </components>
       </hmiState>
-      <hmiState id="320" text="Map colours" textModel="485">
+      <hmiState id="320" text="HUD colours" textModel="485">
         <components>
           <label id="424" model="425" text=""><properties><property id="2" value="false"/><property id="9" value="560"/><property id="10" value="620"/><property id="20" value="0"/><property id="21" value="0"/></properties></label>
+        </components>
+      </hmiState>
+      <hmiState id="675" text="Frame rate" textModel="673">
+        <components>
+          <label id="676" model="677" text=""><properties><property id="2" value="false"/><property id="9" value="560"/><property id="10" value="620"/><property id="20" value="0"/><property id="21" value="0"/></properties></label>
         </components>
       </hmiState>
       <hmiState id="322" text="Keep map near turns" textModel="486">
@@ -1204,11 +1180,6 @@
       <hmiState id="769" text="Hardware video decoding" textModel="767">
         <components>
           <label id="770" model="771" text=""><properties><property id="2" value="false"/><property id="9" value="560"/><property id="10" value="620"/><property id="20" value="0"/><property id="21" value="0"/></properties></label>
-        </components>
-      </hmiState>
-      <hmiState id="675" text="Frame rate" textModel="673">
-        <components>
-          <label id="676" model="677" text=""><properties><property id="2" value="false"/><property id="9" value="560"/><property id="10" value="620"/><property id="20" value="0"/><property id="21" value="0"/></properties></label>
         </components>
       </hmiState>
       <hmiState id="609" text="Check Control filter" textModel="606">

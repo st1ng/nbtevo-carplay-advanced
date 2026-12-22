@@ -407,6 +407,7 @@ static u32 patch_ident(const u8 *msg, u32 n, u8 *out) {
 struct rgs_man {
   u32 used, idx, type, dist, side, jtype, nang;
   s32 exit_angle;
+  u32 has_angle; /* the iPhone sent field 11 (0 is straight ahead) */
   u32 angle_src; /* exit_angle: 0 the iPhone's (field 11), 1 the description's clock direction, 2 the exit number on the junction */
   s16 ang[8];
   char road[128], desc[128], exit[16];
@@ -882,7 +883,8 @@ static void exit_from(char *o, u32 cap, const char *t) {
      1  the description's clock direction, as Korean navigation apps write it ("9시 방향": 9 o'clock = -90, 2 = +60, 12 = 0) or
         "<n> o'clock"; for a non-roundabout type only with 방향 / 출구 ("direction" / "exit") after it;
      2  roundabout exit n (types 28..46) on the junction's roads (field 10): the n-th road met going round, anticlockwise in right-hand
-        traffic (the highest angle first, the entry behind left out), clockwise in left-hand traffic.
+        traffic (the highest angle first, the entry behind left out), clockwise in left-hand traffic; not when the 0 is real
+        (zero_is_real).
    Else it stays 0, as before. */
 static int rb_type(u32 t) {
   return t == 6 || t == 7 || (t >= 28 && t <= 46);
@@ -950,6 +952,18 @@ static int nth_exit(const struct rgs_man *M, u32 nth, int *out) {
   *out = r[nth - 1];
   return 1;
 }
+/* A 0 the iPhone sent is a real "straight ahead" when no junction road lies there (issue #109, Apple Maps): the
+   list then has only the other roads (CPManeuver.h: junctionElementAngles must not include junctionExitAngle), so counting them for
+   exit n skips the exit itself (exit 2 of 4, 0 with roads 90 and -91, came out as the 3rd). A road at 0 as well means the app lists
+   every road and its 0 is no angle. */
+static int zero_is_real(const struct rgs_man *M) {
+  if (!M->has_angle || M->exit_angle || !M->nang)
+    return 0;
+  for (u32 i = 0; i < M->nang; i++)
+    if (M->ang[i] >= -10 && M->ang[i] <= 10)
+      return 0;
+  return 1;
+}
 static void exit_fallback(struct rgs_man *M) {
   if (M->exit_angle)
     return;
@@ -959,7 +973,7 @@ static void exit_fallback(struct rgs_man *M) {
   if (clock_angle(M->desc, rb, &a)) {
     M->exit_angle = a;
     M->angle_src = 1;
-  } else if (M->type >= 28 && M->type <= 46 && nth_exit(M, M->type - 27, &a)) {
+  } else if (M->type >= 28 && M->type <= 46 && !zero_is_real(M) && nth_exit(M, M->type - 27, &a)) {
     M->exit_angle = a;
     M->angle_src = 2;
   }
@@ -1114,9 +1128,10 @@ static void on_rg_locked(u32 mid, const u8 *p, u32 n) {
         cpstr(M->road, sizeof M->road, d, dn);
       else if (id == 5)
         M->dist = uint_be(d, dn);
-      else if (id == 11)
+      else if (id == 11) {
         M->exit_angle = (s16)uint_be(d, dn);
-      else if (id == 9)
+        M->has_angle = dn > 0;
+      } else if (id == 9)
         M->jtype = uint_be(d, dn);
       else if (id == 10)
         for (u32 q = 0; q + 2 <= dn && M->nang < 8; q += 2)
