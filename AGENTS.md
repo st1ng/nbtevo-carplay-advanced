@@ -1673,8 +1673,11 @@ keeps `carplaymenu/addon/` like the switches. Tests: `tests/test_addons.py` (run
      while the plan said "switches stay in place". Also carried over: `install_record` (below) and the installer app's two files,
      `menu_hide` (the component ids of the iDrive menu rows the plugin hides for this car) and `car_profile` (`key=value` facts the
      app probed). A full install leaves the settings folder in place, so they stay there too.
-  3. Switch: from here on a failed step puts every moved directory back.
-  4. After the commit, `boot.sh` relinks, `carplaymenu/cluster` is written, and then `carplaymenu/install_record`. `--restart-hmi`
+  3. Switch: from here on a failed step puts every moved directory back. The clusterhud service goes in here too (`chs_install`),
+     before the commit: a failure restores the earlier service, its version and `users/carplay` (`chs_rollback`), or removes the
+     home when there was none. Other apps' `users/` and the prefs are not touched.
+  4. After the commit, `boot.sh` relinks, `carplaymenu/cluster` is written, and then `carplaymenu/install_record`; the clusterhud
+     defaults are set and a replaced service is stopped (`chs_committed`). `--restart-hmi`
      reboots only after the backup copy.
 - **Install record** (`carplaymenu/install_record`, `write_record`): what the last successful install chose, as `key=value` lines in
   this order: `version` (the installer's `VERSION`), `mode` (`full` / `hud`), `kind` (`id5` / `id6`), `hmi` (the `--hmi` given:

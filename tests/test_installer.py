@@ -2012,6 +2012,71 @@ class ServiceTest(Base):
         out = self.run_script('status')
         self.assertIn('clusterhud service: version 0.1.0 in %s; apps: carplay other' % self.p['CLUSTERHUD_HOME'], out)
 
+    def fail_service_copy(self):
+        """The copy of the new service into the home fails, as on a disk with write errors."""
+        self.stub('cp', 'case "$1:$2" in "$TEST_ROOT"/plugin/*:*/clusterhud/libclusterhud-svc.so.new) exit 1 ;; esac\n'
+                  'exec %s "$@"' % shutil.which('cp'))
+
+    def assert_rolled_back(self, out):
+        self.assertIn('Previous files restored', out)
+        self.assertNotIn('SUCCESS', out)
+        b = self.backups('install')[-1]
+        self.assertTrue((b / 'ROLLED_BACK').exists())
+        self.assertFalse((b / 'COMMITTED').exists())
+        self.assertFalse(self.p['LOCK'].exists())
+
+    def test_a_failed_service_rolls_a_fresh_install_back(self):
+        self.fail_service_copy()
+        for extra in ((), ('--kind', 'id6', '--mode', 'hud')):
+            self.assert_rolled_back(self.run_script('install', *extra, rc=1))
+            self.assertFalse(self.p['PLUGIN'].exists())
+            self.assertFalse(self.p['SETTINGS'].exists())
+            self.assertFalse(self.p['CLUSTERHUD_HOME'].exists())
+            self.assertEqual(self.p['START_SCREEN'].read_bytes(), START_SCREEN)
+            self.assertFalse(self.p['MMIPOD'].is_symlink())
+
+    def test_a_home_that_cannot_be_made_rolls_back_and_is_left_alone(self):
+        self.p['CLUSTERHUD_HOME'].write_text('not a folder')
+        self.assert_rolled_back(self.run_script('install', rc=1))
+        self.assertFalse(self.p['PLUGIN'].exists())
+        self.assertEqual(self.p['START_SCREEN'].read_bytes(), START_SCREEN)
+        self.assertEqual(self.p['CLUSTERHUD_HOME'].read_text(), 'not a folder')
+
+    def test_a_failed_service_update_keeps_the_earlier_install(self):
+        self.run_script('install')
+        old = {f: (self.p['PLUGIN'] / f).read_bytes() for f in FILES}
+        self.home('users', 'other').write_text('')
+        self.svc_version = '0.2.0'
+        self.pl = self.payload(b'newer')
+        svc = self.fake_process('cat', True)
+        service = self.home('libclusterhud-svc.so').read_bytes()
+        self.fail_service_copy()
+        self.assert_rolled_back(self.run_script('install', rc=1))
+        for f in FILES:
+            self.assertEqual((self.p['PLUGIN'] / f).read_bytes(), old[f], f)
+        self.assertEqual(self.home('libclusterhud-svc.so').read_bytes(), service)
+        self.assertEqual(self.home('version').read_text(), '0.1.0\n')
+        self.assertTrue(self.home('users', 'carplay').is_file())
+        self.assertTrue(self.home('users', 'other').is_file())
+        self.assertIsNone(svc.poll())                                               # still running
+
+    def test_a_failure_after_the_service_restores_it(self):
+        for version in ('0.0.9', '', None):                                         # readable, empty line, no version file
+            self.put_service(version, users=('other',))
+            (self.home('prefs') / 'hud_fill').write_text('3')
+            svc = self.fake_process('cat', True)
+            self.assert_rolled_back(self.run_script('install', rc=1, TEST_SYNC_RC=1))
+            self.assertEqual(self.home('libclusterhud-svc.so').read_bytes(), b'old service')
+            self.assertEqual(self.home('version').read_text() if self.home('version').exists() else None,
+                             None if version is None else version + '\n')
+            self.assertEqual(sorted(x.name for x in self.home('users').iterdir()), ['other'])
+            self.assertEqual(sorted(x.name for x in self.home('prefs').iterdir()), ['hud_fill'])
+            self.assertEqual(sorted(x.name for x in self.p['CLUSTERHUD_HOME'].iterdir()),
+                             sorted(['libclusterhud-svc.so', 'prefs', 'users'] + ([] if version is None else ['version'])))
+            self.assertIsNone(svc.poll())
+            shutil.rmtree(self.p['CLUSTERHUD_HOME'])
+
+
 def hmi_patterns(script=SOURCE):
     s = Path(script).read_text()
     head = "hmi_patterns() {\n    cat <<'EOF'\n"
