@@ -16,7 +16,7 @@
 //     the target in KB written top left), each held 2 s. A line a step says whether the service took it or refused it, and which of
 //     its limits refused it.
 //   * Full HUD (CPM_TEST=full, no menu row: the installer app starts it over SSH and asks the user what the HUD shows): one still
-//     picture of the HUD map area's extended box (Map settings > Map size > Full HUD; MINI F54 410 x 119 at x -158 around the nominal
+//     picture of the HUD map area's extended box (Map settings > HUD mode > Full HUD; MINI F54 410 x 119 at x -158 around the nominal
 //     248 x 116 at 0,0), always on the HUD. The nominal box's part: black, a white 3-pixel frame and a big "1"; the rest of the
 //     extended box: yellow diagonal stripes on black and a big "2"; a white 2-pixel frame along the extended box's edges. Claimed with
 //     CHS_CLAIM_EXTENDED, sent with CHS_BMP_EXTENDED at the extended box's origin, sent again every 2 s, held 20 s. Besides the log

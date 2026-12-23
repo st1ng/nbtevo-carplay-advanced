@@ -577,7 +577,7 @@ bool chsProbe(unsigned w, unsigned h) {
       // The cluster (2.0.0-beta.10): the picture always has the box's shape; one of another aspect (the iPhone told another size
       // at this start: Connectivity reads alt_screen once) is cropped in its middle (g_hud.cover), never fitted whole into a
       // smaller picture (up to beta.9 the MINI digital's 800 x 480 became a 240 x 144 one). The MINI digital's box (356 x 144)
-      // is 112 rows high with "Map size" Normal (cpm.cpp mapBox: above the mileage row), whole with Full HUD (cluster_map_full).
+      // is 112 rows high with "HUD mode" Normal (cpm.cpp mapBox: above the mileage row), whole with Full HUD (cluster_map_full).
       if (!mapAreaIs(bw & ~3u, bh))
         mapAreaSave(bw & ~3u, bh);
       unsigned tw = bw & ~3u, th = bh;

@@ -636,7 +636,7 @@ struct HudVideo {
   }
   // yuv -> pic (cfg.w x cfg.h BGRA); BT.601 full range (the iPhone's stream: yuvj420p, smpte170m), in 16.16 fixed point. Each pixel is
   // the mean of the box of decoded pixels it covers, so a bigger screen told to the iPhone (alt_screen's size a multiple of hud_video's,
-  // the menu's "Map detail") comes out sharper instead of as a nearest-neighbour pick; a smaller one is enlarged (one source pixel).
+  // the menu's "Map scale", "Map detail" up to 2.0.0-beta.19) comes out sharper instead of as a nearest-neighbour pick; a smaller one is enlarged (one source pixel).
   static void yuvRgb(int c, int d, int e, int &r, int &g, int &b) {
     r = c + ((91881 * e) >> 16), g = c - ((22554 * d + 46802 * e) >> 16), b = c + ((116130 * d) >> 16);
     r = r < 0 ? 0 : r > 255 ? 255 : r;

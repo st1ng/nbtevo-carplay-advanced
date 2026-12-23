@@ -29,7 +29,7 @@ LC_ALL=C
 export LC_ALL
 umask 022
 
-VERSION=2.0.0-beta.19
+VERSION=2.0.0-rc.1
 # how the user runs this installer on the computer (for the hints it prints): carplay-advanced.exe on Windows sets CPA_EXE
 RUN_AS='sh carplay-advanced.sh'
 [ -z "${CPA_EXE:-}" ] || RUN_AS=carplay-advanced.exe
@@ -1238,25 +1238,37 @@ Result: (what the cluster / HUD shows: arrow, distance, street, lanes)"
         hmi_path=$HMI_BIN
         omap "/bin/ksh -c '[ -f $HMI_BIN ]'" < /dev/null || hmi_path=$HMI_BIN_PLAIN
         hmi_version=$(omap "/bin/cat $HMI_VERSION_FILE" < /dev/null 2>/dev/null | tr -cd '[:print:]') || hmi_version=
-        # one read over SSH; the hash, the iDrive 6 check and the scan all use this copy. It is kept on this computer
-        # (~/.cache/carplay-advanced), keyed by the file's ls -l line and the version: the next run with the same HmiMain3D reuses it
-        # and its scan instead of reading 60 MB again. CPA_NO_CACHE=1 reads it anyway.
-        hmi_cache=
-        if [ -z "${CPA_NO_CACHE:-}" ]; then
-            hmi_ls=$(omap "/bin/ls -l $hmi_path" < /dev/null 2>/dev/null) || hmi_ls=
-            if [ -n "$hmi_ls" ]; then
-                # shellcheck disable=SC2086
-                hmi_key=$(printf '%s\n%s\n' "$hmi_ls" "$hmi_version" | $SHA256) && hmi_key=${hmi_key%% *}
-                hmi_cache=${XDG_CACHE_HOME:-$HOME/.cache}/carplay-advanced/hmi-$hmi_key
+        # read_hmi: the copy of $hmi_path in $WORK/HmiMain3D (from the cache when unchanged)
+        read_hmi() {
+            # one read over SSH; the hash, the iDrive 6 check and the scan all use this copy. It is kept on this computer
+            # (~/.cache/carplay-advanced), keyed by the file's ls -l line and the version: the next run with the same HmiMain3D reuses it
+            # and its scan instead of reading 60 MB again. CPA_NO_CACHE=1 reads it anyway.
+            hmi_cache=
+            if [ -z "${CPA_NO_CACHE:-}" ]; then
+                hmi_ls=$(omap "/bin/ls -l $hmi_path" < /dev/null 2>/dev/null) || hmi_ls=
+                if [ -n "$hmi_ls" ]; then
+                    # shellcheck disable=SC2086
+                    hmi_key=$(printf '%s\n%s\n' "$hmi_ls" "$hmi_version" | $SHA256) && hmi_key=${hmi_key%% *}
+                    hmi_cache=${XDG_CACHE_HOME:-$HOME/.cache}/carplay-advanced/hmi-$hmi_key
+                fi
             fi
-        fi
-        if [ -n "$hmi_cache" ] && [ -s "$hmi_cache/HmiMain3D" ] && cp "$hmi_cache/HmiMain3D" "$WORK/HmiMain3D"; then
-            ok "HmiMain3D unchanged since an earlier run: its copy in $hmi_cache is used (CPA_NO_CACHE=1 reads it again)"
-        else
-            omap "/bin/cat $hmi_path" < /dev/null > "$WORK/HmiMain3D" && [ -s "$WORK/HmiMain3D" ] || die "Cannot read $hmi_path on hu-omap."
-            if [ -n "$hmi_cache" ] && mkdir -p "$hmi_cache" 2>/dev/null; then
-                cp "$WORK/HmiMain3D" "$hmi_cache/HmiMain3D.part" && mv "$hmi_cache/HmiMain3D.part" "$hmi_cache/HmiMain3D" || :
+            if [ -n "$hmi_cache" ] && [ -s "$hmi_cache/HmiMain3D" ] && cp "$hmi_cache/HmiMain3D" "$WORK/HmiMain3D"; then
+                ok "HmiMain3D unchanged since an earlier run: its copy in $hmi_cache is used (CPA_NO_CACHE=1 reads it again)"
+            else
+                omap "/bin/cat $hmi_path" < /dev/null > "$WORK/HmiMain3D" && [ -s "$WORK/HmiMain3D" ] || die "Cannot read $hmi_path on hu-omap."
+                if [ -n "$hmi_cache" ] && mkdir -p "$hmi_cache" 2>/dev/null; then
+                    cp "$WORK/HmiMain3D" "$hmi_cache/HmiMain3D.part" && mv "$hmi_cache/HmiMain3D.part" "$hmi_cache/HmiMain3D" || :
+                fi
             fi
+        }
+        read_hmi
+        # the zipped HmiMain3D is the plain ELF only through ziploader, which runs on the car: a unit without it (an emulator) gives
+        # the LZO-packed bytes there, and its unpacked copy is the plain path
+        if [ "$hmi_path" = "$HMI_BIN" ] && [ "$(od -An -tx1 -N 4 "$WORK/HmiMain3D" | tr -d ' \n')" != 7f454c46 ] &&
+            omap "/bin/ksh -c '[ -f $HMI_BIN_PLAIN ]'" < /dev/null; then
+            note "$HMI_BIN is not an ELF file here (no ziploader?): $HMI_BIN_PLAIN is read instead."
+            hmi_path=$HMI_BIN_PLAIN
+            read_hmi
         fi
         if is_id6 "$WORK/HmiMain3D"; then KIND=id6; else KIND=id5; fi
         MODE=${MODE_REQ:-$(default_mode)}; apply_mode
@@ -2256,7 +2268,10 @@ if [ "$ACTION" = install ]; then
     fi
     if [ "$MODE" = hud ]; then
         add_need "$MMIPOD"
-        say "  build the route-guidance wrapper in $SETTINGS (a copy of mm-ipod + the librghook preload); hud_guidance switch on"
+        # a new turn-by-turn install starts with the directions on; an update keeps them off when the menu switched them off
+        GUIDANCE=on
+        if [ -f "$PLUGIN/hud_only" ] && [ -f "$SETTINGS/mm-ipod" ] && [ ! -f "$SETTINGS/hud_guidance" ]; then GUIDANCE=off; fi
+        say "  build the route-guidance wrapper in $SETTINGS (a copy of mm-ipod + the librghook preload); hud_guidance switch $GUIDANCE"
     fi
     if [ "$HOOK_OLD" -eq 1 ]; then say "  $START_SCREEN: replace the older boot-hook line with the current one"
     elif [ "$HOOKS" -eq 1 ]; then say "  $START_SCREEN: boot hook already present, left as it is"; else say "  $START_SCREEN: add the boot-hook line after the shebang"; fi
@@ -2517,8 +2532,8 @@ if [ "$ACTION" = install ]; then
     chmod 755 "$BACKUP/staged-plugin"
     for item in $LIBS; do chmod 755 "$BACKUP/staged-plugin/$item"; done
     if [ "$MODE" = hud ]; then
-        # hud_only: the plugin patches nothing and hides the rows it cannot use; boot.sh skips its bootloop guard (the HMI may never
-        # start the menu, on a car not coded for apps)
+        # hud_only: the plugin patches nothing and hides the rows it cannot use; boot.sh's bootloop guard then counts a boot as good
+        # by itself, once the HMI has run two minutes (the HMI may never start the menu, on a car not coded for apps)
         echo 1 > "$BACKUP/staged-plugin/hud_only" || die 'Cannot stage the HUD-only marker.'
     fi
     say 'Plugin files staged and compared with the originals.'
@@ -2553,7 +2568,9 @@ exec $B "$@"
 WRAP
     ksh -n "$BACKUP/staged-settings/mm-ipod" >/dev/null 2>&1 || die 'The generated mm-ipod wrapper does not parse with ksh -n.'
     chmod 755 "$BACKUP/staged-settings/mm-ipod"
-    echo 1 > "$BACKUP/staged-settings/hud_guidance" || die 'Cannot stage the hud_guidance switch.'     # not empty: see "1. backups"
+    if [ "$GUIDANCE" = on ]; then
+        echo 1 > "$BACKUP/staged-settings/hud_guidance" || die 'Cannot stage the hud_guidance switch.'     # not empty: see "1. backups"
+    fi
     # 1.5.0 (issue #29): the HUD-only menu's touchpad rows write Connectivity's carplay.ini copy only on iDrive 6, whose HMI passes the
     # touchpad to CarPlay itself (iDrive 5 needs the full plugin's hook); the plugin cannot tell the two apart, the installer can
     if [ "$KIND" = id6 ]; then echo 1 > "$BACKUP/staged-settings/idrive6" || die 'Cannot stage the iDrive 6 marker.'; fi
@@ -2565,10 +2582,12 @@ WRAP
     if [ -d "$SETTINGS" ]; then
         for f in "$SETTINGS"/hud_* "$SETTINGS"/kombi_* "$SETTINGS"/debug_log "$SETTINGS"/remap_touchpad "$SETTINGS"/touchpad_mm \
                  "$SETTINGS"/alt_screen* "$SETTINGS"/alt_view2 \
-                 "$SETTINGS"/map_area "$SETTINGS"/cluster_map_full \
-                 "$SETTINGS"/install_record "$SETTINGS"/menu_hide "$SETTINGS"/car_profile; do
-                 # 1.6.0: the HUD picture's alt_screen, its URL and view area; 2.0.0-beta.10: the cluster's map box and its Map size;
-                 # the install record (rewritten after the commit) and the installer app's menu_hide and car_profile
+                 "$SETTINGS"/map_area "$SETTINGS"/cluster_map_full "$SETTINGS"/map_fps_picked \
+                 "$SETTINGS"/install_record "$SETTINGS"/menu_hide "$SETTINGS"/car_profile "$SETTINGS"/boot_guard.log*; do
+                 # 1.6.0: the HUD picture's alt_screen, its URL and view area; 2.0.0-beta.10: the cluster's map box and its HUD mode;
+                 # 2.0.0-rc.1: map_fps_picked (the frame rate was picked, not the car's default);
+                 # the install record (rewritten after the commit) and the installer app's menu_hide and car_profile;
+                 # the bootloop guard's log (its count and safe mode are not kept: an install starts the count again)
             n=${f##*/}
             [ "$n" != hud_guidance ] || continue
             if [ -f "$f" ] && [ ! -L "$f" ]; then

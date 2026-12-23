@@ -301,6 +301,19 @@ class InstallTest(Base):
         self.assertFalse((self.p['PLUGIN'] / 'hud_only').exists())
         self.assertEqual((self.p['PLUGIN'] / 'libCarPlayMenu.so').read_bytes(), elf(b'newlibCarPlayMenu.so'))
 
+    def test_hud_update_keeps_guidance_off(self):
+        s = self.p['SETTINGS']
+        install = lambda: self.run_script('install', '--kind', 'id6', '--mode', 'hud')
+        install()
+        self.assertTrue((s / 'hud_guidance').exists())     # a new install: on
+        install()
+        self.assertTrue((s / 'hud_guidance').exists())     # an update keeps it on
+        (s / 'hud_guidance').unlink()                      # the menu's switch: off
+        install()
+        self.assertFalse((s / 'hud_guidance').exists())    # ... and keeps it off
+        self.assertTrue((s / 'mm-ipod').exists())          # the wrapper is there for switching it on again
+        self.assertEqual(self.hooked(), 1)
+
     def test_hud_update_leaves_no_empty_file_and_keeps_the_hud_settings(self):
         # CarPlay Advanced Installer app 1.6.4, 2026-11-19: a turn-by-turn update over 1.3.1 completed, then the app stopped copying
         # the backup to the phone at "Backup read failed: <backup>/settings/hud_guidance": the empty switch file the installer up to
@@ -744,6 +757,14 @@ class FromComputerTest(Base):
         self.p['HMI_BIN'].unlink()
         self.p['HMI_BIN_PLAIN'].write_bytes(HMI_006)
         self.assertIn('Supported software: TEST_006', self.computer('install', '--dry-run'))
+
+    def test_plain_hmi_binary_when_the_zipped_one_is_not_elf(self):
+        # a unit without ziploader (an emulator): the zipped path gives the LZO-packed bytes, the plain path the program
+        self.p['HMI_BIN'].write_bytes(b'\0\xe9LZO\xff\x1a made-up packed bytes')
+        self.p['HMI_BIN_PLAIN'].write_bytes(HMI_006)
+        out = self.computer('install', '--dry-run')
+        self.assertIn('is not an ELF file here (no ziploader?)', out)
+        self.assertIn('Supported software: TEST_006', out)                            # the plain file is the one hashed
 
     def test_unsupported_software_is_refused_with_an_issue_link(self):
         self.p['HMI_VERSION_FILE'].write_bytes(b'NBTevo_ID5_1903_Release ID5_1903-999 Build 12')
