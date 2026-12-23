@@ -247,6 +247,51 @@ class RgKombi(unittest.TestCase):
         m0 = [r for r in reqs if r['method'] == 0xA and r['body'][8] == 15 and r['body'][5:8] == b'\0\0\0']
         self.assertEqual({r['body'][33] for r in m0}, {6})                # the left turn, not a straight arrow first
 
+    def test_show_directions_within(self):
+        """1.5.3, menu "Show directions" (hud_show_within 200): nothing on the KOMBI while the turn is farther; the whole graph at
+        200 m; kept through 230 m (a quarter more), cancelled at 300 m and drawn again when near; the next maneuver after the
+        turn starts hidden"""
+        (self.cfg / 'hud_show_within').write_text('200')
+        self.start()
+        self.msg(0x5202, maneuver(0, 1, 'Main Street'))
+        self.msg(0x5201, update(metres=800, text='800 m'))
+        time.sleep(1.2)
+        self.assertEqual(self.k.take(), [])                               # far: nothing sent
+        self.assertFalse(self.marker.exists())
+        self.msg(0x5201, update(metres=190, text='190 m'))
+        reqs = self.wait_requests(97)
+        self.assertEqual(len(reqs), 97, self.logtext())                   # near: the whole graph
+        d0 = [r for r in reqs if r['method'] == 0xA and r['body'][8] == 29 and r['body'][5:8] == b'\0\0\0']
+        self.assertEqual(self.text_at_bom(d0[-1]['body'])[0], '190')
+        self.msg(0x5201, update(metres=230, text='230 m'))                # within the margin: the distance only
+        reqs = self.wait_requests(1)
+        self.assertEqual([r['method'] for r in reqs], [0xA])
+        self.msg(0x5201, update(metres=300, text='300 m'))                # moved away: the cancel
+        reqs = self.wait_requests(6)
+        self.assertEqual([r['session'] for r in reqs], list(range(400, 406)))
+        self.assertFalse(self.marker.exists())
+        self.msg(0x5201, update(metres=150, text='150 m'))                # near again
+        self.assertEqual(len(self.wait_requests(97)), 97)
+        self.msg(0x5202, maneuver(1, 2, 'Oak Road'))                      # the turn done: the next one 1.2 km on
+        self.msg(0x5201, update(idx=1, metres=1200, text='1.2 km'))
+        reqs = self.wait_requests(6)
+        self.assertEqual([r['session'] for r in reqs], list(range(400, 406)))   # cancelled until it comes near
+        self.assertIn('kombi: directions shown within 200 m of the maneuver (Show directions)', self.logtext())
+
+    def test_show_directions_within_set_while_driving(self):
+        """the menu's change reaches a running session within 5 s, both ways"""
+        self.start()
+        self.msg(0x5202, maneuver(0, 1, 'Main Street'))
+        self.msg(0x5201, update(metres=800, text='800 m'))
+        self.assertEqual(len(self.wait_requests(97)), 97)                 # Always: drawn at 800 m
+        (self.cfg / 'hud_show_within').write_text('500')
+        self.msg(0x5201, update(metres=790, text='790 m'))
+        reqs = self.wait_requests(6, timeout=7)                           # read within 5 s: cancelled
+        self.assertEqual(len([r for r in reqs if r['session'] >= 400]), 6, reqs)
+        (self.cfg / 'hud_show_within').write_text('0')                    # Always again
+        self.msg(0x5201, update(metres=780, text='780 m'))
+        self.assertEqual(len(self.wait_requests(97, timeout=7)), 97)
+
     def test_switched_off(self):
         self.start()
         self.msg(0x5202, maneuver(0, 2, 'Oak Road'))

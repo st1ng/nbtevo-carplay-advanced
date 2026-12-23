@@ -49,6 +49,7 @@ int clock_gettime(int, struct rgk_timespec *);
 #endif
 #include "kombi.h"
 #include "rgview.h"
+#include "within.h"
 
 #ifndef KOMBI_HOST
 extern "C" {  // clang's EABI helpers for aligned block copies; QNX's libc.so.3 does not export them
@@ -330,10 +331,24 @@ void *worker(void *) {
       rg_file_unlink(marker);
   }
   bool watching = false, prevHave = false, yielded = false, everActive = false, inGap = false, waiting = false;
-  u32 lastActive = 0, waitSince = 0, waitIdx = 0;
+  u32 lastActive = 0, waitSince = 0, waitIdx = 0, tick = 0;
+  // menu "Show directions" (hud_show_within, within.h): the arrow only this close to the maneuver; read now and every 5 s
+  char withinPath[170];
+  snprintf(withinPath, sizeof withinPath, "%s/hud_show_within", cfg ? cfg : kCfg);
+  static within::Gate gate;
   static Slog slog;
   slog.init();
   for (;;) {
+    if (tick++ % 10 == 0) {
+      char wb[16];
+      int n = rg_file_read(withinPath, wb, sizeof wb);
+      if (gate.set(n > 0 ? within::parse(wb, n) : 0u)) {
+        if (gate.metres)
+          logLine("kombi: directions shown within %s%d m of the maneuver (Show directions)", "", (int)gate.metres);
+        else
+          rg_log_line("kombi: directions shown all the time (Show directions)");
+      }
+    }
     usleep(500000);
     rg_view v;
     u32 now = nowMs();
@@ -398,6 +413,11 @@ void *worker(void *) {
     } else
       waiting = false;
     have = active || within;
+    if (have && !gate.show(v.index, v.dist)) {  // "Show directions": not near enough yet, the KOMBI shows nothing
+      if (g_out.shown && rg_debug_log())
+        logLine("kombi: hidden, the maneuver is %s%d m away", "", (int)v.dist);
+      have = false;
+    }
     static kombi::Man m;
     if (have)
       kombi::manOf(v, m);

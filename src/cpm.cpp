@@ -268,6 +268,31 @@ int colourLevel() {
   return -1;
 }
 
+// "Show directions" (1.5.3): radio buttons for hud_show_within, the distance to the maneuver from which the directions are drawn
+// (hud.h and rgkombi.cpp, within.h; both read the file every 5 s, so a change applies within 5 s). 0 = Always (the default).
+struct Within {
+  unsigned action, model;
+  u32 metres;
+  const char *label;
+  int pad;
+};
+const int kWithinN = 5;
+const Within kWithin[kWithinN] = { { 158, 163, 0, "Always", 0 },
+                                   { 159, 164, 100, "100", 0 },
+                                   { 160, 165, 200, "200", 0 },
+                                   { 161, 166, 500, "500", 0 },
+                                   { 162, 167, 1000, "1000", 0 } };
+const char *const kHudWithin = "/var/opt/hmi/data/rw/carplaymenu/hud_show_within";
+int withinLevel() {  // a hand-written value shows as the nearest level above it (outside 50..5000: Always, as hud.h reads it)
+  u32 m = flagNum(kHudWithin, 0, 0, 100000);
+  if (m < 50 || m > 5000)
+    return 0;
+  for (int k = 1; k < kWithinN; k++)
+    if (m <= kWithin[k].metres)
+      return k;
+  return kWithinN - 1;
+}
+
 // "Car and HUD type" (1.4.0; in the main menu since 1.4.2): radio buttons for hud_car, which hud.h reads when it starts (readCar). The words and
 // what each sets are in hud.h; Automatic keeps the detection.
 struct CarType {
@@ -1934,6 +1959,41 @@ bool onColGrey(void *, const bmw::Parcel &) {
 bool onColBlack(void *, const bmw::Parcel &) {
   return setColour(2);
 }
+bool setWithin(int k) {
+  char v[16];
+  int n = snprintf(v, sizeof v, "%u", kWithin[k].metres);
+  mkdir(kCfgDir, 0777);
+  int fd = open(kHudWithin, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+  if (fd >= 0) {
+    long w = write(fd, v, (unsigned long)n);
+    (void)w;
+    close(fd);
+  }
+  for (int j = 0; j < kWithinN; j++)
+    g_app->updateModel(kWithin[j].model, j == k);
+  char b[120];
+  if (kWithin[k].metres)
+    snprintf(b, sizeof b, "CarPlayMenu: Show directions -> within %u m (applies within 5 s)", kWithin[k].metres);
+  else
+    snprintf(b, sizeof b, "CarPlayMenu: Show directions -> Always (applies within 5 s)");
+  logLine(b);
+  return true;
+}
+bool onWithin0(void *, const bmw::Parcel &) {
+  return setWithin(0);
+}
+bool onWithin1(void *, const bmw::Parcel &) {
+  return setWithin(1);
+}
+bool onWithin2(void *, const bmw::Parcel &) {
+  return setWithin(2);
+}
+bool onWithin3(void *, const bmw::Parcel &) {
+  return setWithin(3);
+}
+bool onWithin4(void *, const bmw::Parcel &) {
+  return setWithin(4);
+}
 bool setCar(int k) {
   mkdir(kCfgDir, 0777);
   int fd = open(kHudCar, O_WRONLY | O_CREAT | O_TRUNC, 0666);
@@ -2090,6 +2150,13 @@ bool appOnInit(bmw::PluginApp *self) {
     d.stub = cols[k];
     self->addHandler(kColours[k].action, d);
   }
+  static const Stub withins[kWithinN] = { onWithin0, onWithin1, onWithin2, onWithin3, onWithin4 };
+  for (int k = 0; k < kWithinN; k++) {
+    bmw::ActionDelegate d;
+    d.object = self;
+    d.stub = withins[k];
+    self->addHandler(kWithin[k].action, d);
+  }
   static const Stub cars[kCarN] = { onCar0, onCar1, onCar2, onCar3, onCar4, onCar5 };
   for (int k = 0; k < kCarN; k++) {
     bmw::ActionDelegate d;
@@ -2119,6 +2186,9 @@ bool appOnInit(bmw::PluginApp *self) {
   int cl = colourLevel();
   for (int k = 0; k < 3; k++)
     self->updateModel(kColours[k].model, k == cl);
+  int wl = withinLevel();
+  for (int k = 0; k < kWithinN; k++)
+    self->updateModel(kWithin[k].model, k == wl);
   int ct = carLevel();
   for (int k = 0; k < kCarN; k++)
     self->updateModel(kCars[k].model, k == ct);
