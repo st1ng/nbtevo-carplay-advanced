@@ -1,20 +1,21 @@
 # nbtevo-carplay-advanced
 
 > [!CAUTION]
-> ## To those who installed the turn-by-turn only (`--hud`) mode: please update to [2.0.0-rc.1](https://github.com/st1ng/nbtevo-carplay-advanced/releases/tag/v2.0.0-rc.1)
+> ## Back up your FSC codes before you install
 >
-> Before 2.0.0-rc.1 the turn-by-turn only install had **no bootloop guard**: if the head unit failed to start again and again,
-> nothing switched our part off. 2.0.0-rc.1 adds it: after 3 failed starts in a row it stops loading everything of ours
-> (safe mode) until you run the installer again.
+> Some NBT Evo head units, mostly in **G-series** cars, have lost their activation codes (CarPlay, navigation) after an
+> installation. It has happened on F-series cars too. Before you install:
 >
-> Download `nbtevo-carplay-advanced.zip` from the [2.0.0-rc.1 release](https://github.com/st1ng/nbtevo-carplay-advanced/releases/tag/v2.0.0-rc.1),
-> unpack it and run, with the computer on the car's ENET cable:
+> - back up your **FSC codes** (E-Sys: Expert Mode > FSC-Extended) and your coding, and keep them somewhere safe and private;
+> - do not restart the head unit again and again.
 >
-> ```bash
-> ./carplay-advanced.sh install --hud
-> ```
+> How to back up, and what to do if the codes are already gone:
+> **[#122](https://github.com/st1ng/nbtevo-carplay-advanced/issues/122)**.
+> The next release will make this backup itself and will not install without it.
 >
-> Your settings are kept.
+> **Installed with `--hud` before 2.0.0-rc.1?** Update to
+> [2.0.0-rc.1](https://github.com/st1ng/nbtevo-carplay-advanced/releases/tag/v2.0.0-rc.1): older versions have no bootloop guard
+> in that mode. Run `./carplay-advanced.sh install --hud`; your settings are kept.
 
 Apple CarPlay add-ons for the BMW / MINI **NBT Evo** head unit (iDrive 5 and iDrive 6): a **CarPlay Advanced Settings** menu in
 Media/Radio, and the iPhone's **turn-by-turn directions in the cluster and the head-up display**.
