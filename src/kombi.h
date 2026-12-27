@@ -13,6 +13,7 @@
 //   ManeuverDescription 0x0F  direction enum at body[33]
 //   ManeuverDistance    0x1D  distance text (UTF-16BE at the FEFF BOM), the unit byte after it, the red bar at body[22] (255 = hidden)
 //   TextResource        0x03  road name
+//   the maneuver after it     index 1 of the same models (street: TextResource 2), 1.5.4; the maneuver list 0x20 names it or not
 //   lanes                     one lane model 0x1B (method 0x0010) before maneuver 0's 0x0F nodes, which then list it; the template's
 //                             own lane models dropped; a 0x11 destination info with the car's route position keeps the row on
 // Safety as in NBT-AAD: only whitelisted methods (never 0x0001 create / dispose: the factory owns the instance), our own client id,
@@ -464,6 +465,22 @@ inline bool withLaneRefs(u8 *b, u32 &n, const u32 *refs, u32 nr) {
   return true;
 }
 
+// The maneuver after the current one: the KOMBI's second arrow (1.5.4). Until 1.5.3 only maneuver 0 was patched, so maneuver 1 stayed
+// the captured route's own: always a right turn after 400 ft. dir 0 = none: the list then names maneuver 0 alone.
+struct Next {
+  int dir, unit;
+  char road[96], dist[16];
+};
+// a maneuver list 0x20 (method 0x000C) of the template that names exactly want maneuvers (the factory's own frames)
+inline const T::Frame *listFrame(u32 want) {
+  for (u32 i = 0; i < T::phase_b_count; i++) {
+    const T::Frame &t = T::phase_b[i];
+    if (t.method == 0x000C && t.len >= 32 && t.body[27] == want && getU32(t.body + 28) == 4 * want)
+      return &t;
+  }
+  return 0;
+}
+
 // ---- the route graph --------------------------------------------------------------------------------------------------------
 struct Graph {
   u32 handle;
@@ -497,6 +514,9 @@ struct Graph {
     putU32(b, handle);
     if ((m != 0x000A && m != 0x0003) || modelIndex(b, n) != 0)
       return true;
+    return patchMan(m, b, n, dir, road, dist, unit);
+  }
+  bool patchMan(u16 m, u8 *b, u32 &n, int dir, const char *road, const char *dist, int unit) const {
     u8 t = modelType(b, n);
     if (m == 0x000A && t == 15) {
       if (n <= 33 || b[21] != 15)
@@ -525,6 +545,31 @@ struct Graph {
     return true;
   }
 
+  // the maneuver after it (nx; dir 0 = none) in one frame of the graph, patch() done: maneuver 1's fields, the links between the two
+  // and the list. Maneuvers 2.. of the template are still sent, as objects nothing names.
+  bool patchNext(u16 m, u8 *b, u32 &n, const Next &nx) const {
+    u8 t = modelType(b, n);
+    u32 ix = modelIndex(b, n);
+    if (m == 0x000C && t == 32) {
+      const T::Frame *f = listFrame(nx.dir && getU32(b + 28) > 4 ? 2 : 1);
+      if (!f)
+        return false;
+      n = (u32)f->len;
+      memcpy(b, f->body, n);
+      putU32(b, handle);
+      return true;
+    }
+    if (m == 0x000A && t == 15 && ix < 2) {
+      if (n <= 33 || b[21] != 15)
+        return false;
+      if (ix == 1 || !nx.dir)
+        putU32(b + 29, 0xffffffff);  // the link to the following maneuver
+    }
+    if (nx.dir && ((m == 0x000A && ix == 1 && (t == 15 || t == 29)) || (m == 0x0003 && t == 3 && ix == 2 && n > 9)))
+      return patchMan(m, b, n, nx.dir, nx.road, nx.dist, nx.unit);
+    return true;
+  }
+
   // (d0, d2) of maneuver 0's junction section at route position p0: it ends at the maneuver and starts kLaneMarginM before the car
   // position claimed (p0 + span)
   void laneSection(u32 p0, u32 &d0, u32 &d2) {
@@ -536,8 +581,9 @@ struct Graph {
     d2 = sp + kLaneMarginM;
   }
 
-  // The whole route-start graph (97 frames in factory order; 93 + 1 with lanes) with maneuver 0 patched
-  bool start(int dir, const char *road, const char *dist, int unit, const Lanes *lanes, Batch &out) {
+  // The whole route-start graph (97 frames in factory order; 93 + 1 with lanes) with maneuver 0 patched, and the one after it
+  // (nx = 0: the template's own, as up to 1.5.3)
+  bool start(int dir, const char *road, const char *dist, int unit, const Lanes *lanes, Batch &out, const Next *nx = 0) {
     out.clear();
     bool withLanes = lanes && lanes->n, hasPos = false;
     u32 pos = 0;
@@ -548,7 +594,7 @@ struct Graph {
         return false;
       u32 n = (u32)t.len;
       memcpy(b, t.body, n);
-      if (!patch(t.method, b, n, dir, road, dist, unit))
+      if (!patch(t.method, b, n, dir, road, dist, unit) || (nx && !patchNext(t.method, b, n, *nx)))
         return false;
       if (withLanes) {
         if (t.method == 0x0010)
@@ -578,15 +624,34 @@ struct Graph {
     return !out.bad;
   }
 
-  // In-place update of maneuver 0 on a route already shown: the factory's own maneuver-0 update block (text resource .. state 2)
-  bool maneuver(int dir, const char *road, const char *dist, int unit, const Lanes *lanes, Batch &all, Batch &out) {
+  // In-place update of maneuver 0 on a route already shown: the factory's own maneuver-0 update block (text resource .. state 2),
+  // after the same objects of the maneuver that follows it, if there is one (6 frames: text resource .. description), so that the
+  // block's one list and state 2 show both
+  bool maneuver(int dir, const char *road, const char *dist, int unit, const Lanes *lanes, Batch &all, Batch &out,
+                const Next *nx = 0) {
     out.clear();
-    if (!start(dir, road, dist, unit, lanes, all))
+    if (!start(dir, road, dist, unit, lanes, all, nx))
       return false;
-    u32 from = all.n;
+    u32 from = all.n, from1 = all.n;
     for (u32 i = 0; i < all.n; i++)
-      if (all.method[i] == 0x0003 && modelType(all.body(i), all.len[i]) == 3 && modelIndex(all.body(i), all.len[i]) == 0)
-        from = i;
+      if (all.method[i] == 0x0003 && modelType(all.body(i), all.len[i]) == 3) {
+        u32 ix = modelIndex(all.body(i), all.len[i]);
+        if (ix == 0)
+          from = i;
+        else if (ix == 2)
+          from1 = i;
+      }
+    if (nx && nx->dir) {
+      bool done = false;
+      for (u32 i = from1; i < all.n && !done; i++) {
+        out.add(all.method[i], all.body(i), all.len[i]);
+        done = all.method[i] == 0x000A && modelType(all.body(i), all.len[i]) == 15;
+      }
+      if (!done) {
+        out.clear();
+        return false;
+      }
+    }
     bool desc = false, dist0 = false;
     for (u32 i = from; i < all.n; i++) {
       const u8 *b = all.body(i);
@@ -801,7 +866,7 @@ struct SockAddr {
   }
 };
 #else
-struct SockAddr {
+struct alignas(4) SockAddr {  // aligned like the libc's own: it is handed to connect() and getpeername()
   u8 len, family;
   u8 port[2];
   u8 addr[4];
@@ -1084,6 +1149,7 @@ struct Man {
   bool hasStep;
   bool roadFb;  // the street is the car's current road (the maneuver names none): a change of it alone redraws nothing
   u32 metres;
+  Next next;  // the maneuver after this one (dir 0 = none)
 };
 
 inline void copyText(char *d, u32 cap, const char *s) {
@@ -1122,6 +1188,25 @@ using textfit::fitRoad;
 inline bool exitManeuver(u32 type) {
   return type == 8 || type == 13 || type == 14 || type == 22 || type == 23 || (type >= 49 && type <= 53);
 }
+// "450 m" -> the number (at most 8 characters) and the KOMBI unit byte (else by the iPhone's units); false = no text
+inline bool splitDist(const char *t, u32 units, char *num, int &unit) {
+  while (*t == ' ')
+    t++;
+  if (!*t)
+    return false;
+  char u[8];
+  u32 k = 0;
+  while (*t && *t != ' ' && k < 8)
+    num[k++] = *t++;
+  num[k] = 0;
+  while (*t == ' ')
+    t++;
+  copyText(u, sizeof u, t);
+  unit = unitOfText(u);
+  if (unit < 0)
+    unit = unitOf(units);
+  return true;
+}
 // the iPhone's guidance (rgview.h) -> the KOMBI's maneuver: direction, street (fitRoad; never "": the template's own street would
 // stay; an exit's number in front), distance number + unit from the iPhone's text ("450 m"; without text whole metres, "0 m"
 // with nothing), lanes (none rather than a lane the KOMBI cannot draw)
@@ -1135,21 +1220,8 @@ inline void manOf(const rg_view &v, Man &m) {
     fitRoad(v.road, r, sizeof r, width);
     copyText(m.road, sizeof m.road, r[0] ? r : " ");
   }
-  char num[16] = "", unit[8] = "";
-  const char *t = v.dist_s;
-  while (*t == ' ')
-    t++;
-  if (*t) {
-    u32 k = 0;
-    while (*t && *t != ' ' && k < 8)
-      num[k++] = *t++;
-    num[k] = 0;
-    while (*t == ' ')
-      t++;
-    copyText(unit, sizeof unit, t);
-    m.unit = unitOfText(unit);
-    if (m.unit < 0)
-      m.unit = unitOf(v.units);
+  char num[16] = "";
+  if (splitDist(v.dist_s, v.units, num, m.unit)) {
   } else if (v.dist) {
     u32 d = v.dist, k = 0;
     char r[12];
@@ -1197,6 +1269,19 @@ inline void manOf(const rg_view &v, Man &m) {
     copyText(m.road, sizeof m.road, kRuler);
   m.hasStep = true;
   m.metres = v.dist;
+  if (v.next_known) {
+    Next &x = m.next;
+    x.dir = direction(v.next_type, v.next_angle, v.next_side);
+    fitRoad(v.next_road, x.road, sizeof x.road, width);
+    if (!x.road[0])
+      copyText(x.road, sizeof x.road, " ");
+    if (!splitDist(v.next_dist_s, v.units, x.dist, x.unit)) {  // not sent (Google Maps): no number, rather than the template's
+      copyText(x.dist, sizeof x.dist, " ");
+      x.unit = kUnitM;
+    }
+    if (x.unit < 0)
+      x.unit = kUnitM;
+  }
   if (v.nl && v.nl <= kLaneMax) {
     m.lanes.n = v.nl;
     for (u32 i = 0; i < v.nl; i++) {
@@ -1221,11 +1306,15 @@ struct Output {
   Graph g;
   Client c;
   Batch b, all;
-  bool shown, inplaceOk, failed, posValid, clearFailed;
+  bool shown, inplaceOk, failed, clearFailed;
+  bool nextOk;          // false: the KOMBI refused a graph with our second maneuver: the template's own from then on
+  Next lastNext, candNext;  // the second maneuver shown; a new one seen once
+  bool nextCand;
   int lastDir, lastUnit;
   char lastRoad[96], lastDist[16];
   Lanes lastLanes;
-  u32 tGraph, tPos, lastPos, retryAt;
+  u32 tGraph, tPos, retryAt;
+  u32 t0, tRow, nPos;  // log only: the session's start, the lane row's start, its position updates
   Lanes candLanes;  // a new lane row seen once
   bool candValid, lanesGone;
   u32 tLanesGone;
@@ -1235,18 +1324,19 @@ struct Output {
     c.init();
     reset();
     failed = clearFailed = false;
-    retryAt = 0;
+    nextOk = true;
+    retryAt = t0 = tRow = nPos = 0;
   }
   void reset() {
     shown = false;
     inplaceOk = true;
-    posValid = false;
     lastDir = lastUnit = -1;
     lastRoad[0] = lastDist[0] = 0;
     lastLanes.n = 0;
-    tGraph = tPos = lastPos = 0;
-    candValid = lanesGone = false;
+    tGraph = tPos = 0;
+    candValid = lanesGone = nextCand = false;
     candLanes.n = 0;
+    memset(&lastNext, 0, sizeof lastNext);
     tLanesGone = 0;
   }
   void log(const char *fmt, const char *a = "", const char *b2 = "") {
@@ -1275,6 +1365,20 @@ struct Output {
     }
     return *x == *y;
   }
+  static void num(char *d, u32 v) {  // at most 11 bytes
+    char r[10];
+    u32 k = 0;
+    do {
+      r[k++] = (char)('0' + v % 10);
+      v /= 10;
+    } while (v);
+    while (k)
+      *d++ = r[--k];
+    *d = 0;
+  }
+  static bool sameNext(const Next &x, const Next &y) {
+    return x.dir == y.dir && (!x.dir || (x.unit == y.unit && eq(x.road, y.road) && eq(x.dist, y.dist)));
+  }
   static void cpy(char *d, const char *s, u32 cap) {
     u32 i = 0;
     while (s[i] && i + 1 < cap) {
@@ -1297,11 +1401,20 @@ struct Output {
     retryAt = now + 5000;
   }
 
+  void nextRefused() {
+    nextOk = false;
+    log("CarPlayMenu: KOMBI refused the graph with the following maneuver: the second arrow is not ours from now on");
+  }
   bool showManeuver(const Man &m, u32 now) {
     const Lanes *lp = m.lanes.n ? &m.lanes : 0;
     bool done = false;
-    if (shown && inplaceOk && g.maneuver(m.dir, m.road, m.dist, m.unit, lp, all, b)) {
+    if (shown && inplaceOk && g.maneuver(m.dir, m.road, m.dist, m.unit, lp, all, b, nextOk ? &m.next : 0)) {
       int r = send("in-place maneuver", b);
+      if (r == Client::kRejected && nextOk) {
+        nextRefused();
+        if (g.maneuver(m.dir, m.road, m.dist, m.unit, lp, all, b))
+          r = send("in-place maneuver", b);
+      }
       if (r == Client::kOk)
         done = true;
       else if (r == Client::kRejected) {
@@ -1313,12 +1426,17 @@ struct Output {
       }
     }
     if (!done) {
-      if (!g.start(m.dir, m.road, m.dist, m.unit, lp, b)) {
+      if (!g.start(m.dir, m.road, m.dist, m.unit, lp, b, nextOk ? &m.next : 0)) {
         log("CarPlayMenu: KOMBI: internal error: unexpected template layout");
         failed = true;
         return false;
       }
       int r = send("route graph", b);
+      if (r == Client::kRejected && nextOk) {
+        nextRefused();
+        if (g.start(m.dir, m.road, m.dist, m.unit, lp, b))
+          r = send("route graph", b);
+      }
       if (r == Client::kRejected) {
         log("CarPlayMenu: KOMBI rejected the route graph: CarPlay arrows off until the HMI restarts");
         failed = true;
@@ -1331,24 +1449,51 @@ struct Output {
     }
     shown = true;
     tGraph = now;
-    posValid = false;
     lastDir = m.dir;
     lastUnit = m.unit;
     cpy(lastRoad, m.road, sizeof lastRoad);
     cpy(lastDist, m.dist, sizeof lastDist);
+    lastNext = m.next;
+    nextCand = false;
+    rowLog(m.lanes.n, now);
     lastLanes = m.lanes;
     if (m.lanes.n)
       feed(m, now, true);
     return true;
   }
-  // the lane row's position feed: at most once a second and only when it moved, so the KOMBI keeps the row on
+  // with debug_log / usb_log: the lane row on and off, with the time (seconds since mm-ipod's start, as rghook.c's position lines)
+  void rowLog(u32 n, u32 now) {
+    if (!n == !lastLanes.n)
+      return;
+    if (n)
+      tRow = now, nPos = 0;
+    if (!g_log || !g_debug || !g_debug())
+      return;
+    char t[12], x[32];
+    num(t, (now - t0) / 1000);
+    if (n) {
+      num(x, n);
+      log("CarPlayMenu: KOMBI: t=%s s, lane row on, lanes: %s", t, x);
+    } else {
+      num(x, (now - tRow) / 1000);
+      u32 k = 0;
+      while (x[k])
+        k++;
+      cpy(x + k, " s, position updates ", sizeof x - k);
+      while (x[k])
+        k++;
+      num(x + k, nPos < 99999 ? nPos : 99999);
+      log("CarPlayMenu: KOMBI: t=%s s, lane row off after %s", t, x);
+    }
+  }
+  // the lane row's position feed: once a second as long as the row is up, also when the position has not moved (1.5.4). The KOMBI
+  // checks the row only against the last position it got, and that stays the same until the car is within the section's 180 m: up to
+  // 1.5.3 a row 3.4 km before an exit got one position at its start and the next minutes later (G31, Google Maps, 2026-12-18)
   void feed(const Man &m, u32 now, bool force) {
     if (!force && now - tPos < 1000)
       return;
     u32 pos;
     if (!g.feedPosition(m.hasStep, m.metres, pos))
-      return;
-    if (!force && posValid && pos == lastPos)
       return;
     if (!g.position(pos, b))
       return;
@@ -1357,11 +1502,11 @@ struct Output {
       return;
     }
     tPos = now;
-    posValid = true;
-    lastPos = pos;
+    nPos++;
   }
-  void clear() {
+  void clear(u32 now) {
     if (shown) {
+      rowLog(0, now);
       bool ok = c.cancel(g);
       clearFailed = !ok;
       log(ok ? "CarPlayMenu: KOMBI: cleared" : "CarPlayMenu: KOMBI: clear FAILED: %s", c.detail);
@@ -1375,7 +1520,7 @@ struct Output {
       return;
     if (!have) {
       if (shown)
-        clear();
+        clear(now);
       return;
     }
     if (retryAt && (int)(now - retryAt) < 0)
@@ -1386,16 +1531,26 @@ struct Output {
     bool same = shown && m.dir == lastDir && (eq(m.road, lastRoad) || m.roadFb || now - tGraph < 4000);
     static Man mm;  // m with the lane row as it is to be shown (kLaneGapMs, two ticks)
     mm = m;
-    if (same)
+    if (same) {
       steadyLanes(mm, now);
-    else
+      steadyNext(mm);
+    } else
       candValid = lanesGone = false;
-    if (!same || (!sameLanes(mm.lanes, lastLanes) && now - tGraph >= 3000)) {
+    bool nextNew = nextOk && !sameNext(mm.next, lastNext);
+    if (!same || ((nextNew || !sameLanes(mm.lanes, lastLanes)) && now - tGraph >= 3000)) {
       if (showManeuver(mm, now) && g_debug && g_debug()) {
-        char d[24];
-        d[0] = '0' + (char)(m.dir / 10 % 10);
-        d[1] = '0' + (char)(m.dir % 10);
-        d[2] = 0;
+        char d[40], x[12];
+        num(d, (u32)m.dir);
+        if (mm.next.dir) {
+          u32 k = 0;
+          while (d[k])
+            k++;
+          cpy(d + k, ", then ", sizeof d - k);
+          num(x, (u32)mm.next.dir);
+          while (d[k])
+            k++;
+          cpy(d + k, x, sizeof d - k);
+        }
         log("CarPlayMenu: KOMBI: maneuver direction %s, %s", d, m.dist);
       }
       return;
@@ -1421,6 +1576,19 @@ struct Output {
     }
     if (lastLanes.n)
       feed(m, now, false);
+  }
+  // the second maneuver for the maneuver already shown: a change (the iPhone lists it only near the turn) once seen on two ticks in a
+  // row, until then the last one
+  void steadyNext(Man &m) {
+    if (sameNext(m.next, lastNext)) {
+      nextCand = false;
+      return;
+    }
+    if (nextCand && sameNext(m.next, candNext))
+      return;
+    candNext = m.next;
+    nextCand = true;
+    m.next = lastNext;
   }
   // the lane row to show for the maneuver already shown: the last one through a gap shorter than kLaneGapMs, a new one only when
   // seen on two ticks in a row (until then the last one)

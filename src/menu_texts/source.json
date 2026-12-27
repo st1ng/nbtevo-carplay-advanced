@@ -152,5 +152,7 @@
  "196": "Off",
  "197": "What CarPlay shows in the instrument cluster: turn arrows, a map or the iPhone's own guidance. A map or guidance shows on one display at a time.",
  "198": "What CarPlay shows in the head-up display: turn arrows, a map or the iPhone's own guidance. A map or guidance shows on one display at a time.",
- "199": "Nothing from CarPlay on this display. Applies after a restart."
+ "199": "Nothing from CarPlay on this display. Applies after a restart.",
+ "200": "Save logs to USB",
+ "201": "Copies the logs to a USB stick in the car every few seconds, and logs every event, for bug reports. The logs then hold street names."
 }

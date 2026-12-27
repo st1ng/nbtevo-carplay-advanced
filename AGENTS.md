@@ -50,6 +50,8 @@ was found in the car, and the rules for changing it. README.md is the short user
 | `src/cpm.cpp` | `libCarPlayMenu.so`, the HMI plugin: menu handlers, option files, HmiMain3D code patches, touchpad and controller hooks, the layout and `carplay.ini` copies, the process wrappers, the bootloop timer. Includes the headers below. |
 | `src/pbwpatch.h` | The layout patches for "Full-screen CarPlay" (protobuf `Spec_State_Merged.pbw`): MINI's own layout, BMW's (the HMI's common one). |
 | `src/iniwide.h` | Connectivity's `carplay.ini` copies: width, `NudgeSupport`, touchpad, hidden touchscreen. |
+| `src/usblog.h` | "Save logs to USB": the plugin's thread that copies the logs to a USB stick. |
+| `src/droplog.h` | The drop recorder (1.5.4): why a CarPlay session ended, with "Save logs to USB". |
 | `src/hudhandles.h` | Which HUDTerminal instance is which, learnt from the BMW navigation's own set-up (CreateInstance / FrameAddItem answers); no dependencies (1.3.0). |
 | `src/hud.h` | Directions on the cluster's MOST HUDTerminal: our own DSI MOST client, the drawing loop. |
 | `src/hudseen.h` | Part of `hud.h`: with cluster `chs`, the HUDTerminal messages the clusterhud service's own DSI client never gets (BMW's own output: other clients' drawing calls, HUDSelection, the navigation's set-up answers, night mode) forwarded to the service as `CHS_M_SEEN` datagrams (clusterhud 0.4.0, docs/PROTOCOL.md "Factory signs"); `tests/test_hud_seen.py`. |
@@ -69,9 +71,11 @@ was found in the car, and the rules for changing it. README.md is the short user
 | `src/kombitemplate.h` | NBT-AAD's captured factory route graph, unchanged: do not edit or format. |
 | `src/rghook.c` | `librghook.so`, preloaded into mm-ipod: iAP2 route guidance (identification patch, decode, routeguidance file). |
 | `src/rgview.h` | The C interface between `rghook.c` and the C++ senders in mm-ipod (state snapshot, file helpers, kicks, markers, watcher). |
+| `src/bmwlog.h` | Which lines of BMW's system log go to rghook.log, and what is masked in them (1.5.4). |
 | `src/rgkombi.cpp` | The KOMBI sender in mm-ipod (`librghook-kombi.so`, `-both`): worker thread, BMW-route yield, marker. |
 | `src/rgchs.c` | The clusterhud client (the default sender; tried on a computer and in emulation only, never on a car) in mm-ipod (`librghook-chs.so`): `rg_view` -> `struct chs_guidance`, and on drawing areas CarPlay's own `struct chs_drawing` (texts worded as 1.5.x, the menu's HUD effects); worker thread, events. The client library is compiled in from a clusterhud checkout (`CLUSTERHUD_SRC`), never copied here. |
 | `src/rgchsdraw.cpp`, `src/rgchsdraw.h` | `librghook-chs.so`'s picture maker (C++, C interface `rgd_picture`): `hudshapes.h`'s pictures (maneuver, fill / blink tone, lanes, whole polygons) laid out into the area the service reports, within its limits. |
+| `src/rgusb.cpp` | "Save logs to USB" from mm-ipod (every librghook build): `usblog.h` as a guest where the menu plugin does not copy. |
 | `src/rghud.cpp` | The MOST drawing in mm-ipod (`librghook-most.so`, `-both`): `hud.h` hosted there, marker. |
 | `src/chachapoly.h` | ChaCha20-Poly1305 decryption for the alternate-screen stream (freestanding, 32-bit arithmetic only). |
 | `src/pinch.c` | `libcppinch.so`, preloaded into Connectivity: knob directions, two-finger touchpad HID, rotation as zoom. |
@@ -115,8 +119,8 @@ python3 -m unittest discover -s tests        # about 3 minutes; installer tests 
   `--allow-multiple-definition` (each C++ part keeps hidden copies of the EABI helpers).
 - QNX's `libc.so.3` lacks `__aeabi_memcpy*` / `__aeabi_memclr*` (each C++ file defines hidden local ones) and has no soft-float
   helpers (no floating point anywhere: `kombi.h` builds IEEE doubles by hand). It has no `__aeabi_uidivmod` either (a `%` by a variable
-  made the HMI refuse the plugin, car 2026-11-13: `hudshapes.h` uses `wrapN`) and divides with `udiv` (shift-subtract). After a build,
-  `objdump -T plugin/libCarPlayMenu.so plugin/libcppinch.so | grep UND | grep aeabi` must print nothing. Before shipping a new import, check it against the car's `libc.so.3` dynamic symbols: the
+  made the HMI refuse the plugin, car 2026-11-13: `hudshapes.h` uses `wrapN`) and divides with `udiv` (shift-subtract). `build.sh`
+  stops when a library imports any `__aeabi_*` (Apple clang 17 made one from two constant roundings in rghook.c's `fmt_dist`). Before shipping a new import, check it against the car's `libc.so.3` dynamic symbols: the
   stand-in cannot catch a missing one. Socket calls are in `libsocket.so.3` (not libc); `kombi.h` looks them up with `dlsym`.
 - A change that should not change behaviour (comments, formatting, renames of local names): build before and after and compare
   stripped files:
@@ -174,6 +178,52 @@ boot.sh (from /bin/start_screen.sh): path-manager links for the layout, carplay.
 - `debug_log` (no menu row; also read from `/fs/sda1/opt/hmi/data/ID5/carplaymenu`, once per library start): the per-event log lines
   (touchpad / knob / zoom events, every HUDTerminal message, every maneuver, rghook's per-message RG lines, KOMBI maneuvers). Without
   it the logs keep start-up and configuration, errors and refusals (the cluster's op f / op 9), and rare state changes.
+- **Save logs to USB** (`usb_log`, `src/usblog.h`; the idea, `/mnt/umass*` and the `.old.log` are NBT-AAD's): Connectivity and mm-ipod
+  must never wait for a stick, so nobody writes to it directly. One thread of the plugin, in the HMI, follows the logs (`Follow`:
+  the offset and the last 32 bytes copied) and every 3 s appends the new whole lines to `carplay-advanced.log` (plugin + `boot.sh`),
+  `carplay-advanced-connectivity.log` and `carplay-advanced-mm-ipod.log` (since 1.5.4 also the drop recorder's `carplay-advanced-drops.log`; in the 2.0 port also the clusterhud service's
+  `/dev/shmem/clusterhud.log` as `carplay-advanced-clusterhud.log` and the map player's `/dev/shmem/cppip.log` as
+  `carplay-advanced-map.log`; the row is under Tester options, ids 977 / 978) on the first `umass*` stick where the first of them can be
+  opened. Nothing stays open on the stick between rounds. A log started again (rghook.log, every CarPlay session) and a stick without
+  our file are copied from the log's start, after a `====` line; a stick that comes back goes on where it was. Over 16 MB a copy
+  becomes `*.old.log` (one kept). `usb_log` also counts as `debug_log` in all three processes, so **the copies hold street names** (and
+  the control message ids, the first 400 of a session).
+- **Drop recorder** (1.5.4, `src/droplog.h`; why: a G31's connection drops now and then, also before any modification; in its log of
+  2026-12-18 the route ended mid-drive, the iPhone stopped and asked for the position five times in 10 s, 15 s later mm-ipod was gone,
+  and nothing said why). Two halves:
+  - **rghook.c** (`lk`, `link_packet`, `link_io`, `link_watch`) counts on the iAP2 link: last bytes each way, since when a packet of the
+    car has had no answer (`wait`; an idle link is not a dead one), packets, packets sent again (a sequence number not beyond the
+    highest), EAK, RST, errno of a failed read / write, whether the car offered its position. `restart_watch` writes it every 300 ms as
+    one 256-byte record to `/dev/shmem/carplaymenu-link` ("LNK1" and 19 numbers; `link_text` and droplog.h's `Link` in the same
+    order), switch or not; a new read / write error writes it at once. rghook.log gets `link: t=<s> s, nothing from the iPhone for
+    <s> s` after 10 s without an answer.
+  - **droplog.h**, a thread in the HMI (it outlives mm-ipod) while `usb_log` is on: reads the record every second, follows
+    `sloginfo -w`, and when that mm-ipod's pid is gone (or its record is 8 s old) writes a report to `/dev/shmem/carplaymenu-drops.log`: the head unit's clock,
+    `looks like: ...` (`reading`: menu, RST, no answer for 5 s, a transport error, else nothing), the counts, the last 60 s a second
+    at a time, the system log's last minute and the next one, and how long until CarPlay was back. One line goes to the plugin log.
+  - A connection starts with a session over Bluetooth that ends after handing over the Wi-Fi (no position offered): only noted.
+    A session counts as real when the position is offered or it lasted 60 s. Parking gives a report like a drop does.
+  - The system log's lines: allow list `kTake` (CarPlay, Wi-Fi, Bluetooth, DHCP, watchdog), cut after words like ssid, psk, key, name
+    (`kCut`) and at a hex dump; addresses, long numbers, quoted text, `BMW12345`-like names and "Anna's" masked (`clean`). A guess
+    without lines from a car: after the first real report, check what is missing and what should not be there. With Connectivity started
+    from our wrapper CarPlay's own lines do not reach the system log ([The head unit](#the-head-unit)).
+  - `spawn`, `pipe`, `fcntl`, `waitpid` are looked up with `dlsym`: a name the unit's libc lacked would keep the plugin from loading.
+  - **Its first build crashed the HMI at every boot** (G31, 2026-12-21; the unit got out of the loop by wiping its writable data, the
+    plugin and the paired devices with it: the HUD-only install has no bootloop guard). HmiMain3D's dump: SIGBUS at libc `spawn`+0x58,
+    which reads the first word of `struct inheritance`; ours was `static unsigned char inherit[512]`, placed at an uneven address
+    (0x5858a). Now `alignas(8) static u32 inherit[128]`, also in rgkombi.cpp (aligned there by luck), `SockAddr` is `alignas(4)`, and
+    `build.sh` refuses a build with an `inherit` that is not 8-byte aligned. Anything handed to the unit's libc as a struct must be
+    word-aligned.
+  - Not without the menu plugin, nor without librghook in mm-ipod ("CarPlay directions in HUD" off).
+- **Save logs to USB without the menu plugin** (1.5.4, `src/rgusb.cpp`, in every librghook build, `-chs` included: there built with
+  `RGUSB_NO_AEABI`, since clusterhud's `chs_aeabi.c` is that object's one set of EABI helpers; iDrive 6 not coded for apps, e.g. a G31 with an
+  Ethernet KOMBI on the turn-by-turn install): a thread in mm-ipod, started with the iAP2 link at priority 10, runs the same
+  `usblog.h` (`USBLOG_GUEST`) every 3 s while `usb_log` exists and the HMI's copier is not running. The HMI's copier writes
+  `/dev/shmem/carplaymenu-usblog` ("USB1 <ms>", in place) every round; older than 10 s = not running. Both read and write
+  `/dev/shmem/carplaymenu-usblog.state` (the stick, each log's offset and last bytes) around every round, so the next CarPlay session
+  or the other copier goes on without copying anything twice. mm-ipod's copier runs only during a CarPlay session (between sessions
+  nothing is copied; the next session catches up). Its lines are `usb: ...` in rghook.log. Without the menu the switch is made by
+  hand (`echo 1 > .../carplaymenu/usb_log`). Not tried in a car: whether mm-ipod may write to `/mnt/umass*`.
 - Processes get our libraries through **wrappers**: the system binary (`/opt/conn/bin/Connectivity`, `/opt/conn/bin/carplay/mm-ipod`)
   is shadowed with `ln -sP` by a ksh script that puts our library first in `LD_PRELOAD` and execs a copy of the original binary with
   the same name (so `slay`, `pidin` and the starter still find it). In the car `/var` may not exist yet when the wrapper runs: it falls
@@ -240,6 +290,7 @@ boot.sh (from /bin/start_screen.sh): path-manager links for the layout, carplay.
 | ... > Reverse zoom direction | 250 / 251 | `zoom_reverse` (pinch.c) | after restart |
 | ... > Touchpad > Two-finger tap = back | 30 / 32 | `two_finger` | at once (hook installed) |
 | iDrive controller > Turn knob to zoom map | 61 / 62 | `knob_zoom` | after restart: CarPlay's `changeMapZoomLevel` for the main screen (1.6.0; `zoom_pinch` = the old pinch) |
+| ... > Tester options > Save logs to USB (2.0 port) | 977 / 978 | `usb_log` | at once (also in safe mode); the per-event lines it turns on when each process starts next |
 | Restart to apply | 9 | - | runs `restart.sh` |
 
   How to add or change rows: the `hmi-menu` skill (`check_menu.py` checks that the XML, `texts.py` and `cpm.cpp` agree).
@@ -867,6 +918,34 @@ first in `LD_PRELOAD`; other `write()` calls go to the next library in the chain
   at <d> m: the iPhone took them away (<how>; <source app>)`), and with it every start and end (`... no longer kept: <why>`). Test
   switch `no_lane_hold` (read once): the lanes only while the iPhone shows them, as before. What Naver and Yandex send exactly (which
   of the three ways) is not in a log yet: a `debug_log` drive shows it in the `RG 0x5201` / `lanes <i>:` lines.
+- **The car's position for the iPhone** (`log_pos`, `position:` lines in rghook.log): whether the car offers it (0xFFFB in its
+  identification), the iPhone asking (`in  fffa`) and stopping (`in  fffc`), the car sending (`out fffb`: the first one, with
+  `debug_log` / `usb_log` every 60th, the total at the stop). Always logged, outside the 400-message limit of `log_mid`; never the
+  position itself. Whether the iPhone uses it is not visible here. `RgHookPosition` in `tests/test_rghook_link.py`.
+  1.5.4, from a G31's logs: the car sends PASCD, GPRMC and GPGGA as messages of their own, so "what changed" is kept per kind (before,
+  every message was a change and the 300 lines were used up after 100 s); the every-60th line also has the other kinds' last state;
+  a pause is logged when the iPhone stops it too. In one of its drives the car sent `GPRMC V` / `GPGGA fix 0` for 20 s from the start
+  and then nothing for 27 minutes, until the iPhone stopped and asked again; in the others `fix 2` / `A` wherever it was logged.
+  Since 2026-12-18 (a tunnel: the car's map kept its position, CarPlay's drifted) also what kind: the kinds the car's
+  LocationInformationComponent (identification parameter 22, sub-parameters 17..23: the G31 lists 17 18 20 and sends GGA, RMC, PASCD) and the iPhone's request (parameters 1..7) list,
+  named GGA RMC GSV PASCD PAGCD PAACD HDT by the iAP2 numbering assumed here (not checked against a spec; the raw numbers are logged
+  too), and per LocationInformation the NMEA sentence names, GGA's fix quality (0 none, 1 GPS, 2 DGPS, 6 estimated = dead
+  reckoning), RMC's status (A / V) and the satellite count: a line when that changes (300 a session at most; the count alone does not
+  count), every 60th with `debug_log`, and `none sent for N s` after a pause of over 3 s, each with the seconds since mm-ipod's start.
+  Coordinates, time, speed and heading are never written.
+- **A position feed that goes silent** (`pos_watch`, `pos_message`, 1.5.4; G31, 2026-12-18: the car stopped sending three times without
+  the iPhone's `fffc`, and started again at once, with a fix, when the iPhone stopped it and asked anew). The watcher thread
+  (`restart_watch`, every 300 ms) logs `position: ... silent` after 10 s without a message; then the driver gets the iPhone's own
+  StopLocationInformation and StartLocationInformation (the parameters it asked with) in place of the empty PowerUpdate that two
+  route-guidance packets are replaced with: same sequence numbers, nothing is added to the link and the iPhone sees nothing. Again
+  after 30 s, then every 60 s of silence, at most 30 times a session; the iPhone's own stop or request replaces it. It needs
+  route-guidance messages of a sufficient length to arrive: **without a route a silence is only logged**. Switch `no_pos_restart`: only
+  log. Not tried in a car: whether the driver restarts on it, and why the feed stops. `RgHookPositionRestart`.
+- **BMW's own lines** (`src/bmwlog.h`, 1.5.4, KOMBI builds only): the KOMBI worker follows `sloginfo -w` anyway; with `debug_log` /
+  `usb_log` its lines that name the iAP2 stack or the position feed go to rghook.log as `bmw: t=<s> s ...` (so to the stick), at most
+  60 a minute. An allow list; lines on Wi-Fi, keys, Bluetooth, names and hex dumps are dropped, quoted text, NMEA fields, addresses,
+  long numbers and decimals masked. The list is a guess: no such line is known from a car yet. mm-ipod also has `-l <logfile>` and
+  `-v <level>` (not used). Starts with the first route-guidance message of a session; ends when the KOMBI output turns itself off.
 - **An exit angle the iPhone did not send** (`exit_fallback`, 1.4.4, ghackt issue #4: KakaoNavi on 2211-490 Build 13, HUD-only;
   the phone showed the 9 / 2 o'clock exit, the HUD the roundabout straight through). With no `JunctionElementExitAngle` (field 11) or
   0, and only for the pictures drawn by their angle (roundabouts 6, 7, 28..46 or junction type 1; types 0, 3, 5): the description's
@@ -1263,6 +1342,11 @@ cluster and the HUD. `kombi.h` ports NBT-AAD's car-verified stack (J29; ftojke's
 C++. **For the same inputs it produces NBT-AAD's bytes** (checked when it was ported; the street was cut to 40 characters, as their
 display layer does; it is now fitted to the HUD's width, `fitRoad` below).
 
+**2.0 port** (the second arrow, the lane row's position updates, `bmwlog.h`): this file and `rgkombi.cpp` send only with
+`--cluster kombi` (`librghook-kombi.so`). The default `chs` hands the guidance to clusterhud, whose SOME/IP back end (`someip_ric`)
+talks to the KOMBI itself: `struct chs_guidance` (clusterhud 0.5.21) carries no second maneuver, and its lane row and position
+updates are its own, so none of these reach a KOMBI there.
+
 - **Graph** (`Graph`): every frame is a byte copy of NBT-AAD's captured factory route start (`kombitemplate.h`, 97 frames, instance
   handle 0xC8) with only proven fields changed:
   - `ManeuverDescription` 0x0F: the direction at body[33].
@@ -1270,14 +1354,23 @@ display layer does; it is now fitted to the HUD's width, `fitRoad` below).
     (255 = hidden).
   - `TextResource` 0x03: the street.
 
+  - **The maneuver after the current one** (the KOMBI's second arrow, 1.5.4, `Next`, `patchNext`): the same models with index 1 (its
+    street is `TextResource` 2). Until 1.5.3 they went out as captured: always a right turn (direction 7) after 400 ft. Now maneuver 1
+    gets the iPhone's next one, or the maneuver list 0x20 (method 0x000C, the factory's own one- and two-entry frames) names maneuver 0
+    alone and its link (0x0F body[29:33]) is `ffffffff`. Maneuvers 2..4 of the template are still sent, but no list names them.
+
   Body layout: `[0:4]` handle, `[4:8]` model id, `[8]` type, `[9:13]` length - 17, `[13:17]` tag.
-  - `start` sends the whole graph; `maneuver` the factory's in-place update block (text resource .. guidance state 2, 9-10 frames);
+  - `start` sends the whole graph; `maneuver` the factory's in-place update block (text resource .. guidance state 2, 9-10 frames; with a second maneuver its 6 objects first, then the one list);
     `distance` one frame; `cancel` the factory's 6-frame cancel (state 7 -> 5 -> 0, empty list, init, destination clear), and
     `cancel(state0Only)` only its state-0 frame.
   - Lanes: one lane model 0x1B (method 0x0010) before each of maneuver 0's two 0x0F nodes, which then list it; the template's own lane
     models are dropped (93 frames). A lane is `{1, kind (1 take, 2 other), 1, 1 arrow, 0, 0}`, followed by boundary bytes, then the
     section (route positions d0 = d1, length d2). The KOMBI shows the row while the car's route position from the last 0x11
-    destination info lies inside the section, re-checked on every 0x11; `position()` sends one, at most once a second, when it moved.
+    destination info lies inside the section, re-checked on every 0x11; `position()` sends one a second while the row is up. **1.5.4**: also when the position has not moved.
+    It is held at the section's 180 m until the car is that near, so up to 1.5.3 a row shown 3.4 km before an exit (G31, Google Maps,
+    2026-12-18: rows seen only briefly) got one 0x11 at its start and the next minutes later. That the cluster drops a row without
+    them is an assumption; not yet tried in the car. With `debug_log` / `usb_log`: `KOMBI: t=<s> s, lane row on, lanes: <n>` and `lane row off
+    after <s> s, position updates <n>` (seconds since mm-ipod's start, as the `position:` lines).
   - Doubles of whole metres are built and read by hand (`uToF64`, `f64ToU`): the car's libc has no soft-float.
 - **Client**:
   - SOME/IP request header `B0 06 <method> <len = 8 + body> 7E 01 <session> 01 01 00 00` (our client id 0x7E01, interface 1,
@@ -1314,7 +1407,14 @@ display layer does; it is now fitted to the HUD's width, `fitRoad` below).
     last Route Set with the time in Loading included, and the arrow was cleared until the next maneuver. hud.h's worker has the
     same 8 s for No Route Set (`kGuideGapMs`, Arrived still clears at once).
   - The worker lowers itself to priority 10 (1.3.1): it inherits the iAP2 reader thread's, and so did `sloginfo -w`.
+  - The second maneuver (`steadyNext`): a change on the same current maneuver is sent in place once seen on two ticks, at most every
+    3 s. A KOMBI that refuses a graph with ours (`nextRefused`) gets the template's second maneuver as before: the current arrow must
+    never go off for it.
 - **iAP2 -> KOMBI** (`direction`, `laneArrow`, `manOf`):
+  - Second maneuver (`rg_view.next_*`): the second index of the current list (0x5201 field 13; the third while the start marker is
+    skipped), once its 0x5202 is there. The iPhone lists it only when it wants it shown (G31 log, 2026-12-18: `[5]`, then `[5, 6]`,
+    1959 m before the turn; mostly one entry), and Google Maps sends 0xffff for none, so no arrow is made up from index + 1. Its
+    distance is its step length (from the current maneuver to it); Google Maps sends none: a space.
   - Maneuvers: left/right 6/7, slight/keep 2/3, sharp 4/5, U-turn 8/9 by traffic side, roundabouts 14 (clockwise, left-hand traffic)
     / 15, off/on ramps 28/29 and 25/26 by the sign of the exit angle (else the traffic side), lane change 32/33, arrival 10,
     everything else straight 1.
@@ -1341,7 +1441,7 @@ display layer does; it is now fitted to the HUD's width, `fitRoad` below).
       changes (51..53) that carry an exit number (ExitInfo, else "Take exit 23B ..."). The number is never cut; the road (the
       maneuver's own, not the car's current road) gets the width left, if at least 4 digits.
     - `kombi_road_ruler` (file present, read when the worker starts): 40 digits instead of every street, to count how many the HUD
-      shows whole; that count goes into `kombi_road_max`. A turn-by-turn update keeps `kombi_*` (with `hud_*` and `debug_log`).
+      shows whole; that count goes into `kombi_road_max`. A turn-by-turn update keeps `kombi_*` (with `hud_*`, `debug_log` and `usb_log`).
   - Car-verified by NBT-AAD: LEFT 6, RIGHT 7, DESTINATION 10, lane arrows 1/2/6/7. The rest follow the KOMBI enum names.
 - **Worker in mm-ipod** (`rgkombi.cpp`): started by the first `rgk_kick()`. Every 500 ms, while `hud_guidance` exists, it snapshots
   the state (`rg_view_get`) into `Output::tick`. Loading / Locating keeps the arrow. If the output fails, it stops for the session.
@@ -1809,9 +1909,9 @@ built and checked against the package's layouts only, **untested in a car** (nor
 |---|---|
 | `/var/opt/hmi/data/rw/Plugins/CarPlayMenu/` | the plugin (= `/fs/sda1/opt/hmi/data/ID5/Plugins/CarPlayMenu` at boot) |
 | `/var/opt/hmi/data/rw/carplaymenu/` | switches; the generated `Spec_State_Merged.pbw` (MINI) or `Spec_State_Merged-common.pbw` (BMW), `carplay.ini`, `carplay-conn.ini`; the wrappers `mm-ipod` and `Connectivity`; `bin/` copies of the originals; `cluster`; `boot_pending`, `boot_strikes`, `safe_mode`, `restart_asked`, `boot_guard.log` (+ `.old`); `hud_area` (the HUD's whole box "w h x y" from clusterhud's extended box, written by the player; "Full HUD" draws there and tells the iPhone its size, rewritten at the HMI's start by `mapAreaFollow`; kept by a turn-by-turn update as a `hud_*` file); `map_area` (the cluster's map box "w h" as clusterhud reported it, written by the player; "Map in cluster" tells the iPhone this box instead of 800 x 480, rewritten at the HMI's start by `mapAreaFollow`; kept by a turn-by-turn update); `cluster_map_full` (Map size Full HUD for the cluster box); `menu_v2` |
-| switch files | `fullscreen`, `remap_knob`, `remap_touchpad`, `tap_click`, `two_finger`, `touchpad_mm`, `knob_zoom`, `hud_guidance`, `hud_fill`, `hud_blink`, `hud_colour`, `hud_debug`, `hud_car`, `hud_map_mode` (the map player's place: 0 map in HUD, 1 map in cluster, 2 guidance in HUD, 3 guidance in cluster), `hud_mode_cluster`, `hud_mode_hud` (the display pages' modes: `arrows` / `map` / `guidance` / `off`, 2.0) |
+| switch files | `fullscreen`, `remap_knob`, `remap_touchpad`, `tap_click`, `two_finger`, `touchpad_mm`, `knob_zoom`, `hud_guidance`, `hud_fill`, `hud_blink`, `hud_colour`, `hud_debug`, `hud_car`, `usb_log`, `hud_map_mode` (the map player's place: 0 map in HUD, 1 map in cluster, 2 guidance in HUD, 3 guidance in cluster), `hud_mode_cluster`, `hud_mode_hud` (the display pages' modes: `arrows` / `map` / `guidance` / `off`, 2.0) |
 | kept by the plugin / installer | `hud_handles`, `hud_handles_2` (the navigation's set-up), `hud_street_format_seen` (the navigation's street text format, 1.5.4), `hud_texts_seen` (its text fields, 1.5.0), `idrive6` (the HUD-only install on iDrive 6, 1.5.0), `carplay-conn.ours` (the HUD-only menu wrote `carplay-conn.ini`, 1.5.0), `cluster`, `menu_hide` (written by the installer app: the component ids of the menu rows this car cannot use, from `plugin/menu_rules.json`; read by the plugin at start) |
-| test switches | `fullscreen_ini`, `no_pinch`, `knob_nudge`, `knob_repeat`, `no_knob_repeat`, `zoom_reverse`, `touchpad_tilts`, `media_gestures`, `alt_screen`, `touch_log`, `ctl_log`, `hud_box_6wa`, `hud_box`, `hud_comma`, `hud_inst`, `hud_text`, `hud_text_enc`, `hud_text_handles`, `hud_box_2`, `hud_street`, `hud_street_width`, `hud_street_format`, `hud_car`, `hud_mono`, `hud_convex`, `hud_outline`, `hud_profile`, `hud_colours`, `keep_start_marker`, `no_lane_hold`, `screen_size`, `zoom_at`, `kombi_road_max`, `kombi_road_ruler`, `no_cds` (the car data service is not read: cds.h), `cc_filter` (CC-IDs, hex `0x..` or decimal, comma/space separated: no Check Control popup for them; 1703-490 Build 139, see docs/CHECK_CONTROL_FILTER.md; every message is logged as `CC id 0x.. type ..` / `CC popup id 0x..`), `no_main_lock` |
+| test switches | `fullscreen_ini`, `no_pinch`, `knob_nudge`, `knob_repeat`, `no_knob_repeat`, `zoom_reverse`, `touchpad_tilts`, `media_gestures`, `alt_screen`, `touch_log`, `ctl_log`, `hud_box_6wa`, `hud_box`, `hud_comma`, `hud_inst`, `hud_text`, `hud_text_enc`, `hud_text_handles`, `hud_box_2`, `hud_street`, `hud_street_width`, `hud_street_format`, `hud_car`, `hud_mono`, `hud_convex`, `hud_outline`, `hud_profile`, `hud_colours`, `keep_start_marker`, `no_pos_restart`, `no_lane_hold`, `screen_size`, `zoom_at`, `kombi_road_max`, `kombi_road_ruler`, `no_cds` (the car data service is not read: cds.h), `cc_filter` (CC-IDs, hex `0x..` or decimal, comma/space separated: no Check Control popup for them; 1703-490 Build 139, see docs/CHECK_CONTROL_FILTER.md; every message is logged as `CC id 0x.. type ..` / `CC popup id 0x..`), `no_main_lock` |
 | `/dev/shmem/carplaymenu-knob`, `-pad` | plugin -> libcppinch: directions, both touchpad fingers |
 | `/dev/shmem/carplaymenu-hudcmd` | the HUDTerminal test channel |
 | `/dev/shmem/carplaymenu-kombi.shown`, `-most.shown` | markers: the pid of the mm-ipod with an arrow shown |
@@ -1823,6 +1923,10 @@ built and checked against the package's layouts only, **untested in a car** (nor
 | `/var/iap/pps/routeguidance.carplaymenu.<pid>` | session link, atomically switched between complete RAM snapshots; retired by its watcher |
 | `/dev/shmem/carplaymenu-routeguidance.<pid>.<sequence>` | immutable RAM snapshot; previous snapshot unlinked after replacement; lost at reboot |
 | `/dev/shmem/carplaymenu.log`, `/dev/shmem/cppinch.log`, `/var/iap/rghook.log` | logs: plugin + `boot.sh`; the Connectivity hook; the mm-ipod hook, KOMBI / MOST senders and watcher |
+| `/mnt/umass*/carplay-advanced*.log` | the logs' copies on a USB stick ("Save logs to USB") |
+| `/dev/shmem/carplaymenu-link` | the iAP2 link's state, every 300 ms from librghook (the drop recorder) |
+| `/dev/shmem/carplaymenu-drops.log` | the drop recorder's reports (at most 1 MB) |
+| `/dev/shmem/carplaymenu-usblog`, `-usblog.state` | the HMI's USB copier is running ("USB1 <ms>"); where each log was copied up to (shared by both copiers) |
 | `/var/opt/carplay-advanced-backups/` | installer backups (`originals/` kept once) |
 | `<plugin>/addons/<name>/addon.so`, `addon.ini`, `<plugin>/addons.tab`, `<plugin>/libcpaddon.so` | addons (docs/ADDONS.md), their menu rows, the runner |
 | `/var/opt/hmi/data/rw/carplaymenu/addon/<name>/` | an addon's settings (`a<local action>`, present = on) and data |
@@ -1865,6 +1969,8 @@ as an argument (macOS's sh brace-expands it inside `-c`).
 |---|---|
 | `test_hud_route_reader.py` | actual HUD reader: bounded open retries, live-session hold, hold-to-disconnect clearing, legacy/dangling links, concurrent fresh reads during snapshot replacement |
 | `test_rghook_session.py` | actual decoder and watcher (QNX spawnle mapped to host posix_spawn): RAM-file rename rejected with EXDEV, open/write/close/rename/symlink fault diagnostics and recovery, whole snapshots for open readers, SIGKILL/normal-exit cleanup, idle connected route, late old writer/watcher vs. new session, initialization before first guidance, failed claim isolation, publication-boundary SIGKILL, failed/concurrent watcher spawn, RAM loss, spawn retry, short-write preservation; paths with shell metacharacters |
+| `test_usblog.py` | `usblog.h` with folders in place of `/` and `/mnt`: whole lines only, a log started again, a stick plugged in late, pulled, changed or read-only, the `.old.log`; 1.5.4: the next copier going on from the shared state, a damaged state, the HMI copier's heartbeat (and the clock's wrap), the mm-ipod copier's wiring; the row in both menus and the switch in all three processes |
+| `test_droplog.py` | the drop recorder with a real process as mm-ipod: a drop's report, the Bluetooth session and the return, each reading, a left-over record, the system log's masking; the link record from the real `read()` / `write()` hooks |
 | `test_hud_texts_seen.py` | 1.5.0, issue #28: the texts' handles learnt from the BMW navigation's text answers (the F06's 0x0c / 0x10 / 0x0d), kept in `hud_texts_seen`; not without our texts refused, on a 6WB, over `hud_text_handles` or a set-up map, without a burst, with the distance not the middle one, or with more than three text handles |
 | `test_cds.py` | 2.0: the car data service for gauges (cds.h) with a made-up framework: posted 1.5 s after onInit, missing properties skipped, the record's format and size, non-ASCII as `?`, the first two values logged, `no_cds`, no framework calls |
 | `test_addons.py` | addons on the host (`CLUSTERHUD_SRC`): the runner with a fake clusterhud client (the example addon's square, flash and end with its row; another interface refused; events once; settings, route record, speed; stop file; restarts; one runner), `addontab.h` (parsing, dispatch, the command file's bound, start=boot / flag, safe mode), `rga_junction()` |
@@ -1926,12 +2032,20 @@ two-finger slides and tap, HUD pictures and route guidance on MOST, the boot hoo
   route; the F54 terminal facts above (no distance bar, palette).
 
 Open / not verified:
+- Save logs to USB in a car: a real stick (mounted by the unit, FAT, pulled while in use), a real `/var/iap/rghook.log` and the car's
+  file rights (NBT-AAD's iDrive app, in the same process, does write its log to a stick). In IDEmu (MINI F54, HMI 007_051_002 as iDrive 5,
+  A4A coded, 2026-12-17; an unknown build: menu only) the row, the tick and the thread work in the real HMI with a folder as the stick:
+  copied on ticking, new lines, the stick gone and back, a log started again, a second stick, off, and on again by itself after a reboot.
+- The drop recorder in a car: whether the HMI may follow `sloginfo`, see mm-ipod's pid go (`kill(pid, 0)`) and what BMW logs about
+  Wi-Fi at all (the masks and the allow list are guesses).
 - 006_017_006 in a car (the working copy path, the touchpad, 1184).
 - Any BMW in a car: full screen from the common layout (1440 x 540 / 1280 x 480), `HMI_BRAND` in the HMI's environment; the rest of the
   plugin (tilts, touchpad, HUD box) was only ever run on the MINI.
 - Lag: 1152 x 480 / 1024 x 480 via `screen_size` are untried.
 - HUD fill / blink in daylight (the palette may change with day / night) and on a real drive.
 - The Mapbox lane drawings in the car (the lanes themselves were verified with the first, hand-made arrows).
+- The KOMBI's second arrow (1.5.4) in a car: the right direction, none when the iPhone lists none, and how the KOMBI shows a missing
+  distance (tested only against a fake KOMBI).
 - The Ethernet KOMBI output (tested only against a fake KOMBI), and NBT-AAD's log lines for the BMW-route yield on a G-series.
 - The J29 windscreen HUD's street width: `kRoadDigits` 14 is a cautious guess below the 1.3.3 lines that were cut off; the count
   from `kombi_road_ruler` in a car would set it (and whether an exit maneuver's field is as wide as a turn's).

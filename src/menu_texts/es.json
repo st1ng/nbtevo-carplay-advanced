@@ -152,5 +152,7 @@
  "196": "Desactivado",
  "197": "Lo que CarPlay muestra en el cuadro de instrumentos: flechas de giro, un mapa o la guía del iPhone. El mapa o la guía, en una sola pantalla a la vez.",
  "198": "Lo que CarPlay muestra en el HUD: flechas de giro, un mapa o la guía del iPhone. El mapa o la guía, en una sola pantalla a la vez.",
- "199": "Nada de CarPlay en esta pantalla. Se aplica al reiniciar."
+ "199": "Nada de CarPlay en esta pantalla. Se aplica al reiniciar.",
+ "200": "Guardar registros en USB",
+ "201": "Copia los registros a una memoria USB en el coche cada pocos segundos y registra cada evento, para informes de errores. Incluyen nombres de calles."
 }

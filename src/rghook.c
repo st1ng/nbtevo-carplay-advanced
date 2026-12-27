@@ -153,6 +153,108 @@ int rg_restart_due(const char *c, u32 start, u32 now) {
 static void log_text(const char *s);
 int rg_file_read(const char *path, char *buf, unsigned cap);
 int rg_lower_priority(int max);
+static void pos_watch(u32 now);
+/* ---- the link's state for the drop recorder (1.5.4, src/droplog.h in the HMI) --------------------------------------------------------
+   Why a CarPlay session ended is not visible in rghook.log: mm-ipod is gone by then. So the iAP2 link is counted here as it passes and
+   the counts are written every 300 ms to RG_LINK (RAM, one fixed record in place, one write()); the HMI's recorder reads what
+   the last one said once this mm-ipod has ended. Counting is a few additions in read() / write(), the file is restart_watch's work; only
+   a new read / write error writes it at once, since the end may follow within the second. Packets seen again (a sequence number not
+   beyond the highest one) were sent again by their sender: the other side's acknowledgement did not come. */
+#define RG_LINK "/dev/shmem/carplaymenu-link"
+#define RG_LINK_SIZE 256
+static struct {
+  volatile u32 last_in, last_out; /* rg_now_ms of the last bytes */
+  volatile u32 wait;              /* since when a packet of the car has had no answer (an idle link is not a dead one); 0 = none waits */
+  volatile u32 in, out;           /* packets with a payload, the ones seen again included */
+  volatile u32 again_in, again_out, eak_in, eak_out, rst_in, rst_out;
+  volatile u32 err_rd, err_wr, empty; /* the last errno of a failed read / write (not EAGAIN, EINTR); reads that gave 0 bytes */
+  volatile u32 offers;                /* 1 = the car offered its position: the session over Wi-Fi, not the Bluetooth one before it */
+  u32 max_in, max_out, have_in, have_out;
+} lk;
+static int *(*r_errno)(void);
+static u32 rg_pid, lk_quiet;
+static volatile u32 st_rs; /* the route state the iPhone sent last */
+/* one packet header; out = from the car */
+static void link_packet(const u8 *pk, u32 ln, int out) {
+  u8 c = pk[4];
+  u32 *max = out ? &lk.max_out : &lk.max_in, *have = out ? &lk.have_out : &lk.have_in;
+  if (c & 0x20)
+    (*(out ? &lk.eak_out : &lk.eak_in))++;
+  if (c & 0x10)
+    (*(out ? &lk.rst_out : &lk.rst_in))++;
+  if (c & 0x80) { /* SYN: the numbering starts here */
+    *max = pk[5];
+    *have = 1;
+    return;
+  }
+  if (ln <= 9)
+    return;
+  (*(out ? &lk.out : &lk.in))++;
+  if (out && !lk.wait)
+    lk.wait = rg_now_ms();
+  u32 d = (pk[5] - *max) & 0xff;
+  if (*have && (!d || d >= 128))
+    (*(out ? &lk.again_out : &lk.again_in))++;
+  else {
+    *max = pk[5];
+    *have = 1;
+  }
+}
+/* the record: "LNK1" and the numbers droplog.h Link reads in this order; NULs to its end */
+int link_text(char *b, u32 now) {
+  memset(b, 0, RG_LINK_SIZE);
+  return snprintf(b, RG_LINK_SIZE, "LNK1 %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u\n", rg_pid, rg_start_ms, now, lk.last_in,
+                  lk.last_out, lk.wait, lk.in, lk.out, lk.again_in, lk.again_out, lk.eak_in, lk.eak_out, lk.rst_in, lk.rst_out, lk.err_rd, lk.err_wr,
+                  lk.empty, lk.offers, st_rs);
+}
+static void link_write(void) {
+  char b[RG_LINK_SIZE];
+  if (!rg_pid)
+    return;
+  link_text(b, rg_now_ms());
+  int fd = r_open(RG_LINK, 0x101 /* O_WRONLY | O_CREAT */, 0666);
+  if (fd < 0)
+    return;
+  r_write(fd, b, sizeof b);
+  r_close(fd);
+}
+/* what a read() / write() on the transport gave; the caller's errno stays as it was */
+static void link_io(long r, int out) {
+  if (r > 0) {
+    *(out ? &lk.last_out : &lk.last_in) = rg_now_ms();
+    if (!out)
+      lk.wait = 0; /* every packet is acknowledged, so any bytes are an answer */
+    return;
+  }
+  if (!r) {
+    if (!out)
+      lk.empty++;
+    return;
+  }
+  int *e = r_errno ? r_errno() : 0, was = e ? *e : 0;
+  volatile u32 *last = out ? &lk.err_wr : &lk.err_rd;
+  if (!e || was == 11 /* EAGAIN */ || was == 4 /* EINTR */ || *last == (u32)was)
+    return;
+  *last = (u32)was;
+  link_write();
+  *e = was;
+}
+/* every 300 ms (the recorder reads once a second: slower would show as seconds without packets): the record, and a line when the
+   iPhone has not answered for 10 s although the car sent something */
+static void link_watch(u32 now) {
+  char b[112];
+  link_write();
+  u32 in = lk.last_in, since = lk.wait;
+  int quiet = in && since && (int)(now - since) >= 10000;
+  if (quiet && !lk_quiet) {
+    snprintf(b, sizeof b, "link: t=%u s, nothing from the iPhone for %u s\n", (now - rg_start_ms) / 1000, (now - in) / 1000);
+    log_text(b);
+  } else if (!quiet && lk_quiet) {
+    snprintf(b, sizeof b, "link: t=%u s, the iPhone answers again\n", (now - rg_start_ms) / 1000);
+    log_text(b);
+  }
+  lk_quiet = (u32)quiet;
+}
 static void *restart_watch(void *a) {
   (void)a;
   rg_lower_priority(10);
@@ -161,8 +263,11 @@ static void *restart_watch(void *a) {
   int (*sl)(unsigned) = (int (*)(unsigned))libc("usleep");
   if (!k || !gp || !sl)
     return 0;
+  rg_pid = (u32)gp();
   for (;;) {
+    link_watch(rg_now_ms());
     sl(300000);
+    pos_watch(rg_now_ms());
     char b[48];
     if (rg_file_read(RG_RESTART_REQ, b, sizeof b) > 0 && rg_restart_due(b, rg_start_ms, rg_now_ms())) {
       char m[96];
@@ -184,7 +289,7 @@ static void restart_watch_once(void) {
       "pthread_create");
   int t;
   if (!pc || !r_clock || pc(&t, 0, restart_watch, 0) != 0)
-    log_text("restart: no watcher thread: Restart CarPlay works only where the HMI may signal mm-ipod\n");
+    log_text("restart: no watcher thread: Restart CarPlay works only where the HMI may signal mm-ipod, a silent position feed is not restarted\n");
 }
 
 static void rg_clear(void);
@@ -199,6 +304,7 @@ static void init(void) {
   r_unlink = libc("unlink");
   r_rename = libc("rename");
   r_clock = (int (*)(int, struct rg_ts *))libc("clock_gettime");
+  r_errno = (int *(*)(void))libc("__get_errno_ptr");
   rg_start_ms = rg_now_ms();
   rg_clear();
 }
@@ -260,11 +366,18 @@ static int cfg_word(const char *name, char *out, u32 cap) {
   }
   return 0;
 }
-/* Switch debug_log: the per-message lines (every route guidance message, the lanes, the control message ids) only with it. Read once. */
+/* Switch debug_log (or usb_log, the menu's "Save logs to USB"): the per-message lines (every route guidance message,
+   the lanes, the control message ids) only with it. Read once. */
+int rg_switch(const char *name) {
+  return cfg_switch(name);
+}
+/* "Save logs to USB" in mm-ipod (rgusb.cpp, linked into every build); this stand-in for builds without it (the computer's tests) */
+__attribute__((weak)) void rgu_start(void) {
+}
 int rg_debug_log(void) {
   static volatile int on = -1;
   if (on < 0)
-    on = cfg_switch("debug_log");
+    on = cfg_switch("debug_log") || cfg_switch("usb_log");
   return on;
 }
 /* Test switch keep_start_marker: the start marker (type 11) stays shown even when the iPhone already lists the first turn after it
@@ -420,7 +533,7 @@ struct rgs_lanes {
   } l[8];
 };
 static struct {
-  u32 route_state, maneuver_state, dist, dist_units, rem, rem_units, eta, cur_idx, has_cur, next_idx, has_next;
+  u32 route_state, maneuver_state, dist, dist_units, rem, rem_units, eta, cur_idx, has_cur, next_idx, has_next, after_idx, has_after;
   char road[128], dest[128], dist_s[32], rem_s[32], src[64];
   struct rgs_man man[RG_MANS];
   /* lane guidance: RouteGuidanceUpdate 16 LaneGuidanceIndex, 18 LaneGuidanceShowing; LaneGuidanceInformation (0x5204) sets, by index */
@@ -485,21 +598,29 @@ static u32 uint_be(const u8 *p, u32 n) {
     v = v << 8 | p[n > 4 ? n - 4 + i : i];
   return v;
 } /* BE, low 32 bits */
+/* To the nearest 10 and 50. Functions of their own, never inlined: "v < 100 ? ... / 10 * 10 : ... / 50 * 50" became one remainder by a
+   variable with Apple clang 17 (__aeabi_uidivmod, not in the car's libc: mm-ipod would not load the library). */
+static __attribute__((noinline)) u32 to10(u32 v) {
+  return (v + 5) / 10 * 10;
+}
+static __attribute__((noinline)) u32 to50(u32 v) {
+  return (v + 25) / 50 * 50;
+}
 /* The distance in the iPhone's units, from metres (for a maneuver the iPhone sent no distance text for yet; cur_view). Units: 0 km,
    1 mi, 2 m, 3 yd, 4 ft. Integer only (no soft-float in the car's libc): one decimal for km and mi. */
 static void fmt_dist(char *o, u32 cap, u32 m, u32 units) {
   if (units == 1 || units == 3 || units == 4) {
     u32 ft = (m * 3281 + 500) / 1000, yd = (m * 1094 + 500) / 1000;
     if (units == 3 && yd < 500)
-      snprintf(o, cap, "%u yd", yd < 100 ? (yd + 5) / 10 * 10 : (yd + 25) / 50 * 50);
+      snprintf(o, cap, "%u yd", yd < 100 ? to10(yd) : to50(yd));
     else if (units != 3 && ft < 1000)
-      snprintf(o, cap, "%u ft", ft < 100 ? (ft + 5) / 10 * 10 : (ft + 25) / 50 * 50);
+      snprintf(o, cap, "%u ft", ft < 100 ? to10(ft) : to50(ft));
     else {
       u32 t = (m * 10 + 804) / 1609; /* tenths of a mile, rounded */
       snprintf(o, cap, "%u.%u mi", t / 10, t % 10);
     }
   } else if (m < 1000)
-    snprintf(o, cap, "%u m", m < 100 ? (m + 5) / 10 * 10 : (m + 25) / 50 * 50);
+    snprintf(o, cap, "%u m", m < 100 ? to10(m) : to50(m));
   else {
     u32 t = (m + 50) / 100;
     snprintf(o, cap, "%u.%u km", t / 10, t % 10);
@@ -1022,7 +1143,7 @@ static void on_rg_locked(u32 mid, const u8 *p, u32 n) {
     if (mid == 0x5201) {
       switch (id) {
         case 1:
-          st.route_state = uint_be(d, dn);
+          st_rs = st.route_state = uint_be(d, dn);
           break;
         case 2:
           st.maneuver_state = uint_be(d, dn);
@@ -1058,8 +1179,11 @@ static void on_rg_locked(u32 mid, const u8 *p, u32 n) {
           if (dn >= 2) {
             st.cur_idx = be16(d);
             st.has_cur = 1;
-            st.has_next = dn >= 4;
-            st.next_idx = dn >= 4 ? be16(d + 2) : 0;
+            /* the one after it, mostly only near the turn; 0xffff = none (Google Maps, G31 log 2026-12-18) */
+            st.has_next = dn >= 4 && be16(d + 2) != 0xffff;
+            st.next_idx = st.has_next ? be16(d + 2) : 0;
+            st.has_after = st.has_next && dn >= 6 && be16(d + 4) != 0xffff;
+            st.after_idx = st.has_after ? be16(d + 4) : 0;
           }
           break;
         case 19:
@@ -1193,6 +1317,9 @@ static void inject_start(void) {
 }
 
 static void log_mid(const char *dir, u32 mid, u32 ml);
+static void log_pos_offer(const u8 *msg, u32 n);
+static const u8 *pos_par; /* the parameters of the message log_mid is called for (position messages only); 0 = not known */
+static u32 pos_parn;
 static int ident_ok, auth_ok; /* see packet_done */
 static u8 out_buf[70000];
 /* Packets the driver writes in pieces (1.3.1). Until then a packet whose header and rest came in different write() calls went out
@@ -1211,6 +1338,7 @@ long write(int fd, const void *pv, size_t n) {
     snprintf(b, sizeof b, "transport fd %d\n", fd);
     log_text(b);
     restart_watch_once();
+    rgu_start();
   }
   if (fd != transport_fd || n == 0)
     return r_write(fd, pv, n);
@@ -1224,6 +1352,7 @@ long write(int fd, const void *pv, size_t n) {
   }
   lock();
   u32 left0 = out_left, hold0 = out_hold_len, m = (u32)n;
+  u32 lk0[6] = { lk.out, lk.again_out, lk.eak_out, lk.rst_out, lk.max_out, lk.have_out };
   u8 hold_was[sizeof out_hold];
   memcpy(hold_was, out_hold, hold0);
   if (hold0) { /* the header kept from the last write() first */
@@ -1265,8 +1394,11 @@ long write(int fd, const void *pv, size_t n) {
             last_out_seq = pk[5];
           pk[8] = checksum(pk, 8);
         }
+        link_packet(pk, ln, 1);
         if (ln > 9 + 6 && (int)pk[7] == ctl_sess && m - i >= 15 && pk[9] == 0x40 && pk[10] == 0x40 && be16(pk + 13) == 0x1D01)
           log_text("IdentificationInformation written in pieces: not patched (no route guidance this session)\n");
+        if (ln > 9 + 6 && (int)pk[7] == ctl_sess && m - i >= 15 && pk[9] == 0x40 && pk[10] == 0x40 && be16(pk + 13) == 0xFFFB)
+          log_mid("out", 0xFFFB, be16(pk + 11));
         out_left = ln - (m - i);
         o += m - i;
         break;
@@ -1291,6 +1423,7 @@ long write(int fd, const void *pv, size_t n) {
           u32 ml = be16(pk + 11);
           if (ml > ln - 10)
             ml = ln - 10;
+          log_pos_offer(pk + 9, ml);
           u32 nm = patch_ident(pk + 9, ml, mb);
           memcpy(pk + 9, mb, nm);
           nl = 9 + nm + 1;
@@ -1301,13 +1434,20 @@ long write(int fd, const void *pv, size_t n) {
           snprintf(b, sizeof b, "IdentificationInformation patched %u -> %u bytes, params%s%s\n", ml, nm, ident_ids, th);
           log_text(b);
         }
-        if (ln > 9 + 6 && (int)pk[7] == ctl_sess && pk[9] == 0x40 && pk[10] == 0x40)
-          log_mid("out", be16(pk + 13), be16(pk + 11));
+        if (ln > 9 + 6 && (int)pk[7] == ctl_sess && pk[9] == 0x40 && pk[10] == 0x40) {
+          u32 ml = be16(pk + 11);
+          pos_par = pk + 15;
+          pos_parn = ml > 6 && ml <= nl - 10 ? ml - 6 : 0;
+          log_mid("out", be16(pk + 13), ml);
+          pos_par = 0;
+          pos_parn = 0;
+        }
         pk[5] = (u8)(pk[5] + delta);
         if (nl > 9)
           last_out_seq = pk[5];
         fix_packet(pk, nl);
       }
+      link_packet(pk, nl, 1);
       o += nl;
       i += ln;
     } else {
@@ -1319,9 +1459,11 @@ long write(int fd, const void *pv, size_t n) {
     return (long)n;
   }
   long r = r_write(fd, out_buf, o);
+  link_io(r, 1);
   if (r <= 0) { /* nothing went out: the driver writes the same bytes again */
     out_left = left0;
     out_hold_len = hold0;
+    lk.out = lk0[0], lk.again_out = lk0[1], lk.eak_out = lk0[2], lk.rst_out = lk0[3], lk.max_out = lk0[4], lk.have_out = lk0[5];
     memcpy(out_hold, hold_was, hold0);
   } else if ((u32)r < o) {
     /* A short write (the transport's buffer full, a non-blocking descriptor): the renumbered bytes are only here, so they are
@@ -1352,8 +1494,8 @@ long write(int fd, const void *pv, size_t n) {
 static u8 held_buf[16384], stage_buf[16384], pkt_buf[70000], hdr[9];
 static u32 held_len, pkt_left, pkt_buf_len, pkt_len;
 static int pkt_ctl;
-/* decided bytes that did not fit a driver buffer of fewer than 16 bytes (the substitute is 16): the next read() returns them */
-static u8 ready_buf[64];
+/* decided bytes that did not fit a driver buffer of fewer bytes than the substitute (16, or POS_MSG_MAX): the next read() returns them */
+static u8 ready_buf[160];
 static u32 ready_len;
 /* The 2017 driver leaks the receive buffer of every message it does not know ("Invalid packet"): after ~20 route guidance
    messages it stops reading the link. Route guidance packets are therefore decoded here and handed to the driver as a minimal
@@ -1383,7 +1525,275 @@ static int is_rg(u32 mid) {
   return mid == 0x5201 || mid == 0x5202 || mid == 0x5204;
 }
 static u32 nlogged; /* with debug_log, control message ids in both directions go to the log, the first 400 (debugging a phone) */
+/* The car's position for the iPhone (iAP2 Location Information): StartLocationInformation 0xFFFA and StopLocationInformation 0xFFFC
+   from the iPhone, LocationInformation 0xFFFB (NMEA sentences, about once a second) from the car. Always logged, whatever log_mid's
+   limit. Never the position itself: only which kinds of data, the GPS fix quality (GGA field 6: 0 none, 1 GPS, 2 DGPS, 6 estimated,
+   i.e. dead reckoning), the RMC status (A valid, V void) and the satellite count. Why (2026-12-18, a tunnel): the car's own map kept
+   its position, the iPhone's did not; whether the car sends a dead-reckoned position, "no fix", or nothing there is what this shows.
+   The kinds in the identification's LocationInformationComponent (22, sub-parameters 17..23: the G31 lists 17 18 20 and sends GGA RMC PASCD) and in StartLocationInformation
+   (parameters 1..7) are named by the iAP2 numbering this file uses (RouteGuidanceDisplayComponent 30); the raw numbers are logged too. */
+static const char *const kPosKind[7] = { "GGA", "RMC", "GSV", "PASCD", "PAGCD", "PAACD", "HDT" };
+static u32 pos_sent, pos_lines, pos_last_ms;
+/* what each kind of message held last: the car sends PASCD, GPRMC and GPGGA as messages of their own (G31, 2026-12-18), so one key
+   for all of them changed every second and used up the 300 lines in the first 100 s of a drive */
+static char pos_key[4][160];
+/* Restart of a silent position feed (1.5.4). Seen in the G31 (2026-12-18): the car stops sending without the iPhone having said so
+   (fffc), once for 27 minutes, and sends again at once, with a fix, when the iPhone stops it and asks anew. So the driver gets just
+   that: the iPhone's own StopLocationInformation and then its own StartLocationInformation (the parameters it asked with), in place
+   of the empty PowerUpdate that two route guidance packets are replaced with anyway: same sequence numbers, the link and the iPhone
+   see nothing. It therefore needs route guidance messages to arrive: without a route a silence is only logged.
+   pos_watch (the watcher thread, every 300 ms) decides, scan_in (the reader thread) does it.
+   pos_todo: 0 nothing, 1 the stop is wanted, 2 the stop is handed over, the start has to follow. Switch no_pos_restart: only log. */
+#define POS_MSG_MAX 144
+static u8 pos_ask[POS_MSG_MAX - 16]; /* the parameters of the iPhone's last StartLocationInformation */
+static u32 pos_ask_len, pos_ask_ms, pos_try_ms, pos_tries, pos_restarts, pos_quiet;
+static volatile u32 pos_asked, pos_todo;
+static u32 pos_silent_ms = 10000;
+static void pos_watch(u32 now) {
+  char b[128];
+  if (!now || !pos_asked)
+    return;
+  u32 base = pos_last_ms ? pos_last_ms : pos_ask_ms;
+  if ((int)(now - base) < (int)pos_silent_ms) {
+    u32 one = 1;
+    __atomic_compare_exchange_n(&pos_todo, &one, 0, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE); /* not begun: no longer needed */
+    pos_quiet = pos_tries = 0;
+    return;
+  }
+  if (!pos_quiet) {
+    pos_quiet = 1;
+    snprintf(b, sizeof b, "position: t=%u s, silent: the car has sent none for %u s, the iPhone did not stop it\n",
+             (now - rg_start_ms) / 1000, (now - base) / 1000);
+    log_text(b);
+  }
+  /* again after 30 s, then every 60 s of silence, at most 30 times a session */
+  if (pos_todo || pos_ask_len > sizeof pos_ask || pos_restarts >= 30 ||
+      (pos_tries && (int)(now - pos_try_ms) < (pos_tries == 1 ? 30000 : 60000)) || rg_switch("no_pos_restart"))
+    return;
+  __atomic_store_n(&pos_todo, 1, __ATOMIC_RELEASE);
+}
+/* the control message for the driver in place of a route guidance message, at o (room bytes there): its length, 0 = none due */
+static u32 pos_message(u8 *o, u32 room) {
+  u32 todo = __atomic_load_n(&pos_todo, __ATOMIC_ACQUIRE), n = todo == 2 ? pos_ask_len : 0;
+  if (!todo || room < 6 + pos_ask_len) /* both must fit, so that a stop is not left without its start for long */
+    return 0;
+  if (todo == 1 && !__atomic_compare_exchange_n(&pos_todo, &todo, 2, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+    return 0;
+  o[0] = o[1] = 0x40;
+  wbe16(o + 2, 6 + n);
+  wbe16(o + 4, todo == 2 ? 0xFFFA : 0xFFFC);
+  memcpy(o + 6, pos_ask, n);
+  if (todo == 2) {
+    char b[112];
+    pos_try_ms = rg_now_ms();
+    pos_tries++;
+    pos_restarts++;
+    snprintf(b, sizeof b, "position: t=%u s, restart %u: stop and start handed to the car's CarPlay software\n",
+             (pos_try_ms - rg_start_ms) / 1000, pos_restarts);
+    log_text(b);
+    __atomic_store_n(&pos_todo, 0, __ATOMIC_RELEASE);
+  }
+  return 6 + n;
+}
+static void pos_reset(void) {
+  pos_sent = pos_lines = pos_last_ms = 0;
+  for (int i = 0; i < 4; i++)
+    pos_key[i][0] = 0;
+}
+/* the slot of a message whose first sentence is key's first word; a fifth kind shares the last one */
+static u32 pos_slot(const char *key) {
+  for (u32 i = 0; i < 4; i++) {
+    u32 k = 0;
+    while (key[k] && key[k] != ' ' && key[k] != ',' && key[k] == pos_key[i][k])
+      k++;
+    char a = key[k], b = pos_key[i][k];
+    if (!pos_key[i][0] || ((!a || a == ' ' || a == ',') && (!b || b == ' ' || b == ',')))
+      return i;
+  }
+  return 3;
+}
+static u32 pos_app(char *o, u32 k, u32 cap, const char *s) {
+  while (*s && k + 1 < cap)
+    o[k++] = *s++;
+  o[k] = 0;
+  return k;
+}
+/* the kinds of location data in a group of parameters p..n (first = the number of the first kind): " GGA RMC (1 2)" */
+static void pos_kinds(const u8 *p, u32 n, u32 first, u32 skip_below, char *o, u32 cap) {
+  char ids[96];
+  u32 k = 0, j = 0;
+  o[0] = ids[0] = 0;
+  for (u32 i = 0; i + 4 <= n;) {
+    u32 ln = be16(p + i), id = be16(p + i + 2);
+    if (ln < 4 || i + ln > n)
+      break;
+    i += ln;
+    if (id < skip_below)
+      continue;
+    char t[16];
+    k = pos_app(o, k, cap, " ");
+    if (id >= first && id < first + 7)
+      k = pos_app(o, k, cap, kPosKind[id - first]);
+    else {
+      snprintf(t, sizeof t, "param%u", id);
+      k = pos_app(o, k, cap, t);
+    }
+    snprintf(t, sizeof t, j ? " %u" : "%u", id);
+    j = pos_app(ids, j, sizeof ids, t);
+  }
+  if (!k)
+    pos_app(o, 0, cap, " nothing");
+  else {
+    k = pos_app(o, k, cap, " (");
+    k = pos_app(o, k, cap, ids);
+    pos_app(o, k, cap, ")");
+  }
+}
+/* field f of the NMEA sentence at s (after its '$'; field 0 = its name), up to its '*' or the line's end */
+static void nmea_field(const u8 *s, u32 n, u32 f, char *o, u32 cap) {
+  u32 at = 0, j = 0;
+  for (u32 i = 0; i < n && s[i] && s[i] != '*' && s[i] != '\r' && s[i] != '\n'; i++) {
+    if (s[i] == ',') {
+      if (at++ == f)
+        break;
+    } else if (at == f && j + 1 < cap)
+      o[j++] = (char)s[i];
+  }
+  o[j] = 0;
+}
+static int nmea_name_ok(const char *t) {
+  u32 n = 0;
+  for (; t[n]; n++)
+    if (!((t[n] >= 'A' && t[n] <= 'Z') || (t[n] >= '0' && t[n] <= '9')))
+      return 0;
+  return n >= 3 && n <= 6;
+}
+/* LocationInformation's sentences as "GPGGA fix 1, GPRMC A, PASCD" (key: what changes the line) and the satellite count */
+static void pos_summary(const u8 *p, u32 n, char *key, u32 cap, char *sats, u32 scap) {
+  u32 k = 0;
+  char last[8] = "";
+  key[0] = sats[0] = 0;
+  for (u32 i = 0; i < n; i++) {
+    if (p[i] != '$')
+      continue;
+    char t[8], v[8];
+    nmea_field(p + i + 1, n - i - 1, 0, t, sizeof t);
+    if (!nmea_name_ok(t) || !strcmp(t, last))
+      continue;
+    memcpy(last, t, sizeof last);
+    k = pos_app(key, k, cap, k ? ", " : "");
+    k = pos_app(key, k, cap, t);
+    u32 tl = strlen(t);
+    if (tl >= 3 && !strcmp(t + tl - 3, "GGA")) {
+      nmea_field(p + i + 1, n - i - 1, 6, v, sizeof v);
+      k = pos_app(key, k, cap, " fix ");
+      k = pos_app(key, k, cap, v[0] ? v : "-");
+      nmea_field(p + i + 1, n - i - 1, 7, sats, scap);
+    } else if (tl >= 3 && !strcmp(t + tl - 3, "RMC")) {
+      nmea_field(p + i + 1, n - i - 1, 2, v, sizeof v);
+      k = pos_app(key, k, cap, " ");
+      k = pos_app(key, k, cap, v[0] ? v : "-");
+    }
+  }
+  if (!k)
+    pos_app(key, 0, cap, "no NMEA sentence");
+}
+/* a pause of over 3 s, when the next message comes or when the iPhone stops it (2026-12-18: 27 minutes of nothing ended that way) */
+static void pos_pause(u32 now) {
+  char b[96];
+  if (pos_last_ms && now - pos_last_ms > 3000) {
+    snprintf(b, sizeof b, "position: t=%u s, none sent for %u s\n", (now - rg_start_ms) / 1000, (now - pos_last_ms) / 1000);
+    log_text(b);
+  }
+}
+/* one LocationInformation: a line when what its kind holds changes (at most 300 a session), after a pause of over 3 s, and with
+   debug_log every 60th, then with what the other kinds held last */
+static void log_pos_data(void) {
+  char key[160], sats[8], b[256];
+  u32 now = rg_now_ms(), t = (now - rg_start_ms) / 1000;
+  pos_pause(now);
+  pos_last_ms = now;
+  if (!pos_par)
+    return;
+  pos_summary(pos_par, pos_parn, key, sizeof key, sats, sizeof sats);
+  u32 slot = pos_slot(key), k = strlen(key);
+  int changed = strcmp(key, pos_key[slot]) != 0, every = pos_sent % 60 == 0 && rg_debug_log();
+  if (changed)
+    memcpy(pos_key[slot], key, sizeof key);
+  if ((changed && pos_lines < 300) || every) {
+    if (changed)
+      pos_lines++;
+    for (u32 i = 0; every && i < 4; i++)
+      if (i != slot && pos_key[i][0]) {
+        k = pos_app(key, k, sizeof key, "; ");
+        k = pos_app(key, k, sizeof key, pos_key[i]);
+      }
+    snprintf(b, sizeof b, "position: t=%u s, sends %s%s%s\n", t, key, sats[0] ? ", satellites " : "", sats);
+    log_text(b);
+  }
+}
+static void log_pos(u32 mid) {
+  char b[256];
+  if (mid == 0xFFFB) {
+    pos_sent++;
+    if (pos_sent == 1)
+      log_text("position: the car sends its position (out fffb)\n");
+    else if (pos_sent % 60 == 0 && rg_debug_log()) {
+      snprintf(b, sizeof b, "position: sent %u times (out fffb)\n", pos_sent);
+      log_text(b);
+    }
+    log_pos_data();
+    return;
+  }
+  if (mid == 0xFFFA) {
+    char kinds[160];
+    pos_kinds(pos_par, pos_par ? pos_parn : 0, 1, 1, kinds, sizeof kinds);
+    snprintf(b, sizeof b, "position: the iPhone asks for the car's position (in  fffa):%s\n", kinds);
+    log_text(b);
+  } else {
+    pos_pause(rg_now_ms());
+    snprintf(b, sizeof b, "position: the iPhone stops it (in  fffc), sent %u times\n", pos_sent);
+    log_text(b);
+  }
+  pos_reset();
+  pos_asked = pos_todo = 0; /* what the iPhone says itself replaces a restart under way */
+  pos_quiet = pos_tries = 0;
+  if (mid == 0xFFFA && pos_par) {
+    pos_ask_len = pos_parn;
+    if (pos_parn <= sizeof pos_ask)
+      memcpy(pos_ask, pos_par, pos_parn);
+    pos_ask_ms = rg_now_ms();
+    pos_asked = 1;
+  }
+}
+/* does the car offer its position: 0xFFFB among the messages it says it sends (IdentificationInformation, parameter 6)? And which
+   kinds its LocationInformationComponent (parameter 22) lists. */
+static void log_pos_offer(const u8 *msg, u32 n) {
+  int offered = 0;
+  char kinds[160] = " no location component (22)", b[256];
+  for (u32 i = 6; i + 4 <= n;) {
+    u32 ln = be16(msg + i), id = be16(msg + i + 2);
+    if (ln < 4 || i + ln > n)
+      break;
+    if (id == 6)
+      for (u32 q = 4; q + 1 < ln; q += 2)
+        if (be16(msg + i + q) == 0xFFFB)
+          offered = 1;
+    if (id == 22)
+      pos_kinds(msg + i + 4, ln - 4, 17, 2, kinds, sizeof kinds);
+    i += ln;
+  }
+  pos_reset();
+  lk.offers = (u32)offered;
+  pos_asked = pos_todo = 0;
+  snprintf(b, sizeof b, "position: the car %s its position to the iPhone:%s\n", offered ? "offers" : "does not offer", kinds);
+  log_text(b);
+}
 static void log_mid(const char *dir, u32 mid, u32 ml) {
+  if (mid >= 0xFFFA && mid <= 0xFFFC) {
+    log_pos(mid);
+    return;
+  }
   if (nlogged >= 400 || !rg_debug_log())
     return;
   nlogged++;
@@ -1399,7 +1809,11 @@ static void packet_done(void) {
     u32 mid = be16(pkt_buf + 4), ml = be16(pkt_buf + 2);
     if (ml > pkt_buf_len - 1)
       ml = pkt_buf_len - 1;
+    pos_par = pkt_buf + 6;
+    pos_parn = ml > 6 ? ml - 6 : 0;
     log_mid("in ", mid, ml);
+    pos_par = 0;
+    pos_parn = 0;
     if (mid == 0x1D02) {
       ident_ok = 1;
       log_text("IdentificationAccepted\n");
@@ -1489,14 +1903,21 @@ static u32 scan_in(u8 *b,
       if (delta)
         pk[6] = (u8)(pk[6] - delta);
       last_in_seq = pk[5];
-      wbe16(pk + 9 + 2, 6);
-      wbe16(pk + 9 + 4, subst_id());
-      fix_packet(pk, 16); /* -> 40 40 00 06 <subst>, 16-byte packet */
-      memmove(pk + 16, pk + ln, n - (i + ln));
-      n -= ln - 16;
-      i += 16;
+      link_packet(pk, ln, 0);
+      u32 sl = pos_message(pk + 9, ln - 10); /* a silent position feed: stop / start it instead */
+      if (!sl) {
+        sl = 6;
+        wbe16(pk + 9 + 2, 6);
+        wbe16(pk + 9 + 4, subst_id());
+      }
+      sl += 10;
+      fix_packet(pk, sl); /* -> 40 40 00 06 <subst>, 16-byte packet (or the position message) */
+      memmove(pk + sl, pk + ln, n - (i + ln));
+      n -= ln - sl;
+      i += sl;
       continue;
     }
+    link_packet(pk, ln, 0);
     if (!(pk[4] & SYN)) {
       if (delta) {
         pk[6] = (u8)(pk[6] - delta);
@@ -1594,6 +2015,21 @@ int rg_view_get(struct rg_view *v) {
     v->dist = dist;
     v->units = st.dist_units;
     copy_z(v->road, sizeof v->road, M->road[0] ? M->road : st.road);
+    /* the maneuver after it, as the iPhone lists it now (with the start marker skipped: the one after the next) */
+    int skipped = cur != st.cur_idx;
+    if (skipped ? st.has_after : st.has_next) {
+      u32 ni = skipped ? st.after_idx : st.next_idx;
+      const struct rgs_man *N = man_get(ni);
+      if (N->used && N->type != 11 && ni != cur) {
+        v->next_known = 1;
+        v->next_type = N->type;
+        v->next_side = N->side;
+        v->next_angle = N->exit_angle;
+        copy_z(v->next_road, sizeof v->next_road, N->road);
+        if (N->dist)
+          fmt_dist(v->next_dist_s, sizeof v->next_dist_s, N->dist, st.dist_units);
+      }
+    }
     if (st.has_lane_idx) { /* the lanes to show, as publish() writes them (the iPhone's, or kept for the maneuver: lanes_track) */
       u32 lidx;
       const struct rgs_lanes *S = lanes_now(&lidx);
@@ -1611,6 +2047,13 @@ int rg_view_get(struct rg_view *v) {
   }
   st_unlock();
   return have;
+}
+unsigned rg_start(void) {
+  return rg_start_ms;
+}
+unsigned rg_ms(void) {
+  init();
+  return rg_now_ms();
 }
 int rg_file_read(const char *path, char *buf, unsigned cap) {
   init();
@@ -1719,6 +2162,7 @@ long read(int fd, void *buf, size_t n) {
       u32 need = unit_need(held_buf, h);
       if (need > h && need <= sizeof held_buf) { /* (a longer one goes on as it is: scan_in holds none) */
         long k = r_read(fd, held_buf + h, need - h);
+        link_io(k, 0);
         if (k <= 0)
           return k; /* no new data (timeout/EAGAIN): the held bytes stay */
         held_len = h + (u32)k;
@@ -1727,7 +2171,7 @@ long read(int fd, void *buf, size_t n) {
       memcpy(stage_buf, held_buf, h); /* decided: through scan_in from a copy (it may hold a new start in held_buf) */
       held_len = 0;
       u32 out = scan_in(stage_buf, h), m = out < n ? out : (u32)n;
-      if (out - m > sizeof ready_buf) /* cannot happen: at most 16 bytes come out of a unit read up to its need */
+      if (out - m > sizeof ready_buf) /* cannot happen: at most POS_MSG_MAX bytes come out of a unit read up to its need */
         out = m + (u32)sizeof ready_buf;
       memcpy(b, stage_buf, m);
       memcpy(ready_buf, stage_buf + m, out - m);
@@ -1741,6 +2185,7 @@ long read(int fd, void *buf, size_t n) {
       held_len = 0;
     }
     long k = r_read(fd, b + h, n - h);
+    link_io(k, 0);
     if (k <= 0) {
       held_len = h; /* still in held_buf */
       return k;

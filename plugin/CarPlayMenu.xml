@@ -21,9 +21,9 @@
    41   iDrive controller: Knob tilts in CarPlay, Touchpad >
    44     Touchpad: Use touchpad, Tap to click, Two-finger tap goes back, Touchpad sensitivity >
    50       Touchpad sensitivity: Low, Medium, High
-  223   Tester options: MOST type >, Wait time >, All calls on MOST High, HUD debug log, Detailed clusterhud log, Old pinch zoom for
-           the knob, Size probe, Sample video, FPS counter, Map only while guiding, Picture when free, No clear before picture, 6WB
-           HUD: base + layer, Hardware video decoding, Frame rate >, Check Control filter
+  223   Tester options: MOST type >, Wait time >, All calls on MOST High, HUD debug log, Detailed clusterhud log, Save logs to USB,
+           Old pinch zoom for the knob, Size probe, Sample video, FPS counter, Map only while guiding, Picture when free, No clear
+           before picture, 6WB HUD: base + layer, Hardware video decoding, Frame rate >, Check Control filter
   226     MOST type: Automatic, Type 0 (small calls only), Type 2 (MOST High), Type 4 (batch)
   612     Wait time: Wait for answer, 10 ms, 20 ms, 50 ms, 75 ms
   672     Frame rate: 10 fps, 15 fps, 20 fps, 25 fps, 30 fps, 40 fps
@@ -108,6 +108,8 @@
   360 All calls on MOST High: Sends the small calls on MOST High too (normally they go as type 0).
   362 HUD debug log: Writes HUD messages to the log, for bug reports.
   364 Detailed clusterhud log: Adds detail to the clusterhud service log, for bug reports.
+  974 Save logs to USB: Copies the logs to a USB stick in the car every few seconds, and logs every event, for bug reports. The logs
+         then hold street names.
   366 Old pinch zoom for the knob: Knob zoom uses the old two-finger pinch instead of CarPlay's own map zoom.
   601 Size probe: Sends test pictures of 2 to 63 KB through clusterhud, 2 s each, over the map. See the log.
   652 Sample video: Plays a 15 s moving test picture over the map through clusterhud, without an iPhone. Pictures a second go to the
@@ -209,6 +211,7 @@
       <raAction id="241"/>
       <raAction id="108"/>
       <raAction id="245"/>
+      <raAction id="977"/>
       <raAction id="258"/>
       <raAction id="597"/>
       <raAction id="648"/>
@@ -370,6 +373,8 @@
       <textIdModel id="110" textId="25"><synonyms/></textIdModel>
       <raBoolModel id="246"/>
       <textIdModel id="247" textId="56"><synonyms/></textIdModel>
+      <raBoolModel id="978"/>
+      <textIdModel id="979" textId="200"><synonyms/></textIdModel>
       <raBoolModel id="259"/>
       <textIdModel id="260" textId="59"><synonyms/></textIdModel>
       <textIdModel id="598" textId="150"><synonyms/></textIdModel>
@@ -532,6 +537,8 @@
       <textIdModel id="459" textId="102"><synonyms/></textIdModel>
       <textIdModel id="503" textId="56"><synonyms/></textIdModel>
       <textIdModel id="461" textId="103"><synonyms/></textIdModel>
+      <textIdModel id="982" textId="200"><synonyms/></textIdModel>
+      <textIdModel id="981" textId="201"><synonyms/></textIdModel>
       <textIdModel id="504" textId="59"><synonyms/></textIdModel>
       <textIdModel id="463" textId="104"><synonyms/></textIdModel>
       <textIdModel id="599" textId="151"><synonyms/></textIdModel>
@@ -630,6 +637,7 @@
       <raPreviewModel id="361" modelType="StatePreview" previewState="360"/>
       <raPreviewModel id="363" modelType="StatePreview" previewState="362"/>
       <raPreviewModel id="365" modelType="StatePreview" previewState="364"/>
+      <raPreviewModel id="975" modelType="StatePreview" previewState="974"/>
       <raPreviewModel id="367" modelType="StatePreview" previewState="366"/>
       <raPreviewModel id="600" modelType="StatePreview" previewState="601"/>
       <raPreviewModel id="651" modelType="StatePreview" previewState="652"/>
@@ -796,6 +804,7 @@
           <checkbox action="241" id="244" model="242" previewModel="361" text="" textModel="243"/>
           <checkbox action="108" id="111" model="109" previewModel="363" text="" textModel="110"/>
           <checkbox action="245" id="248" model="246" previewModel="365" text="" textModel="247"/>
+          <checkbox action="977" id="976" model="978" previewModel="975" text="" textModel="979"/>
           <checkbox action="258" id="261" model="259" previewModel="367" text="" textModel="260"/>
           <button action="597" id="602" model="598" previewModel="600" text=""/>
           <button action="648" id="649" model="650" previewModel="651" text=""/>
@@ -1159,6 +1168,11 @@
       <hmiState id="364" text="Detailed clusterhud log" textModel="503">
         <components>
           <label id="460" model="461" text=""><properties><property id="2" value="false"/><property id="9" value="560"/><property id="10" value="620"/><property id="20" value="0"/><property id="21" value="0"/></properties></label>
+        </components>
+      </hmiState>
+      <hmiState id="974" text="Save logs to USB" textModel="982">
+        <components>
+          <label id="980" model="981" text=""><properties><property id="2" value="false"/><property id="9" value="560"/><property id="10" value="620"/><property id="20" value="0"/><property id="21" value="0"/></properties></label>
         </components>
       </hmiState>
       <hmiState id="366" text="Old pinch zoom for the knob" textModel="504">

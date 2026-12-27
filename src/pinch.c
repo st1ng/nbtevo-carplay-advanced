@@ -111,12 +111,13 @@ static u32 udiv(u32 n, u32 d) { /* no __aeabi_uidiv in the QNX libc */
   return q;
 }
 
-/* switch debug_log in the settings dir: the per-event lines (touchpad, knob, zoom) only with it; read once, at the first event */
+/* switch debug_log (or usb_log, "Save logs to USB") in the settings dir: the per-event lines (touchpad, knob,
+   zoom) only with it; read once, at the first event */
 static int flag_set(const char *name);
 static int debug_log(void) {
   static int on = -1;
   if (on < 0)
-    on = flag_set("debug_log");
+    on = flag_set("debug_log") || flag_set("usb_log");
   return on;
 }
 

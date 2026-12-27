@@ -310,7 +310,7 @@ class InstallTest(Base):
         s = self.p['SETTINGS']
         self.assertEqual((s / 'hud_guidance').read_text(), '1\n')
         (s / 'hud_guidance').write_bytes(b'')                          # as 1.3.2 left it
-        kept = {'hud_fill': '1', 'hud_colour': '2\n', 'hud_debug': '1', 'debug_log': '1', 'hud_handles': '1 2 3 4 5 6\n',
+        kept = {'hud_fill': '1', 'hud_colour': '2\n', 'hud_debug': '1', 'debug_log': '1', 'usb_log': '1', 'hud_handles': '1 2 3 4 5 6\n',
                 'kombi_road_max': '16\n', 'kombi_road_ruler': '1',                    # 1.3.5: the KOMBI street's width too
                 'remap_touchpad': '1', 'touchpad_mm': '175', 'hud_texts_seen': '12 16 13\n',  # 1.5.0: iDrive 6 touchpad, #28
                 'hud_video': '277 160 0 0 0 438 0 1 40 1\n', 'hud_black': '1', 'alt_screen': '640 368 2 1 2 16 1 300 10\n',

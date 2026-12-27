@@ -186,6 +186,38 @@ class RgKombi(unittest.TestCase):
         self.assertEqual([r['session'] for r in reqs], list(range(400, 406)))
         self.assertFalse(self.marker.exists())
 
+    def test_bmw_log_lines(self):
+        """1.5.4: BMW's own iAP2 / position lines of the system log in rghook.log, with usb_log, and nothing private in them"""
+        t = 'Dec 18 10:12:13    5    88   100 '
+        keep = ['mm-ipod: StartLocationInformation rejected, state 3', 'iap2: send $GPGGA,120000,4807.038,N,01131.000,E,1,08 ok',
+                'ipod: at 48.137154 11.576124 id 0a1b2c3d4e', 'iap2: device "Alex Example" gone', 'iap2: peer 160.48.199.96 closed']
+        drop = ['iap2: wifi ssid CarNet psk hunter2hunter2', 'ipod: passphrase=hunter2hunter2', 'iap2: bluetooth 00:11:22:33:44:55',
+                'iap2: rx 40 40 00 2a 57 01 68 75 6e', 'iap2: peer 00:11:22:33:44:55', 'NavCtrl: position 48.137154 11.576124',
+                'ipod: iPhone name Alex']
+        for on in (True, False):
+            with self.subTest(usb_log=on):
+                self.log.unlink(missing_ok=True)
+                self.slog.write_text('')
+                f = self.cfg / 'usb_log'
+                f.write_text('1') if on else f.unlink(missing_ok=True)
+                self.start()
+                self.msg(0x5201, update(state=0))
+                time.sleep(0.8)
+                with self.slog.open('a') as o:
+                    o.write(''.join(t + x + '\n' for x in keep + drop + ['iap2: again'] * 80))
+                time.sleep(1.3)
+                got = [x.split(' s ', 1)[1] for x in self.logtext().splitlines() if x.startswith('bmw: t=')]
+                self.stop()
+                if not on:
+                    self.assertEqual(got, [])
+                    continue
+                self.assertEqual(len(got), 60)                                          # a minute's worth
+                self.assertEqual([x.split('100 ', 1)[1] for x in got[:5]],
+                                 ['mm-ipod: StartLocationInformation rejected, state 3', 'iap2: send $GPGGA* ok', 'ipod: at * * id *',
+                                  'iap2: device * gone', 'iap2: peer * closed'])
+                for secret in ('hunter2', 'CarNet', '48.13', '4807', 'Alex', '00:11', '57 01'):
+                    self.assertNotIn(secret, '\n'.join(got))
+
     def test_guidance_gap_keeps_the_arrow(self):
         """1.3.1: iOS's route state 0 between a reroute and the new route (and for a moment during a route) no longer clears the
         KOMBI and draws the whole graph again; one that lasts longer than 8 s ends the route"""
@@ -247,6 +279,32 @@ class RgKombi(unittest.TestCase):
         self.assertEqual(len(reqs), 97)
         m0 = [r for r in reqs if r['method'] == 0xA and r['body'][8] == 15 and r['body'][5:8] == b'\0\0\0']
         self.assertEqual({r['body'][33] for r in m0}, {6})                # the left turn, not a straight arrow first
+
+    def test_second_maneuver(self):
+        """1.5.4: the second arrow is the maneuver the iPhone lists after the current one (a G31's log: mostly none, [5], then
+        [5, 6]; 0xffff = none, Google Maps), not the captured route's right turn"""
+        def upd(*idx):
+            return update()[:-6] + tlv(13, struct.pack('>%dH' % len(idx), *idx))
+
+        def second(reqs):
+            f = [(r['method'], r['body']) for r in reqs]
+            lst = [b for m, b in f if m == 0xC][-1]
+            return (struct.unpack('>I', lst[28:32])[0] // 4,
+                    {b[33] for m, b in f if m == 0xA and b[8] == 15 and b[5:8] == b'\0\0\1'},
+                    [self.text_at_bom(b) for m, b in f if m == 0xA and b[8] == 29 and b[5:8] == b'\0\0\1'][-1:])
+        self.start()
+        self.msg(0x5202, maneuver(0, 11, ''))                             # the start marker: skipped at 0 m
+        self.msg(0x5202, maneuver(1, 2, 'Oak Road'))
+        self.msg(0x5202, maneuver(2, 1, 'Main Street') + tlv(5, struct.pack('>I', 1500)))
+        self.msg(0x5202, maneuver(3, 1, 'Elm Road'))                      # no step length (Google Maps)
+        self.msg(0x5201, update(metres=0, text='0 m')[:-6] + tlv(13, struct.pack('>HHH', 0, 1, 2)))
+        reqs = self.wait_requests(97)
+        self.assertEqual(second(reqs), (2, {6}, [('1.5', 0)]))            # the one after the turn shown
+        self.msg(0x5201, upd(2, 3))
+        self.assertEqual(second(self.wait_requests(15)), (2, {6}, [(' ', 3)]))
+        self.msg(0x5201, upd(3, 0xffff))
+        time.sleep(3.2)
+        self.assertEqual(second(self.wait_requests(9)), (1, set(), []))
 
     def test_switched_off(self):
         self.start()

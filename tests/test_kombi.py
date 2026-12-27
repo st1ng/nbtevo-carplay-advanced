@@ -40,6 +40,8 @@ int main(int argc, char **argv) {
       m.hasStep = true;
       char *rest = line + 5 + n, *bar1 = strchr(rest, '|'), *bar2 = bar1 ? strchr(bar1 + 1, '|') : 0;
       if (!strncmp(rest, "fb:", 3)) { m.roadFb = true; rest += 3; }   // the street is the car's current road
+      char *bar3 = bar2 ? strchr(bar2 + 1, '|') : 0;                  // ...|<next dir>:<unit>:<dist>:<road>: the maneuver after it
+      if (bar3) { *bar3 = 0; sscanf(bar3 + 1, "%d:%d:%15[^:]:%95[^\n]", &m.next.dir, &m.next.unit, m.next.dist, m.next.road); }
       if (bar1) *bar1 = 0; if (bar2) *bar2 = 0;
       snprintf(m.road, sizeof m.road, "%s", rest); if (bar1) snprintf(m.dist, sizeof m.dist, "%s", bar1 + 1);
       if (bar2) for (char *q = bar2 + 1; *q && m.lanes.n < 8;) {
@@ -103,6 +105,7 @@ class FakeKombi(object):
         self.srv.listen(8)
         self.port = self.srv.getsockname()[1]
         self.requests, self.connections, self.reject, self.cookie_first, self.drop_after = [], 0, set(), False, None
+        self.reject_if = None
         self.lock = threading.Lock()
         threading.Thread(target=self.serve, daemon=True).start()
 
@@ -142,7 +145,7 @@ class FakeKombi(object):
                     return
                 if self.cookie_first:
                     c.sendall(b'\xff\xff\x80\x00' + struct.pack('>I', 8) + b'\xde\xad\xbe\xef\x01\x01\x02\x00')
-                code = 0x01 if method in self.reject else 0x00
+                code = 0x01 if method in self.reject or (self.reject_if and self.reject_if(method, body)) else 0x00
                 c.sendall(h[0:4] + struct.pack('>I', 8) + h[8:12] + bytes([1, 1, 0x80, code]))
         except (EOFError, OSError):
             pass
@@ -199,10 +202,10 @@ class Harness(object):
                 return l.split(' ', 1)[1].strip(), logs
             logs.append(l.strip())
 
-    def tick(self, have=1, d=6, unit=3, metres=450, road='Main Street', dist='450', lanes='', now=None):
+    def tick(self, have=1, d=6, unit=3, metres=450, road='Main Street', dist='450', lanes='', now=None, nxt=''):
         if now is not None:
             self.p.stdin.write('now %d\n' % now)
-        st, logs = self.cmd('tick %d %d %d %d %s|%s|%s' % (have, d, unit, metres, road, dist, lanes), 'STATE')
+        st, logs = self.cmd('tick %d %d %d %d %s|%s|%s%s' % (have, d, unit, metres, road, dist, lanes, nxt and '|' + nxt), 'STATE')
         return dict(kv.split('=') for kv in st.split()), logs
 
 
@@ -280,6 +283,90 @@ class KombiTest(Harness, unittest.TestCase):
         self.tick(have=0)
         self.assertEqual(self.k.take(), [])
 
+    def second(self, reqs):
+        """what the frames say about the maneuver after the current one: (the ids of the last list, maneuver 0's last link,
+        {maneuver 1's directions}, its last distance text and unit, its last street)"""
+        f = [(r['method'], self.fields(r)) for r in reqs]
+        lst = [x['body'] for m, x in f if m == 0xC][-1]
+        n = struct.unpack('>I', lst[28:32])[0] // 4
+        ids = list(struct.unpack('>%dI' % n, lst[32:32 + 4 * n]))
+        link = [x['body'][29:33].hex() for m, x in f if m == 0xA and x['type'] == 15 and x['index'] == 0][-1]
+        dirs = {x['body'][33] for m, x in f if m == 0xA and x['type'] == 15 and x['index'] == 1}
+        dist = [x['body'] for m, x in f if m == 0xA and x['type'] == 29 and x['index'] == 1]
+        road = [x['body'] for m, x in f if m == 0x3 and x['type'] == 3 and x['index'] == 2 and len(x['body']) > 9]
+        d = None
+        if dist:
+            t, end = self.utf16_at_bom(dist[-1])
+            d = (t, dist[-1][end])
+        return ids, link, dirs, d, self.utf16_at_bom(road[-1])[0] if road else None
+
+    def test_second_maneuver(self):
+        """1.5.4: the KOMBI's second arrow was the captured route's own, always a right turn"""
+        self.tick(d=6, now=1000, nxt='6:0:1.2:Oak Road')
+        reqs = self.k.take()
+        self.assertEqual(len(reqs), 97)
+        self.assertEqual(self.second(reqs), ([0x0F000000, 0x0F000001], '0f000001', {6}, ('1.2', 0), 'Oak Road'))
+        self.assertTrue(all(f['body'][33] == 6 for f in self.maneuver0(reqs)))
+        self.tick(d=7, road='Oak Road', dist='1.2', unit=0, now=2000, nxt='15:3:400:Elm Road')      # in place: both
+        reqs = self.k.take()
+        self.assertEqual(len(reqs), 9 + 6)
+        self.check_requests(reqs)
+        self.assertEqual(self.second(reqs), ([0x0F000000, 0x0F000001], '0f000001', {15}, ('400', 3), 'Elm Road'))
+        self.assertEqual([r['method'] for r in reqs].count(0xC), 1)         # one list: they change together
+        self.tick(d=6, road='Elm Road', now=3000)                           # none after it: the list names the turn alone
+        reqs = self.k.take()
+        self.assertEqual(len(reqs), 9)
+        self.assertEqual(self.second(reqs)[:2], ([0x0F000000], 'ffffffff'))
+
+    def test_no_second_maneuver_in_the_whole_graph(self):
+        self.tick(d=6, now=1000)
+        reqs = self.k.take()
+        self.assertEqual(len(reqs), 97)
+        for r in reqs:
+            if r['method'] == 0xC:
+                self.assertEqual(r['body'][28:36].hex(), '000000040f000000')
+        self.assertEqual(self.second(reqs)[:2], ([0x0F000000], 'ffffffff'))
+
+    def test_second_maneuver_listed_later(self):
+        """the iPhone lists it only near the turn: drawn in place once seen twice, at most every 3 s; a single tick is ignored"""
+        self.tick(d=6, now=1000)
+        self.k.take()
+        self.tick(d=6, now=5000, nxt='7:3:200:Oak Road')
+        self.tick(d=6, now=5500)
+        self.assertEqual(self.k.take(), [])
+        self.tick(d=6, now=6000, nxt='7:3:200:Oak Road')
+        self.assertEqual(self.k.take(), [])
+        self.tick(d=6, now=6500, nxt='7:3:200:Oak Road')
+        self.assertEqual(self.second(self.k.take())[2], {7})
+        self.tick(d=6, now=7000, nxt='7:3:200:Oak Road')
+        self.tick(d=6, now=7500)
+        self.tick(d=6, now=8000)
+        self.assertEqual(self.k.take(), [])
+        self.tick(d=6, now=9600)
+        self.assertEqual(self.second(self.k.take())[0], [0x0F000000])
+
+    def test_second_maneuver_with_lanes(self):
+        self.tick(d=6, lanes='1:6,2:1', now=1000, nxt='6:3:200:Oak Road')
+        reqs = self.k.take()
+        self.assertEqual(len(reqs), 93 + 1)
+        self.assertEqual(self.second(reqs)[:3], ([0x0F000000, 0x0F000001], '0f000001', {6}))
+
+    def test_second_maneuver_refused(self):
+        """a KOMBI that refuses our list gets the graph as up to 1.5.3: the current arrow stays"""
+        lists = []
+
+        def refuse(method, body):                                 # the graph's second list, which the template has with two maneuvers
+            if method == 0xC:
+                lists.append(body[27])
+            return method == 0xC and lists == [1, 1]
+        self.k.reject_if = refuse
+        st, logs = self.tick(d=6, now=1000)
+        self.assertEqual((st['shown'], st['failed']), ('1', '0'))
+        self.assertTrue(any('refused the graph with the following maneuver' in l for l in logs), logs)
+        self.assertEqual(len(self.k.take()), 22 + 97)
+        self.tick(d=7, now=2000, nxt='6:3:200:Oak Road')          # and the in-place updates are the old ones too
+        self.assertEqual(len(self.k.take()), 9)
+
     def test_street_change_redraws_only_the_maneuvers_own(self):
         self.tick(d=6, road='Main Street', dist='450', now=1000)
         self.assertEqual(len(self.k.take()), 97)
@@ -322,21 +409,39 @@ class KombiTest(Harness, unittest.TestCase):
         self.assertIn(0x10, [r['method'] for r in reqs])
         self.assertLess(len(reqs), 20)
 
+    def test_lane_row_kept_far_from_the_turn(self):
+        """1.5.4: 3.4 km before an exit the position does not move (the section's 180 m): it is sent every second all the same"""
+        lanes = '2:1,1:3'
+        self.tick(d=29, lanes=lanes, metres=3400, dist='3,4', unit=0, now=1000)
+        p0 = self.k.take()[-1]['body'][22:30]
+        for s in range(1, 20):
+            self.tick(d=29, lanes=lanes, metres=3400, dist='3,4', unit=0, now=1000 + 500 * s)
+        reqs = self.k.take()
+        self.assertEqual([r['method'] for r in reqs], [0x9] * 9)         # at most once a second
+        self.assertEqual({self.fields(r)['type'] for r in reqs}, {17})
+        self.assertEqual({r['body'][22:30] for r in reqs}, {p0})         # inside the section
+        self.tick(d=6, lanes='', metres=3400, dist='3,4', unit=0, now=12000)
+        self.k.take()
+        self.tick(d=6, lanes='', metres=3400, dist='3,4', unit=0, now=15000)
+        self.assertEqual(self.k.take(), [])                              # no row: no positions
+
     def test_lane_row_steady(self):
         """1.3.1: a lane row that drops out for a moment stays, and one seen on a single tick is not sent"""
+        def only_position():
+            self.assertEqual({(r['method'], self.fields(r)['type']) for r in self.k.take()}, {(0x9, 17)})
         lanes = '2:6,1:1,1:1'
         self.tick(d=2, lanes=lanes, metres=300, now=1000)
         self.assertIn(0x10, [r['method'] for r in self.k.take()])
         self.tick(d=2, lanes='', metres=300, now=5000)                   # gone (the lane index moved on before its lane set)
         self.tick(d=2, lanes='', metres=300, now=6000)
-        self.tick(d=2, lanes=lanes, metres=300, now=6500)                # back within 2.5 s: nothing was sent
-        self.assertEqual(self.k.take(), [])
+        self.tick(d=2, lanes=lanes, metres=300, now=6500)                # back within 2.5 s: only the row's position (1.5.4)
+        only_position()
         self.tick(d=2, lanes='1:6,2:1,2:1', metres=300, now=10000)       # another row on one tick only
         self.tick(d=2, lanes=lanes, metres=300, now=10500)
-        self.assertEqual(self.k.take(), [])
+        only_position()
         self.tick(d=2, lanes='', metres=300, now=11000)                  # gone for good: taken away after 2.5 s
         self.tick(d=2, lanes='', metres=300, now=12000)
-        self.assertEqual(self.k.take(), [])
+        only_position()
         self.tick(d=2, lanes='', metres=300, now=13600)
         reqs = self.k.take()
         self.assertTrue(reqs)

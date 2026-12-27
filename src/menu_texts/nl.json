@@ -152,5 +152,7 @@
  "196": "Uit",
  "197": "Wat CarPlay in het instrumentenpaneel toont: afslagpijlen, een kaart of de navigatie van de iPhone. Kaart of navigatie op één scherm tegelijk.",
  "198": "Wat CarPlay in de HUD toont: afslagpijlen, een kaart of de navigatie van de iPhone. Kaart of navigatie op één scherm tegelijk.",
- "199": "Niets van CarPlay op dit scherm. Werkt na herstart."
+ "199": "Niets van CarPlay op dit scherm. Werkt na herstart.",
+ "200": "Logs op USB opslaan",
+ "201": "Kopieert de logs om de paar seconden naar een USB-stick in de auto en logt elke gebeurtenis, voor foutmeldingen. De logs bevatten dan straatnamen."
 }

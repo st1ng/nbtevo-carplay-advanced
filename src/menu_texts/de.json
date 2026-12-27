@@ -152,5 +152,7 @@
  "196": "Aus",
  "197": "Was CarPlay im Kombiinstrument zeigt: Abbiegepfeile, eine Karte oder die Zielführung des iPhone. Karte oder Zielführung nur auf einem Display zugleich.",
  "198": "Was CarPlay im Head-up-Display zeigt: Abbiegepfeile, eine Karte oder die Zielführung des iPhone. Karte oder Zielführung nur auf einem Display zugleich.",
- "199": "Nichts von CarPlay auf diesem Display. Gilt nach Neustart."
+ "199": "Nichts von CarPlay auf diesem Display. Gilt nach Neustart.",
+ "200": "Logs auf USB speichern",
+ "201": "Kopiert die Logs alle paar Sekunden auf einen USB-Stick im Auto und protokolliert jedes Ereignis, für Fehlerberichte. Die Logs enthalten dann Straßennamen."
 }
