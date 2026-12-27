@@ -23,6 +23,10 @@ struct rg_view {
                                     6 proceed to route) */
   unsigned known;                /* 1 = the current maneuver's own data (0x5202) arrived */
   unsigned lane_index;           /* the iPhone's current lane guidance index */
+  unsigned next_known;           /* 1 = the iPhone lists a maneuver after this one now, and its data arrived (1.5.4): */
+  unsigned next_type, next_side; /* as type, side, angle */
+  int next_angle;
+  char next_dist_s[32], next_road[128]; /* from the current maneuver to it, in the iPhone's units ("" = not sent: Google Maps); its road */
 #ifdef RGHOOK_CHS /* appended for the clusterhud client (src/rgchs.c); only that build has them, so the other builds stay byte for byte as they were */
   unsigned jtype, nang;          /* the maneuver's JunctionType (0 intersection, 1 roundabout), roads of the junction in ang[] */
   int ang[8];                    /* the junction's roads, degrees, as the exit angle (positive = right) */
@@ -41,6 +45,11 @@ long rg_fd_read(int fd, void *buf, unsigned n);            /* rghook.c: libc's r
 void rg_log_line(const char *s);                           /* rghook.c: one line to rghook.log */
 int rg_lower_priority(int max);                            /* rghook.c: the calling thread's priority to at most max; the old one */
 int rg_debug_log(void);                                    /* rghook.c: 1 = switch debug_log set (per-event lines), read once */
+int rg_switch(const char *name);                           /* rghook.c: 1 = the switch file is in the settings folder (read now) */
+unsigned rg_start(void);                                   /* rghook.c: rg_ms when mm-ipod started */
+unsigned rg_ms(void);                                      /* rghook.c: CLOCK_MONOTONIC in ms (0 = no clock) */
+/* rgusb.cpp: "Save logs to USB" from mm-ipod where the menu plugin does not copy (usblog.h); rghook.c's weak stand-in does nothing */
+void rgu_start(void);
 void rgk_kick(void);                                       /* rgkombi.cpp: guidance arrived; starts the KOMBI worker once */
 void rgh_kick(void);                                       /* rghud.cpp: guidance arrived; starts the MOST HUD drawing once */
 void rgc_kick(void);                                       /* rgchs.c: guidance arrived; starts the clusterhud client once */

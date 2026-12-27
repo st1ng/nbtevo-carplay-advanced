@@ -29,7 +29,7 @@ LC_ALL=C
 export LC_ALL
 umask 022
 
-VERSION=2.0.0-beta.19
+VERSION=2.0.0-beta.19-usb.1
 # how the user runs this installer on the computer (for the hints it prints): carplay-advanced.exe on Windows sets CPA_EXE
 RUN_AS='sh carplay-advanced.sh'
 [ -z "${CPA_EXE:-}" ] || RUN_AS=carplay-advanced.exe
@@ -2230,7 +2230,7 @@ if [ -d "$SETTINGS" ]; then
     if [ "$ACTION" = install ] && [ "$MODE" = hud ]; then
         # the turn-by-turn install starts the folder anew (an earlier full install's layouts, carplay.ini and Connectivity wrapper
         # would otherwise still be linked by boot.sh); until 1.3.3 this line said the switches stay, and the HUD ones were lost
-        say "  $SETTINGS -> <backup>/settings (moved: the turn-by-turn install starts it anew; its HUD settings, hud_*, kombi_* and debug_log, and install_record, menu_hide and car_profile go into the new one)"
+        say "  $SETTINGS -> <backup>/settings (moved: the turn-by-turn install starts it anew; its HUD settings, hud_*, kombi_*, debug_log and usb_log, and install_record, menu_hide and car_profile go into the new one)"
         for f in "$SETTINGS"/*; do if [ -f "$f" ] && [ ! -L "$f" ]; then add_need "$f"; fi; done
     elif [ "$ACTION" = install ]; then
         say "  $SETTINGS: switches stay in place; a copy of its files goes to <backup>/settings-copy"
@@ -2558,12 +2558,12 @@ WRAP
     # touchpad to CarPlay itself (iDrive 5 needs the full plugin's hook); the plugin cannot tell the two apart, the installer can
     if [ "$KIND" = id6 ]; then echo 1 > "$BACKUP/staged-settings/idrive6" || die 'Cannot stage the iDrive 6 marker.'; fi
     # The earlier folder's HUD settings go into the new one (1.3.3): the menu's HUD effects, colour and debug log, the HUD tuning and
-    # the handle maps the plugin learnt (hud_*), the KOMBI street's width (kombi_*, 1.3.5), and debug_log. The rest of it stays in the
+    # the handle maps the plugin learnt (hud_*), the KOMBI street's width (kombi_*, 1.3.5), debug_log and usb_log. The rest of it stays in the
     # backup only: an earlier full install's layouts, carplay.ini and Connectivity wrapper must not be linked by boot.sh in a
     # turn-by-turn install (the HUD-only menu writes its own wrapper again at its start while a HUD picture row is on).
     kept=
     if [ -d "$SETTINGS" ]; then
-        for f in "$SETTINGS"/hud_* "$SETTINGS"/kombi_* "$SETTINGS"/debug_log "$SETTINGS"/remap_touchpad "$SETTINGS"/touchpad_mm \
+        for f in "$SETTINGS"/hud_* "$SETTINGS"/kombi_* "$SETTINGS"/debug_log "$SETTINGS"/usb_log "$SETTINGS"/no_pos_restart "$SETTINGS"/remap_touchpad "$SETTINGS"/touchpad_mm \
                  "$SETTINGS"/alt_screen* "$SETTINGS"/alt_view2 \
                  "$SETTINGS"/map_area "$SETTINGS"/cluster_map_full \
                  "$SETTINGS"/install_record "$SETTINGS"/menu_hide "$SETTINGS"/car_profile; do

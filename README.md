@@ -67,6 +67,25 @@ settings.
 Android Auto and the rest of the head unit are not touched. It goes to the home screen first, so CarPlay comes back over the
 home screen rather than over this menu (#51). **Restart to apply** restarts the head unit, which most other rows need.
 
+**Save logs to USB** (Tester options) copies the logs to the USB stick in the car (`carplay-advanced.log`,
+`-connectivity.log`, `-mm-ipod.log` and the drop recorder's `-drops.log`; with an Ethernet KOMBI and `--cluster kombi` the `-mm-ipod.log` also gets
+lines of BMW's own CarPlay software, `bmw: ...`, with Wi-Fi, Bluetooth and names filtered out as far as they can be recognised), from the start of each log, so a stick plugged in after a
+problem is early enough. It also turns on the detailed lines, after *Restart to apply*. The detailed logs contain the street names
+of your routes: look through them before you post them. Untick it and wait a few seconds before you pull the stick. Without the
+menu (iDrive 6 not coded for apps, turn-by-turn install) the copy runs inside CarPlay's session process instead, while CarPlay is
+connected: switch it on over SSH with `echo 1 > /net/hu-omap/fs/sda1/opt/hmi/data/ID5/carplaymenu/usb_log`, then connect CarPlay
+with a stick plugged in.
+
+**Why did CarPlay disconnect?** While *Save logs to USB* is on (with the menu plugin and the turn arrows), `carplay-advanced-drops.log`
+gets a report each time a CarPlay session ends: the time, how long the iPhone had been silent, the packets of the last minute, the
+head unit's own Wi-Fi, Bluetooth and CarPlay messages around it, and how long the reconnect took. Switching the ignition off gives a
+report too. Passwords, addresses and names are masked as far as they can be recognised: look through it before you post it. Without
+the menu (iDrive 6 not coded for apps) there are no such reports.
+
+**Position feed restart** (no menu row): when the car stops sending its position to the iPhone during a route although the
+iPhone still wants it, the feed is started again after 10 s. Experimental; the file `no_pos_restart` next to the switches turns it
+off.
+
 A **safe mode** protects the car. After three failed boots in a row with the plugin, nothing is applied until you choose
 *Restart to apply*. Three more failed boots disable the plugin.
 

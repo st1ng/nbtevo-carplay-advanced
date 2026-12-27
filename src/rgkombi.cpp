@@ -47,6 +47,7 @@ struct rgk_timespec {
 int clock_gettime(int, struct rgk_timespec *);
 }
 #endif
+#include "bmwlog.h"
 #include "kombi.h"
 #include "rgview.h"
 
@@ -131,6 +132,7 @@ const char *findStr(const char *s, const char *p) {
 }
 struct RouteWatch {
   bool active, haveFirst;
+  bmwlog::Budget budget;
   u32 tFirst, settleMs;
   char route[24];
   void reset() {
@@ -141,6 +143,20 @@ struct RouteWatch {
     active = false;
     route[0] = 0;
   }
+  // BMW's own iAP2 / position lines into rghook.log, with debug_log / usb_log (bmwlog.h: what is left out and why)
+  void copy(const char *s, u32 now) {
+    char c[200], b[260];
+    if (!bmwlog::clean(s, c, sizeof c))
+      return;
+    u32 left;
+    bool ok = budget.take(now, &left);
+    if (left)
+      logLine("bmw: %s%d more lines left out in the last minute", "", (int)left);
+    if (ok) {
+      snprintf(b, sizeof b, "bmw: t=%u s %s", (now - rg_start()) / 1000, c);
+      rg_log_line(b);
+    }
+  }
   void line(const char *s, u32 now) {
     if (!haveFirst) {
       haveFirst = true;
@@ -148,6 +164,8 @@ struct RouteWatch {
     }
     if (now - tFirst < settleMs)
       return;
+    if (rg_debug_log())
+      copy(s, now);
     if (findStr(s, "RouteGuidanceStarted")) {
       active = true;
       route[0] = 0;
@@ -292,6 +310,7 @@ void *worker(void *) {
       logLine("kombi: worker priority %s%d -> 10", "", was);
   }
   g_out.init();
+  g_out.t0 = rg_start();
   const char *a = env("RGHOOK_KOMBI");
   u8 ip[4];
   u16 port;

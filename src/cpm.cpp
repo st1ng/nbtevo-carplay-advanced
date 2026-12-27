@@ -33,6 +33,9 @@
 //         Touchpad sensitivity              52-54 / 55-57: Low / Medium / High = touchpad_mm 100 / 175 / 250 (how far a slide moves)
 //         30 / 32  Two fingers tap to back  a short two-finger tap = back, two-finger slides = tilts
 //       61 / 62  Enable rotation as zoom    knob rotation = a pinch on a hidden two-finger CarPlay touchscreen (libcppinch.so, pinch.c)
+//     Tester options > 977 / 978 Save logs to USB: usb_log (usblog.h copies the logs to the first writable /mnt/umass* stick;
+//                                           droplog.h records why CarPlay sessions end (carplay-advanced-drops.log);
+//                                           also turns the per-event lines on, as debug_log, read when each process starts)
 //     9        Restart to apply             restart.sh: makes the links again and restarts the HMI and the CarPlay drivers / Connectivity
 // Test switches without a menu row (files in kCfgDir): media_gestures (two fingers: volume over MOST, hud.h, and track, iAP2PlaybackControl;
 // only with "Enable touchpad" and without "Two fingers"), touchpad_tilts (one finger = tilts every kStep, as before 2026-11-12),
@@ -181,12 +184,14 @@ bool flagGet(const char *path) {
   close(fd);
   return true;
 }
-// Switch debug_log: the per-event lines (touchpad gestures, knob directions, HUD calls) only with it. Read once, on first use; also
+// Switch debug_log, or "Save logs to USB" (usb_log): the per-event lines (touchpad gestures, knob directions, HUD calls) only with
+// one of them. Read once, on first use; also
 // on the disk, as boot.sh's wrappers do, in case /var is not linked yet.
 bool debugLog() {
   static int on = -1;
   if (on < 0)
-    on = flagGet("/var/opt/hmi/data/rw/carplaymenu/debug_log") || flagGet("/fs/sda1/opt/hmi/data/ID5/carplaymenu/debug_log");
+    on = flagGet("/var/opt/hmi/data/rw/carplaymenu/debug_log") || flagGet("/fs/sda1/opt/hmi/data/ID5/carplaymenu/debug_log") ||
+         flagGet("/var/opt/hmi/data/rw/carplaymenu/usb_log") || flagGet("/fs/sda1/opt/hmi/data/ID5/carplaymenu/usb_log");
   return on;
 }
 void dlogLine(const char *s) {  // logLine with debug_log only
@@ -238,6 +243,7 @@ enum {
   OPT_CLCARD,
   OPT_ROUND,
   OPT_HW,
+  OPT_USBLOG,
   OPT_N
 };
 Option g_options[OPT_N] = {
@@ -283,6 +289,7 @@ Option g_options[OPT_N] = {
   // mm-renderer, NBT-AAD's path; pipdecoder.h) instead of OpenH264; hudvideo.h falls back to OpenH264 when it fails. Read when the
   // player starts
   { "hud_video_hw", 765, 766, "Hardware video decoding", false },
+  { "usb_log", 977, 978, "Save logs to USB", false },
 };
 const unsigned kActRestart = 9;
 bool g_media, g_padTilts;  // test switches media_gestures, touchpad_tilts
@@ -1251,6 +1258,8 @@ bool installTouchHook() {
 #include "cprestart.h"
 #include "ccfilter.h"
 #include "addontab.h"
+#include "usblog.h"
+#include "droplog.h"
 namespace {
 
 // ---- Check Control popup filter (docs/CHECK_CONTROL_FILTER.md) ---------------------------------------------------------------------
@@ -2153,7 +2162,7 @@ void applyAtStart() {
            g_padTilts ? " touchpad_tilts" : "");
   logLine(b);
   if (debugLog())
-    logLine("CarPlayMenu: debug_log: per-event lines on");
+    logLine("CarPlayMenu: debug_log / usb_log: per-event lines on");
   hud::g_log = logLine;
   hud::g_debug = debugLog;
   if (g_options[OPT_HUD].on) {
@@ -2914,6 +2923,12 @@ bool toggle(int i) {
     return true;
   }
   setOpt(i, on);
+  if (i == OPT_USBLOG) {  // at once, in safe mode too; the per-event lines when each process starts next
+    logLine(on ? "CarPlayMenu: Save logs to USB -> ON (per-event lines after Restart to apply)" : "CarPlayMenu: Save logs to USB -> OFF");
+    usblog::enable(on);
+    droplog::enable(on);
+    return true;
+  }
   if (g_safe) {  // saved only: applied after Restart to apply, which leaves safe mode
     char b[160];
     snprintf(b, sizeof b, "CarPlayMenu: %s -> %s (safe mode: applies after restart)", g_options[i].label, on ? "ON" : "OFF");
@@ -3363,6 +3378,9 @@ bool onZoomRev(void *, const bmw::Parcel &) {
 bool onHudVideo(void *, const bmw::Parcel &) {
   return toggle(OPT_HUDVIDEO);
 }
+bool onUsbLog(void *, const bmw::Parcel &) {
+  return toggle(OPT_USBLOG);
+}
 bool onBlink(void *, const bmw::Parcel &) {
   return toggle(OPT_BLINK);
 }
@@ -3495,7 +3513,7 @@ void *g_vtbl[2 + kVtblSlots];
 
 bool appOnInit(bmw::PluginApp *self) {
   typedef bool (*Stub)(void *, const bmw::Parcel &);
-  static const Stub stubs[OPT_N] = { onFullscreen, onKnob, onPad, onTap, onTwo, onZoom, onHud, onFill, onBlink, onHudDbg, onHudVideo, onZoomRev, onClMap, onZoomCmd, onCard, onBlack, onCcf, onFps, onEag, onGuided, onClCard, onRound, onHw };
+  static const Stub stubs[OPT_N] = { onFullscreen, onKnob, onPad, onTap, onTwo, onZoom, onHud, onFill, onBlink, onHudDbg, onHudVideo, onZoomRev, onClMap, onZoomCmd, onCard, onBlack, onCcf, onFps, onEag, onGuided, onClCard, onRound, onHw, onUsbLog };
   static const Stub sens[3] = { onSensLow, onSensMid, onSensHigh };
   for (int i = 0; i < OPT_N; i++) {
     if (!g_options[i].action)
@@ -3638,6 +3656,10 @@ extern "C" void *CarPlayMenu_create(bmw::IDispatcher &disp, const char *name, co
   g_safe = flagGet(kSafeMode);
   applyAtStart();
   addonsAtStart();     // addons.tab's rows and the process addons' runners (docs/ADDONS.md)
+  usblog::g_log = logLine;
+  usblog::enable(g_options[OPT_USBLOG].on);  // in safe mode too: that is when a log is wanted
+  droplog::g_log = logLine;
+  droplog::enable(g_options[OPT_USBLOG].on);  // why CarPlay sessions end (droplog.h)
   startStableTimer();  // boot.sh's bootloop guard: boot_pending goes after kStableS
   return obj;
 }

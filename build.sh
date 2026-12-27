@@ -98,7 +98,11 @@ fi
 # "Add route guidance to HUD": preloaded into mm-ipod
 $CC -target armv7-none-eabi -march=armv7-a -mfloat-abi=soft -ffreestanding -fPIC -Os -mno-unaligned-access \
       -Wno-incompatible-library-redeclaration -Wno-builtin-requires-header -c src/rghook.c -o out/rghook.o
-"${LD[@]}" -soname librghook.so -o $OUT/librghook.so out/rghook.o "${LIBS[@]}"
+# every build has "Save logs to USB" from mm-ipod (src/rgusb.cpp, usblog.h) for cars where the menu plugin never runs; its hidden EABI
+# helpers are the plain build's only set and a second one in -kombi (--allow-multiple-definition keeps one); -chs takes it without
+# them (RGUSB_NO_AEABI: clusterhud's chs_aeabi.c is that object's one set)
+$CC "${CF[@]}" -c src/rgusb.cpp -o out/rgusb.o
+"${LD[@]}" --allow-multiple-definition -soname librghook.so -o $OUT/librghook.so out/rghook.o out/rgusb.o "${LIBS[@]}"
 # ... and its variant -kombi, which the installer puts in place of librghook.so on cars with an Ethernet KOMBI (same soname: the
 # mm-ipod wrapper preloads "librghook.so"; src/rgkombi.cpp, SOME/IP). -most / -both (drawn on MOST from mm-ipod through hud.h) are
 # gone since 2.0.0-beta.7: on MOST only the clusterhud service sends (-chs below). The C++ part keeps hidden copies of the EABI
@@ -106,7 +110,7 @@ $CC -target armv7-none-eabi -march=armv7-a -mfloat-abi=soft -ffreestanding -fPIC
 $CC "${CF[@]}" -c src/rgkombi.cpp -o out/rgkombi.o
 $CC -target armv7-none-eabi -march=armv7-a -mfloat-abi=soft -ffreestanding -fPIC -Os -mno-unaligned-access -DRGHOOK_KOMBI \
       -Wno-incompatible-library-redeclaration -Wno-builtin-requires-header -c src/rghook.c -o out/rghook-kombi.o
-"${LD[@]}" --allow-multiple-definition -soname librghook.so -o $OUT/librghook-kombi.so out/rghook-kombi.o out/rgkombi.o "${LIBS[@]}"
+"${LD[@]}" --allow-multiple-definition -soname librghook.so -o $OUT/librghook-kombi.so out/rghook-kombi.o out/rgkombi.o out/rgusb.o "${LIBS[@]}"
 # -chs (the default sender): CarPlay draws its own pictures (src/rgchsdraw.cpp, hudshapes.h) and the clusterhud service delivers them
 # (src/rgchs.c, a client of github.com/st1ng/clusterhud-service). The client library is compiled in from a clusterhud checkout, nothing of it is
 # copied into this repository: CLUSTERHUD_SRC (default ../clusterhud next to this repository; a worktree needs the variable). Without the
@@ -125,6 +129,7 @@ if [ -f "$CHS/include/clusterhud.h" ] && [ -f "$CHS/src/client/clusterhud_client
     CHS_O+=($o)
   done
   $CC "${CHSF[@]}" -c src/rgchs.c -o out/chs/rgchs.o
+  $CC "${CF[@]}" -fvisibility=hidden -DRGUSB_NO_AEABI -c src/rgusb.cpp -o out/chs/rgusb.o
   # renderer addons (src/rgaddon.c, docs/ADDONS.md): rga_junction(), the loader of a renderer addon
   $CC "${CHSF[@]}" -c src/rgaddon.c -o out/chs/rgaddon.o
   # CarPlay's own pictures (src/rgchsdraw.cpp: hudshapes.h laid out as a struct chs_drawing): C++ like rghud.cpp, but without EABI
@@ -132,7 +137,7 @@ if [ -f "$CHS/include/clusterhud.h" ] && [ -f "$CHS/src/client/clusterhud_client
   $CC "${CF[@]}" -fvisibility=hidden -DRGHOOK_CHS -I$CHS/include -Isrc -c src/rgchsdraw.cpp -o out/chs/rgchsdraw.o
   $CC -target armv7-none-eabi -march=armv7-a -mfloat-abi=soft -ffreestanding -fPIC -Os -mno-unaligned-access -DRGHOOK_CHS \
         -Wno-incompatible-library-redeclaration -Wno-builtin-requires-header -c src/rghook.c -o out/rghook-chs.o
-  "${LD[@]}" -soname librghook.so -o $OUT/librghook-chs.so out/rghook-chs.o out/chs/rgchs.o out/chs/rgaddon.o out/chs/rgchsdraw.o "${CHS_O[@]}" "${LIBS[@]}"
+  "${LD[@]}" -soname librghook.so -o $OUT/librghook-chs.so out/rghook-chs.o out/chs/rgchs.o out/chs/rgaddon.o out/chs/rgchsdraw.o out/chs/rgusb.o "${CHS_O[@]}" "${LIBS[@]}"
   # the hooks of this directory must not leave an EABI helper undefined (QNX's libc.so.3 has none), and exactly one set is defined
     if [ -n "$OBJDUMP" ] && "$OBJDUMP" -T $OUT/librghook-chs.so > /dev/null 2>&1; then
     if "$OBJDUMP" -T $OUT/librghook-chs.so | grep UND | grep aeabi; then echo "build.sh: librghook-chs.so leaves the EABI helpers above undefined" >&2; exit 1; fi
@@ -165,6 +170,17 @@ if [ -f "$CHS/include/clusterhud.h" ] && [ -f "$CHS/src/client/clusterhud_client
 else
   echo "build.sh: no clusterhud checkout at $CHS (set CLUSTERHUD_SRC=): librghook-chs.so is not built; plugin/ keeps the one it has"
 fi
+# the head unit's libc has none of the compiler's __aeabi_* helpers (division, memcpy): a library that needs one is refused there
+for f in $OUT/*.so; do
+  if "$NM" -D -u $f | grep __aeabi_; then echo "$f needs a helper the head unit does not have (see above)"; exit 1; fi
+done
+# a struct handed to the head unit's libc must be word-aligned: an unaligned word read there is a bus error (spawn()'s
+# struct inheritance as a byte array at an uneven address crashed HmiMain3D at every boot, 2026-12-21)
+for f in $OUT/*.so; do
+  "$NM" $f | grep -E 'E7inherit$|E12inheritWords$' | while read -r a _ s; do
+    if [ $((0x$a % 8)) -ne 0 ]; then echo "$f: $s at 0x$a is not 8-byte aligned"; exit 1; fi
+  done || exit 1
+done
 # menu texts and the entry row's icon
 # The clusterhud service (a hard dependency: every install puts it in, carplay-advanced.sh "install_service"). It is built in the
 # clusterhud checkout (its ./build.sh) and copied here prebuilt, with its version file, like the rest of plugin/. Without the checkout

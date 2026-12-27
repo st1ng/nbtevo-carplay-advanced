@@ -152,5 +152,7 @@
  "196": "Désactivé",
  "197": "Ce que CarPlay affiche dans le combiné : flèches de direction, carte ou guidage de l'iPhone. Carte ou guidage sur un seul écran à la fois.",
  "198": "Ce que CarPlay affiche dans le HUD : flèches de direction, carte ou guidage de l'iPhone. Carte ou guidage sur un seul écran à la fois.",
- "199": "Rien de CarPlay sur cet écran. Actif après redémarrage."
+ "199": "Rien de CarPlay sur cet écran. Actif après redémarrage.",
+ "200": "Logs sur clé USB",
+ "201": "Copie les journaux sur une clé USB dans la voiture toutes les quelques secondes et note chaque événement, pour les rapports de bug. Ils contiennent des noms de rues."
 }

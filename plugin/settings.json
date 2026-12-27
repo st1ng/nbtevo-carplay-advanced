@@ -308,6 +308,15 @@
     },
     {
      "type": "switch",
+     "id": 976,
+     "label": "Save logs to USB",
+     "description": "Copies the logs to a USB stick in the car every few seconds, and logs every event, for bug reports. The logs then hold street names.",
+     "file": "carplaymenu/usb_log",
+     "on": "1",
+     "restart": false
+    },
+    {
+     "type": "switch",
      "id": 261,
      "label": "Old pinch zoom for the knob",
      "description": "Knob zoom uses the old two-finger pinch instead of CarPlay's own map zoom.",

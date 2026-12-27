@@ -152,5 +152,7 @@
  "196": "Desligado",
  "197": "O que o CarPlay mostra no painel de instrumentos: setas de direção, um mapa ou a navegação do iPhone. Mapa ou navegação num só display de cada vez.",
  "198": "O que o CarPlay mostra no HUD: setas de direção, um mapa ou a navegação do iPhone. Mapa ou navegação num só display de cada vez.",
- "199": "Nada do CarPlay neste display. Ativo após reiniciar."
+ "199": "Nada do CarPlay neste display. Ativo após reiniciar.",
+ "200": "Guardar registos em USB",
+ "201": "Copia os registos para uma pen USB no carro a cada poucos segundos e regista cada evento, para relatórios de erros. Os registos incluem nomes de ruas."
 }
