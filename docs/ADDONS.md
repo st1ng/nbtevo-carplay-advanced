@@ -16,6 +16,8 @@ Rules that make addons safe:
   menu plugin forwards the addon's rows to the addon (files and a command file); it runs no addon code.
 - **One interface version** (`CPA_ADDON_ABI`). An addon built for another version is not started (logged).
 
+The [6WB + NBTEVO HUD Plus host example](../examples/f36-hud-plus/README.md) exercises a process addon with simulated telemetry and factory display handoffs. It is outside the normal build and requires a separate telemetry producer for use in a car.
+
 ## Files on the head unit
 
 | Path | What |
